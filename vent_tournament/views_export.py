@@ -171,7 +171,7 @@ def export_tournament(request, tournament_id):
         for tie in (BracketMatch.objects.filter(tournament=tournament)
                     .select_related('participant_1__team', 'participant_1__user',
                                     'participant_2__team', 'participant_2__user')
-                    .order_by('day', 'running_order', 'round_number', 'match_number')):
+                    .order_by(*BracketMatch.SCHEDULE_ORDER)):
             seats = list(TieFixture.objects.filter(tie=tie)
                          .select_related('player_1', 'player_2').order_by('slot'))
             if seats:

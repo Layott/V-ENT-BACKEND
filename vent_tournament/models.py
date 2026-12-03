@@ -925,6 +925,12 @@ class BracketMatch(models.Model):
     # 10). Empty means everything is the stage's or the tournament's own.
     settings = models.JSONField(default=dict, blank=True)
 
+    #: The order matches are played in: the organiser's day and running order,
+    #: which are given rather than generated, then the draw. One answer for the
+    #: running order screen, the export, the fixture list and what is on now and
+    #: next, so the desk, the sheet and the stream never read three schedules.
+    SCHEDULE_ORDER = ('day', 'running_order', 'round_number', 'match_number')
+
     class Meta:
         ordering = ['round_number', 'match_number']
 
