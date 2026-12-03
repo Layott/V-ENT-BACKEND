@@ -93,7 +93,7 @@ def _serialize_order(tournament):
     """The schedule as stored, grouped by day, with the leftovers named."""
     from . import match_shape
     matches = list(match_shape.select_related(BracketMatch.objects.filter(tournament=tournament))
-                   .order_by('day', 'running_order', 'round_number', 'match_number'))
+                   .order_by(*BracketMatch.SCHEDULE_ORDER))
     match_shape.attach_slots(matches)
 
     days = {}

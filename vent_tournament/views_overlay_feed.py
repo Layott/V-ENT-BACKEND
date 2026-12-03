@@ -25,7 +25,7 @@ machine at a venue, often over a phone hotspot, and polled every few seconds for
 hours. It carries nothing that is not already on the public tournament page.
 """
 
-from django.db.models import Count, Q
+from django.db.models import Count, F, Q
 from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -533,7 +533,7 @@ def rivalry_for(tournament, request):
         # The organiser's running order first, which is given rather than
         # generated, then the draw. Same ordering as the running order screen,
         # so the fixture list on air is the one the desk is reading.
-        .order_by('day', 'running_order', 'round_number', 'match_number'))
+        .order_by(*BracketMatch.SCHEDULE_ORDER))
 
     # Which side each player sat for, and in which seat, read off the fixtures
     # actually drawn rather than off the roster. A player who sat seat 2 for
@@ -986,6 +986,48 @@ def _bracket_stamp(bracket):
     return _digest('|'.join(parts)) if parts else ''
 
 
+#: How many matches the feed's `live` list carries.
+LIVE_ROWS = 8
+
+
+def live_matches_for(tournament, limit=LIVE_ROWS):
+    """The matches a graphic means by "live": playing now, then up next, then
+    just played.
+
+    Every match in progress comes first, so one being played is never pushed
+    off the list. Then what is next, in the order it will be played
+    (`BracketMatch.SCHEDULE_ORDER`): matches whose two sides are known before
+    matches still waiting for a winner, because a semi-final with no names is
+    not "up next" while round one is still being played, and a running order
+    set for round one only leaves the later rounds at 0, which sorts first.
+    Then the latest results, newest first. A
+    graphic showing ONLY matches in progress is blank for most of a matchday:
+    on a Rivalry Series day an operator puts the fixture list up between ties
+    and used to get nothing at all.
+
+    It used to be one query ordered by the status WORD and cut at eight.
+    'completed' sorts before 'in_progress', so once eight results were in,
+    every row was a finished match and the match being played was gone from
+    the list (measured 3 December 2026 for the Challengers Cup, 64 players,
+    up to five stations at once).
+    """
+    rows = (BracketMatch.objects.filter(tournament=tournament)
+            .select_related('participant_1__team', 'participant_1__user',
+                            'participant_1__squad', 'participant_2__team',
+                            'participant_2__user', 'participant_2__squad'))
+    out = list(rows.filter(status='in_progress').order_by(*BracketMatch.SCHEDULE_ORDER)[:limit])
+    scheduled = rows.filter(status='scheduled')
+    both_known = Q(participant_1__isnull=False, participant_2__isnull=False)
+    for part in (scheduled.filter(both_known), scheduled.exclude(both_known)):
+        if len(out) < limit:
+            out += list(part.order_by(*BracketMatch.SCHEDULE_ORDER)[:limit - len(out)])
+    if len(out) < limit:
+        out += list(rows.filter(status='completed')
+                    .order_by(F('completed_at').desc(nulls_last=True),
+                              '-round_number', '-match_number')[:limit - len(out)])
+    return out
+
+
 @api_view(['GET'])
 def overlay_feed(request, tournament_id):
     from . import match_shape
@@ -1060,18 +1102,7 @@ def overlay_feed(request, tournament_id):
     def _slot(m, side):
         return next((row for row in match_shape.slot_rows(m) if row['slot'] == side), None)
 
-    live_matches = list(
-        BracketMatch.objects.filter(
-            tournament=tournament,
-            # In progress first, then what has just been played and what is
-            # next. A graphic showing ONLY matches in progress is blank for
-            # most of a matchday: on a Rivalry Series day an operator puts the
-            # fixture list up between ties and used to get nothing at all.
-            status__in=('in_progress', 'completed', 'scheduled'))
-        .select_related('participant_1__team', 'participant_1__user',
-                        'participant_1__squad', 'participant_2__team',
-                        'participant_2__user', 'participant_2__squad')
-        .order_by('status', 'round_number', 'match_number')[:8])
+    live_matches = live_matches_for(tournament)
     match_shape.attach_slots(live_matches)
     live = [
         {
