@@ -12,6 +12,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 
 from . import views_formats
+from . import views_intake
 from . import views_br
 from . import views_delete
 from . import views_standings as standings_views
@@ -65,6 +66,14 @@ urlpatterns = [
          name="tournament_blueprint"),
     path("blueprints/<str:blueprint_ref>/make/", views_blueprints.blueprint_make,
          name="tournament_blueprint_make"),
+    # Registrations from another list (inbox 608-8, B3). Saved mappings are
+    # fixed words first; the three steps hang off the tournament.
+    path("intake/mappings/", views_intake.mappings, name="intake_mappings"),
+    path("intake/mappings/<int:mapping_id>/", views_intake.mapping_detail,
+         name="intake_mapping"),
+    path("<str:tournament_id>/intake/read/", views_intake.read, name="intake_read"),
+    path("<str:tournament_id>/intake/preview/", views_intake.preview, name="intake_preview"),
+    path("<str:tournament_id>/intake/import/", views_intake.run_import, name="intake_import"),
     # A registration saved as it goes (inbox 436). The list is first, so its
     # fixed words are never read as a tournament reference.
     path("registration-drafts/mine/", views_registration_draft.my_registration_drafts,

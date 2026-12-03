@@ -525,6 +525,16 @@ class TournamentRegistration(models.Model):
     # Set when a no-show is forfeited, so the reason survives on the record.
     forfeited_reason = models.CharField(max_length=120, blank=True, default='')
 
+    # How the entrant got in: '' for the player's own registration or an
+    # organiser's add, 'import' from a file or a paste (intake.py), 'api' when
+    # the intake API lands. Kept so the record can say where a name came from.
+    SOURCES = [('', 'Registered or added'), ('import', 'Imported'), ('api', 'From an API')]
+    source = models.CharField(max_length=10, choices=SOURCES, blank=True, default='')
+    # The columns of the import row the organiser kept but which are not a
+    # field of their own (phone, a reference from the other app, anything).
+    # Organiser only: it is personal data handed over to enter, never public.
+    intake_data = models.JSONField(default=dict, blank=True)
+
     class Meta:
         unique_together = [
             ('tournament', 'team'),
@@ -636,6 +646,33 @@ class TournamentRegistration(models.Model):
         return (getattr(side, 'name', None)
                 or getattr(side, 'team_name', None)
                 or getattr(side, 'username', ''))
+
+
+class RegistrationIntakeMapping(models.Model):
+    """Which column of somebody else's export is which field, saved to reuse.
+
+    CEO, 3 December 2026 (inbox 608-8): registrations from "all types of APIs or
+    even anytype of export, arranged in any manner". The shape of the other
+    app's file is the organiser's knowledge, not ours, so they say it once and
+    it is kept. It belongs to the person, not the tournament, because the same
+    app exports the same shape for every edition. `intake.py` owns what the
+    fields are and how a row becomes an entrant; this only remembers a choice.
+    """
+    id = models.AutoField(primary_key=True)
+    owner = models.ForeignKey(Users, on_delete=models.CASCADE,
+                              related_name='intake_mappings')
+    name = models.CharField(max_length=80)
+    #: {column heading as written in the file: field key from intake.FIELDS}.
+    columns = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-updated_at']
+        unique_together = [('owner', 'name')]
+
+    def __str__(self):
+        return '%s (%s)' % (self.name, self.owner_id)
 
 
 class TournamentRegistrationDraft(models.Model):

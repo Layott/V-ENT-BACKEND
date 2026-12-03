@@ -233,15 +233,11 @@ class Command(BaseCommand):
         """An account for somebody who is on a graphic tonight and has never
         signed in. No usable password: it exists to be named, and to be claimed
         properly later."""
-        user = Users.objects.create(
-            username=handle,
-            full_name=name or handle,
-            email='',
-            is_active=True,
-        )
-        user.set_unusable_password()
-        user.save(update_fields=['password'])
-        return user
+        # One maker of such accounts (vent_auth/placeholders.py). This one made
+        # them with email='', which Users.email being unique refused on the
+        # second account of a run.
+        from vent_auth import placeholders
+        return placeholders.make(handle, name)
 
     def _apply(self, tournament, squads, people):
         out = []
