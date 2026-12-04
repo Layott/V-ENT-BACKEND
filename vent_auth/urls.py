@@ -106,6 +106,8 @@ urlpatterns = [
          name="admin_roles_catalogue"),
     path("admin/administrators/grant/", views_admin_admins.admin_grant_role,
          name="admin_grant_role"),
+    path("admin/administrators/invitations/<str:token>/cancel/",
+         views_admin_admins.admin_cancel_admin_invite, name="admin_cancel_admin_invite"),
 
     path("admin/tournaments/<str:tournament_ref>/analytics/",
          views_admin_tournaments.admin_tournament_analytics,
