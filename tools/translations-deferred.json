@@ -6,10 +6,12 @@
     "translation keys",
     "dictionary parity",
     "server codes",
-    "tx text"
+    "tx text",
+    "catalogue keys"
   ],
   "why": {
-    "translation keys, dictionary parity, server codes, tx text": "English first (CEO, 24 October 2026, inbox 538). The rule stands for every build from 24 October on (each ships in English, then gets its own French and Portuguese pass), so the deferral stays between passes."
+    "translation keys, dictionary parity, server codes, tx text": "English first (CEO, 24 October 2026, inbox 538). The rule stands for every build from 24 October on (each ships in English, then gets its own French and Portuguese pass), so the deferral stays between passes.",
+    "catalogue keys": "Added on the 4 December pass, reading 0. It reports French and Portuguese owed for a new scope or scoring choice, so it waits between passes with the other four."
   },
   "passes": [
     {
