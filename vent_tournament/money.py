@@ -20,6 +20,27 @@ CURRENCIES = {
 }
 
 
+def amount_label(amount, currency):
+    """An amount as a graphic prints it: "₦500,000", "$1,000", "500 VC".
+
+    For surfaces with no locale of their own (a broadcast graphic in OBS, a
+    designer's bound field, B13). Whole amounts lose their ".00"; a part
+    amount keeps two places. A screen a person reads formats on its own side,
+    in their language; this is for the ones that cannot.
+    """
+    if amount in (None, ''):
+        return ''
+    try:
+        value = Decimal(str(amount))
+    except Exception:
+        return ''
+    text = '{:,.0f}'.format(value) if value == value.to_integral_value() else '{:,.2f}'.format(value)
+    code = (currency or 'VC').upper()
+    if code == 'VC':
+        return '%s VC' % text
+    return '%s%s' % (CURRENCIES.get(code, {}).get('symbol', code + ' '), text)
+
+
 def prize_shown(currency, coins, typed=None):
     """A prize as the organiser set it, beside the coins it pays (inbox 444).
 

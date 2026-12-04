@@ -143,17 +143,28 @@ def places(tournament, request):
     regs = TournamentRegistration.objects.in_bulk([r['registration_id'] for r in rows if r.get('registration_id')])
     from .views_overlay_feed import side_identity
     out = []
+    from .money import amount_label
+    from .views import prize_row
     for r in rows:
         rank = r.get('rank')
         if not rank:
             continue
         identity = side_identity(regs.get(r['registration_id']), request) or {'name': '', 'tag': '', 'logo': ''}
         prize = prizes.get(rank)
+        # Through prize_row, the one reader every screen uses: the prize as
+        # the organiser announced it ("500000" NGN), and the coins that pay it.
+        # This sent the coin figure beside the typed currency, so a prize of
+        # 500,000 naira reached the broadcast as "500 NGN" (B13, 4 December 2026).
+        shown = prize_row(prize) if prize is not None else None
+        typed = shown is not None and shown['amount'] is not None
         out.append(dict(
             identity,
             place=rank,
-            prize=str(prize.prize) if prize is not None else '',
-            prize_currency=(prize.currency if prize is not None else ''),
+            prize=(shown['amount'] if typed else shown['prize']) if shown else '',
+            prize_currency=(shown['currency'] if typed else 'VC') if shown else '',
+            prize_vc=shown['prize'] if shown else '',
+            prize_label=(amount_label(shown['amount'] if typed else shown['prize'],
+                                      shown['currency'] if typed else 'VC') if shown else ''),
             prize_extras=(prize.extras if prize is not None else ''),
             qualified=bool(r.get('status') == 'qualified' or (through and rank <= through)),
         ))

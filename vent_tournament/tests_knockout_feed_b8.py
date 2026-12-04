@@ -39,8 +39,14 @@ class KnockoutFeedTests(TestCase):
         self.assertTrue(quarters[0]['home']['name'])
 
     def test_places_prizes_and_the_champion_follow_the_standings(self):
-        TournamentPrizeDistribution.objects.create(tournament=self.t, position=1, prize=50000, currency='NGN')
-        TournamentPrizeDistribution.objects.create(tournament=self.t, position=3, prize=10000, currency='NGN')
+        # The shape the wizard stores (views._prize_rows): the coins that pay,
+        # and beside them the naira as typed. This used 50000 coins marked NGN,
+        # a row the site never writes, and passed while the feed paired the coin
+        # figure with the typed currency (B13, 4 December 2026).
+        TournamentPrizeDistribution.objects.create(tournament=self.t, position=1, prize=50,
+                                                   amount_original=50000, currency='NGN')
+        TournamentPrizeDistribution.objects.create(tournament=self.t, position=3, prize=10,
+                                                   amount_original=10000, currency='NGN')
         play_chalk(self.t)
         k = self.feed()['knockout']
         by_place = {}
@@ -50,6 +56,7 @@ class KnockoutFeedTests(TestCase):
         self.assertEqual(len(by_place[3]), 2)
         self.assertEqual(len(by_place[5]), 4)
         self.assertEqual(by_place[1][0]['prize'], '50000.00')
+        self.assertEqual(by_place[1][0]['prize_vc'], '50.00')
         self.assertEqual(by_place[3][0]['prize_currency'], 'NGN')
         self.assertEqual(k['champion']['name'], by_place[1][0]['name'])
 

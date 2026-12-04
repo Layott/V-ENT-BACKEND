@@ -215,7 +215,7 @@ def field_catalogue(places=8):
 
 
 ROW_FIELDS = {
-    'knockout.places': ['place', 'name', 'logo', 'prize', 'tag', 'qualified'],
+    'knockout.places': ['place', 'name', 'logo', 'prize_label', 'prize', 'tag', 'qualified'],
     'knockout.results_today': ['home.name', 'home.logo', 'home.score', 'home.penalties',
                                'away.name', 'away.logo', 'away.score', 'away.penalties',
                                'round', 'station'],
