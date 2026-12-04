@@ -62,6 +62,30 @@ class WalletError(Exception):
                     **self.params)
 
 
+def refuse_without_pin(wallet, pin):
+    """None when `pin` is this wallet's PIN, else the refusal to answer with.
+
+    For a door where a person presses to spend their coins (inbox 636, 4
+    December 2026: the PIN settings saves "should also be what is actually used
+    for payments and it work everywhere necessary"). Call it before the door's
+    own transaction, so a wrong try stays counted though nothing moves.
+
+    No PIN sent at all is PIN_NEEDED and is not counted as a wrong try: a
+    screen may press first and ask for the PIN only when the wallet is what
+    pays, which it learns from this answer. A wallet with no PIN set is
+    PIN_REQUIRED, as at every other door.
+    """
+    if wallet is None or not wallet.pin_hash:
+        return WalletError('Set a wallet PIN before paying with coins.', 'PIN_REQUIRED').body()
+    if pin in (None, ''):
+        return WalletError('Enter your wallet PIN to pay.', 'PIN_NEEDED').body()
+    try:
+        check_pin(wallet, pin)
+    except WalletError as exc:
+        return exc.body()
+    return None
+
+
 #: How each kind of wallet is addressed on a Transaction row.
 _COLUMN = {
     UserWallet: 'wallet',

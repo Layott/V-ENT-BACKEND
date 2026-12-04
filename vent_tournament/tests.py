@@ -379,7 +379,11 @@ class PrizeDistributionTests(TestCase):
         TournamentPrizeDistribution.objects.create(tournament=t, position=2, prize=500)
         # A free tournament's prizes come out of the organiser's own wallet
         # (13 September 2026): nothing is minted. So the organiser holds them.
-        UserWallet.objects.filter(user=org).update(wallet_balance=1500)
+        # Topping the pool up from that wallet takes the organiser's PIN
+        # (inbox 636), so the wallet has one and every payout sends it.
+        from django.contrib.auth.hashers import make_password
+        UserWallet.objects.filter(user=org).update(wallet_balance=1500,
+                                                   pin_hash=make_password('2468'))
         return org, t
 
     def test_distribute_credits_winner_wallet(self):
@@ -400,7 +404,7 @@ class PrizeDistributionTests(TestCase):
 
         resp = client_for(org).post(
             f'/tournament/{t.tournament_id}/distribute-prizes/',
-            {'confirm': True}, format='json')
+            {'confirm': True, 'pin': '2468'}, format='json')
         self.assertEqual(resp.status_code, 200, resp.content)
 
         champ_wallet = UserWallet.objects.get(user=champ_reg.user)
@@ -413,9 +417,9 @@ class PrizeDistributionTests(TestCase):
     def test_distribute_is_idempotent(self):
         org, t = self._completed_tournament_with_prizes()
         client_for(org).post(f'/tournament/{t.tournament_id}/distribute-prizes/',
-                             {'confirm': True}, format='json')
+                             {'confirm': True, 'pin': '2468'}, format='json')
         resp2 = client_for(org).post(f'/tournament/{t.tournament_id}/distribute-prizes/',
-                                     {'confirm': True}, format='json')
+                                     {'confirm': True, 'pin': '2468'}, format='json')
         self.assertEqual(resp2.status_code, 409, resp2.content)
         self.assertEqual(resp2.json()['code'], 'ALREADY_DISTRIBUTED')
         # No double credit.

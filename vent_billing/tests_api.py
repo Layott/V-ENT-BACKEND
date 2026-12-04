@@ -574,8 +574,12 @@ class SubscriberScreenTests(TestCase):
 
     def test_subscribing_through_the_api_answers_with_the_invoice(self):
         other, other_auth = a_user('ss_other', coins=50)
+        # The wallet pays, so the wallet PIN is asked (inbox 636).
+        from django.contrib.auth.hashers import make_password
+        from vent_auth.models import UserWallet
+        UserWallet.objects.filter(user=other).update(pin_hash=make_password('2468'))
         res = self.client.post('/billing/plan/%s/subscribe/' % self.plan.slug,
-                               {}, format='json', **other_auth)
+                               {'pin': '2468'}, format='json', **other_auth)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data['data']['invoice']['collected_vc'], 5)
         self.assertEqual(res.data['data']['state'], states.ACTIVE)

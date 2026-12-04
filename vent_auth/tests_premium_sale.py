@@ -18,6 +18,8 @@ What these hold, beyond "it sets the field":
   * expiry turns it off, and never touches a grant.
 """
 import uuid
+
+from django.contrib.auth.hashers import make_password
 from datetime import timedelta
 
 from django.test import TestCase
@@ -29,6 +31,9 @@ from .models import (AdminSetting, Organization, OrgMember, PremiumInterest,
                      PremiumPurchase, Transaction, Users, UserWallet)
 
 
+TEST_PIN = '2468'
+
+
 def make_user(i, *, coins=0):
     user = Users.objects.create(
         username='ps%s' % i, email='ps%s@test.co' % i,
@@ -36,8 +41,10 @@ def make_user(i, *, coins=0):
         login_session_created_at=timezone.now(),
         is_active=True,
     )
+    # Every wallet here has a PIN, and every buy sends it: buying with coins
+    # takes the wallet PIN like every spend a person presses for (inbox 636).
     UserWallet.objects.create(user_wallet_id=uuid.uuid4().hex[:10], user=user,
-                              wallet_balance=coins)
+                              wallet_balance=coins, pin_hash=make_password(TEST_PIN))
     return user
 
 
@@ -82,7 +89,7 @@ class NotOnSaleTests(TestCase):
         self.assertFalse(res.data['data']['signed_in'])
 
     def test_buying_is_refused_with_a_code(self):
-        res = self.client.post('/auth/premium/buy/', {'months': 1},
+        res = self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1},
                                format='json')
         self.assertEqual(res.status_code, 400)
         self.assertEqual(res.data['code'], 'PREMIUM_NOT_ON_SALE')
@@ -90,7 +97,7 @@ class NotOnSaleTests(TestCase):
         self.assertFalse(self.user.is_premium)
 
     def test_nothing_is_charged_when_it_is_refused(self):
-        self.client.post('/auth/premium/buy/', {'months': 1}, format='json')
+        self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1}, format='json')
         self.assertEqual(UserWallet.objects.get(user=self.user).wallet_balance,
                          1000)
 
@@ -128,7 +135,7 @@ class BuyingTests(TestCase):
         self.client = client_for(self.user)
 
     def test_one_month_turns_it_on_and_takes_the_coins(self):
-        res = self.client.post('/auth/premium/buy/', {'months': 1},
+        res = self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1},
                                format='json')
         self.assertEqual(res.status_code, 200)
         self.user.refresh_from_db()
@@ -139,7 +146,7 @@ class BuyingTests(TestCase):
 
     def test_the_period_is_thirty_days(self):
         before = timezone.now()
-        self.client.post('/auth/premium/buy/', {'months': 1}, format='json')
+        self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1}, format='json')
         self.user.refresh_from_db()
         self.assertAlmostEqual(
             (self.user.premium_until - before).days, 30, delta=1)
@@ -148,23 +155,23 @@ class BuyingTests(TestCase):
         """A year that costs twelve times the month is arithmetic, not a year."""
         self.user.wallet.wallet_balance = 400
         self.user.wallet.save(update_fields=['wallet_balance'])
-        res = self.client.post('/auth/premium/buy/', {'months': 12},
+        res = self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 12},
                                format='json')
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data['data']['coins'], 250)
 
     def test_three_months_costs_three_times(self):
-        self.client.post('/auth/premium/buy/', {'months': 3}, format='json')
+        self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 3}, format='json')
         self.assertEqual(PremiumPurchase.objects.get().coins, 75)
 
     def test_it_writes_a_transaction_on_the_real_wallet(self):
-        self.client.post('/auth/premium/buy/', {'months': 1}, format='json')
+        self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1}, format='json')
         tx = Transaction.objects.filter(wallet__user=self.user).latest('id')
         self.assertEqual(tx.amount, -25)
         self.assertIn('premium', tx.description.lower())
 
     def test_it_records_the_purchase_with_the_price_it_charged(self):
-        self.client.post('/auth/premium/buy/', {'months': 1}, format='json')
+        self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1}, format='json')
         row = PremiumPurchase.objects.get()
         self.assertEqual(row.coins, 25)
         self.assertEqual(row.buyer_id, self.user.user_id)
@@ -172,13 +179,13 @@ class BuyingTests(TestCase):
         self.assertIsNone(row.org_id)
 
     def test_a_price_change_does_not_rewrite_what_was_paid(self):
-        self.client.post('/auth/premium/buy/', {'months': 1}, format='json')
+        self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1}, format='json')
         set_price(monthly=99)
         self.assertEqual(PremiumPurchase.objects.get().coins, 25)
 
     def test_it_is_refused_when_the_balance_is_short(self):
         poor = make_user(3, coins=5)
-        res = client_for(poor).post('/auth/premium/buy/', {'months': 1},
+        res = client_for(poor).post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1},
                                     format='json')
         self.assertEqual(res.status_code, 402)
         self.assertEqual(res.data['code'], 'INSUFFICIENT_FUNDS')
@@ -188,10 +195,10 @@ class BuyingTests(TestCase):
 
     def test_paying_twice_buys_two_months(self):
         """Time is added, never overwritten."""
-        self.client.post('/auth/premium/buy/', {'months': 1}, format='json')
+        self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1}, format='json')
         self.user.refresh_from_db()
         first_end = self.user.premium_until
-        self.client.post('/auth/premium/buy/', {'months': 1}, format='json')
+        self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1}, format='json')
         self.user.refresh_from_db()
         self.assertAlmostEqual(
             (self.user.premium_until - first_end).days, 30, delta=1)
@@ -200,14 +207,14 @@ class BuyingTests(TestCase):
         self.user.is_premium = False
         self.user.premium_until = timezone.now() - timedelta(days=40)
         self.user.save(update_fields=['is_premium', 'premium_until'])
-        self.client.post('/auth/premium/buy/', {'months': 1}, format='json')
+        self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1}, format='json')
         self.user.refresh_from_db()
         self.assertGreater(self.user.premium_until,
                            timezone.now() + timedelta(days=29))
 
     def test_a_granted_account_is_refused_rather_than_charged(self):
         premium_admin.apply_premium(self.user, on=True, note='Partner')
-        res = self.client.post('/auth/premium/buy/', {'months': 1},
+        res = self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1},
                                format='json')
         self.assertEqual(res.status_code, 409)
         self.assertEqual(res.data['code'], 'ALREADY_PREMIUM')
@@ -215,17 +222,17 @@ class BuyingTests(TestCase):
                          100)
 
     def test_the_note_says_it_was_paid_for(self):
-        self.client.post('/auth/premium/buy/', {'months': 1}, format='json')
+        self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1}, format='json')
         self.user.refresh_from_db()
         self.assertEqual(self.user.premium_note, 'Paid 25 VC for 1 month')
 
     def test_a_stranger_cannot_buy(self):
-        res = APIClient().post('/auth/premium/buy/', {'months': 1},
+        res = APIClient().post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1},
                                format='json')
         self.assertEqual(res.status_code, 401)
 
     def test_the_offer_says_where_the_buyer_stands(self):
-        self.client.post('/auth/premium/buy/', {'months': 1}, format='json')
+        self.client.post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1}, format='json')
         res = self.client.get('/auth/premium/offer/')
         self.assertTrue(res.data['data']['me']['is_premium'])
         self.assertFalse(res.data['data']['me']['granted'])
@@ -245,7 +252,7 @@ class BuyingForAnOrganisationTests(TestCase):
     def test_the_owner_may_buy_for_it(self):
         res = client_for(self.owner).post(
             '/auth/premium/buy/',
-            {'months': 1, 'organisation': self.org.slug}, format='json')
+            {'pin': TEST_PIN, 'months': 1, 'organisation': self.org.slug}, format='json')
         self.assertEqual(res.status_code, 200)
         self.org.refresh_from_db()
         self.assertTrue(self.org.is_premium)
@@ -258,7 +265,7 @@ class BuyingForAnOrganisationTests(TestCase):
     def test_a_stranger_may_not(self):
         res = client_for(self.stranger).post(
             '/auth/premium/buy/',
-            {'months': 1, 'organisation': self.org.slug}, format='json')
+            {'pin': TEST_PIN, 'months': 1, 'organisation': self.org.slug}, format='json')
         self.assertEqual(res.status_code, 403)
         self.org.refresh_from_db()
         self.assertFalse(self.org.is_premium)
@@ -271,13 +278,13 @@ class BuyingForAnOrganisationTests(TestCase):
         OrgMember.objects.create(org=self.org, user=member, role='member')
         res = client_for(member).post(
             '/auth/premium/buy/',
-            {'months': 1, 'organisation': self.org.slug}, format='json')
+            {'pin': TEST_PIN, 'months': 1, 'organisation': self.org.slug}, format='json')
         self.assertEqual(res.status_code, 403)
 
     def test_an_unknown_organisation_is_a_404(self):
         res = client_for(self.owner).post(
             '/auth/premium/buy/',
-            {'months': 1, 'organisation': 'nope-not-here'}, format='json')
+            {'pin': TEST_PIN, 'months': 1, 'organisation': 'nope-not-here'}, format='json')
         self.assertEqual(res.status_code, 404)
 
     def test_the_offer_lists_what_they_may_buy_for(self):
@@ -359,6 +366,6 @@ class BuyingClearsTheInterestTests(TestCase):
         user = make_user(10, coins=100)
         premium_sale.register_interest(user, 'prize-plan')
         set_price(monthly=25)
-        client_for(user).post('/auth/premium/buy/', {'months': 1},
+        client_for(user).post('/auth/premium/buy/', {'pin': TEST_PIN, 'months': 1},
                               format='json')
         self.assertEqual(PremiumInterest.objects.filter(user=user).count(), 0)

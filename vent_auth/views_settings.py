@@ -255,6 +255,23 @@ def _update_section(request, section):
     data = dict(obj.data or {})
     incoming = request.data if isinstance(request.data, dict) else {}
     cleaned, ignored = clean_settings(section, incoming)
+    # A name this section neither stores nor ever handed out is a screen
+    # keeping something here that belongs to another model, and answering
+    # "success" while dropping it is how that hid: the wallet PIN card sent
+    # `wallet_pin_set`, this said "Settings updated.", and the PIN was never
+    # set (inbox 636, 4 December 2026; the third such copy after the profile
+    # panels and the default card). Refused by name instead. What the server
+    # sent itself (the merged section a panel echoes back, read-only keys like
+    # two_factor_enabled included) is still let through and ignored.
+    handed = _merged(data)
+    echoes = set(handed if section is None else (handed.get(section) or {}))
+    unknown = [name for name in ignored if name not in echoes]
+    if unknown:
+        return Response({
+            'status': 'error', 'code': 'UNKNOWN_SETTING',
+            'data': {'names': unknown},
+            'message': 'These are not settings here: %s.' % ', '.join(unknown),
+        }, status=status.HTTP_400_BAD_REQUEST)
     for where, values in cleaned.items():
         if where is None:
             data.update(values)

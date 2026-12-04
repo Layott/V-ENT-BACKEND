@@ -725,6 +725,20 @@ CATCHERS = [
      'every purchase that can refuse for want of coins offers a card instead',
      ROOT, ["python", "tools/check-card-path.py"], True),
 
+    # CEO, 4 December (inbox 636), on the wallet PIN settings now saves: "it
+    # should also be what is actually used for payments and it work severywhere
+    # necessaary". Three doors moved coins without it that day (Premium, a
+    # subscription's first charge, a prize top-up), after shared wallets and a
+    # pin=None that once meant no check. Every place coins leave a wallet is
+    # listed in tools/coin-doors.json with the door that asks the PIN, or why
+    # nobody is there to type one.
+    ('pin doors',
+     'every place coins leave a wallet asks the PIN at its door or says why not',
+     ROOT, ["python", "tools/check-pin-doors.py"], True),
+    ('pin doors self-test',
+     'the PIN-door catcher finds debits, ignores credits and refuses unlisted ones',
+     ROOT, ["python", "tools/check-pin-doors.py", "--self-test"], True),
+
     # A ticket is a place in a finite room, and three doors have made one
     # without asking the room: no door at all (28 August), the paid guest
     # checkout at the gateway (12 September), comps (27 October, inbox 564).

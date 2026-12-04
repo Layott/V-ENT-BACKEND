@@ -597,6 +597,31 @@ def distribute_prizes(request, tournament_id):
         return _err('Check who is being paid what, then confirm.',
                     'CONFIRM_REQUIRED', http.HTTP_409_CONFLICT, data=plan)
 
+    # When entries do not cover the prizes, the rest comes out of the
+    # organiser's own wallet, so it takes their wallet PIN, like every spend a
+    # person presses for (inbox 636). Theirs alone: nobody else knows it, and
+    # nobody else should be spending it. A scheduled payout runs on the say-so
+    # given when it was scheduled (pay_due_prizes), and does not come here.
+    # A wallet that cannot cover the top-up is told so by distribute (402,
+    # pool_short, with the numbers); a PIN would only stand in front of that.
+    funding = prize_service.plan(tournament)
+    topup = funding.get('from_wallet_vc') or 0
+    if topup > 0 and funding.get('wallet_can_cover'):
+        if not is_creator:
+            return _err('Only the organiser can top the prize pool up from their own wallet.',
+                        'TOPUP_ORGANISER_ONLY', http.HTTP_403_FORBIDDEN,
+                        data={'from_wallet_vc': topup})
+        from vent_auth import wallets
+        from vent_auth.models import UserWallet
+        refusal = wallets.refuse_without_pin(
+            UserWallet.objects.filter(user_id=tournament.tournament_creator_id).first(),
+            request.data.get('pin'))
+        if refusal is not None:
+            return _err(refusal['message'], refusal['code'], http.HTTP_400_BAD_REQUEST,
+                        data=dict({k: v for k, v in refusal.items()
+                                   if k not in ('status', 'code', 'message')},
+                                  from_wallet_vc=topup))
+
     try:
         distributions = prize_service.distribute(
             tournament, triggered_by=user, auto=False, force_recompute=force_recompute,
