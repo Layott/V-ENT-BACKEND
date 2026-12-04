@@ -17,6 +17,7 @@ from rest_framework.response import Response
 
 from vent_auth import inputs
 from vent_auth.actors import actor_from_request
+from vent_auth.throttle import limited
 
 from . import intake
 from .access import may
@@ -196,3 +197,181 @@ def mapping_detail(request, mapping_id):
     if not deleted:
         return _err('Mapping not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
     return _ok({}, 'Mapping removed.')
+
+
+# ---------------------------------------------------------------------------
+# From an address (build list B4, inbox 608-8)
+#
+#     POST /tournament/<ref>/intake/fetch/                  {url, headers, path, mapping_id} -> like read
+#     GET  /tournament/<ref>/intake/sources/                the saved addresses (header names only)
+#     POST /tournament/<ref>/intake/sources/                save one {name, url, headers, path, columns, every_minutes}
+#     PATCH/DELETE /tournament/<ref>/intake/sources/<id>/   change or remove one
+#     POST /tournament/<ref>/intake/sources/<id>/pull/      fetch it now and import (preview: true to only check)
+# ---------------------------------------------------------------------------
+
+_SAY.update({
+    'URL_REQUIRED': 'Give the address of the list.',
+    'URL_INVALID': 'That is not a web address.',
+    'URL_NOT_HTTPS': 'The address must start with https://.',
+    'URL_HAS_CREDENTIALS': 'Put a key in a header, not in the address.',
+    'URL_PRIVATE_HOST': 'That address is inside a private network, which V-ENT does not call.',
+    'UNREACHABLE': 'That address could not be reached.',
+    'TIMEOUT': 'That address took too long to answer.',
+    'REDIRECT_NOT_FOLLOWED': 'That address sent V-ENT somewhere else. Give the final address.',
+    'SOURCE_REFUSED': 'That address refused V-ENT. Check the key in the headers.',
+    'SOURCE_ERROR': 'That address answered with an error.',
+    'TOO_LARGE': 'That list is larger than 5 MB.',
+    'NOT_JSON': 'That address said it sent JSON, but it could not be read as JSON.',
+    'HEADER_NAME_INVALID': 'A header name can only use letters, digits and dashes.',
+    'HEADER_VALUE_INVALID': 'A header value is too long or has a line break in it.',
+    'TOO_MANY_HEADERS': 'Ten headers at most.',
+    'HEADERS_UNREADABLE': 'The saved headers could not be read. Enter them again.',
+    'EVERY_INVALID': 'Pull every 5, 15, 30 or 60 minutes, or only when pressed.',
+    'TOO_MANY_SOURCES': 'A tournament keeps five saved addresses at most.',
+    'SOURCE_NOT_FOUND': 'No such saved address on this tournament.',
+})
+
+
+def _source_refuse(exc):
+    body = {'field': exc.field} if getattr(exc, 'field', None) else None
+    return _err(_SAY.get(exc.code, 'That address could not be used.'), exc.code, extra=body)
+
+
+def _with_mapping(user, request, headings):
+    """B3's first answer for these headings, with a saved mapping on top."""
+    columns = intake.guess(headings)
+    chosen = None
+    mapping_id = request.data.get('mapping_id')
+    if mapping_id not in (None, '') and str(mapping_id).isdigit():
+        # rls: owner=user, the organiser _guard returned; another person's mapping finds nothing.
+        chosen = RegistrationIntakeMapping.objects.filter(owner=user, pk=mapping_id).first()
+        if chosen is not None:
+            for heading in headings:
+                if chosen.columns.get(heading) in intake.FIELD_KEYS:
+                    columns[heading] = chosen.columns[heading]
+    return columns, chosen
+
+
+@api_view(['POST'])
+@limited('intake-fetch', 20)
+def fetch(request, tournament_id):
+    from . import intake_sources
+    user, tournament, error = _guard(request, tournament_id)
+    if error is not None:
+        return error
+    try:
+        table = intake_sources.fetch(
+            inputs.read_text(request.data, 'url', max_length=500),
+            intake_sources.clean_headers(request.data.get('headers')),
+            inputs.read_text(request.data, 'path', max_length=200))
+    except intake_sources.SourceError as exc:
+        return _source_refuse(exc)
+    columns, chosen = _with_mapping(user, request, table['headings'])
+    return _ok({'headings': table['headings'], 'rows': table['rows'],
+                'row_count': len(table['rows']), 'columns': columns,
+                'mapping_id': chosen.id if chosen else None, 'fields': _fields()},
+               'Read %d rows.' % len(table['rows']))
+
+
+def _source_fields(request, source, creating):
+    """Apply what was sent to a source. Raises SourceError or IntakeError."""
+    from . import intake_sources
+    data = request.data
+    if creating or 'url' in data:
+        url = inputs.read_text(data, 'url', max_length=500)
+        problem = intake_sources.url_problem(url)
+        if problem:
+            raise intake_sources.SourceError(problem, 'url')
+        source.url = url
+    if creating or 'headers' in data:
+        headers = intake_sources.clean_headers(data.get('headers'))
+        source.headers_locked = intake_sources.lock_headers(headers)
+        source.header_names = list(headers)
+    if creating or 'path' in data:
+        source.list_path = inputs.read_text(data, 'path', max_length=200)
+    if creating or 'columns' in data:
+        columns = data.get('columns')
+        if not isinstance(columns, dict) or not columns:
+            raise intake.IntakeError('MAPPING_NOT_AN_OBJECT')
+        source.columns = intake.clean_columns(columns, list(columns)[:intake.MAX_COLUMNS])
+    if creating or 'every_minutes' in data:
+        every = inputs.read_int(data, 'every_minutes', default=0, minimum=0, maximum=60)
+        if every not in intake_sources.EVERY:
+            raise intake_sources.SourceError('EVERY_INVALID', 'every_minutes')
+        source.every_minutes = every
+    if creating or 'name' in data:
+        source.name = inputs.read_text(data, 'name', max_length=80) or 'Registrations'
+
+
+@api_view(['GET', 'POST'])
+@limited('intake-sources', 30)
+def sources(request, tournament_id):
+    from . import intake_sources
+    from .models import RegistrationSource
+    user, tournament, error = _guard(request, tournament_id)
+    if error is not None:
+        return error
+    if request.method == 'GET':
+        return _ok({'sources': [intake_sources.row(s) for s in tournament.registration_sources.all()],
+                    'every': list(intake_sources.EVERY)})
+    if tournament.registration_sources.count() >= 5:
+        return _source_refuse(intake_sources.SourceError('TOO_MANY_SOURCES'))
+    source = RegistrationSource(tournament=tournament, created_by=user)
+    try:
+        _source_fields(request, source, creating=True)
+    except intake_sources.SourceError as exc:
+        return _source_refuse(exc)
+    except intake.IntakeError as exc:
+        return _refuse(exc)
+    source.save()
+    return _ok(intake_sources.row(source), 'Address saved.')
+
+
+def _source(tournament, source_id):
+    # rls: a source is reached only through the tournament _guard cleared; another
+    # tournament's source id answers the same as a missing one (R88).
+    return tournament.registration_sources.filter(pk=source_id).first()
+
+
+@api_view(['PATCH', 'DELETE'])
+@limited('intake-sources', 30)
+def source_detail(request, tournament_id, source_id):
+    from . import intake_sources
+    user, tournament, error = _guard(request, tournament_id)
+    if error is not None:
+        return error
+    source = _source(tournament, source_id)
+    if source is None:
+        return _err(_SAY['SOURCE_NOT_FOUND'], 'SOURCE_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    if request.method == 'DELETE':
+        source.delete()
+        return _ok({}, 'Address removed.')
+    try:
+        _source_fields(request, source, creating=False)
+    except intake_sources.SourceError as exc:
+        return _source_refuse(exc)
+    except intake.IntakeError as exc:
+        return _refuse(exc)
+    source.save()
+    return _ok(intake_sources.row(source), 'Address updated.')
+
+
+@api_view(['POST'])
+@limited('intake-fetch', 20)
+def source_pull(request, tournament_id, source_id):
+    from . import intake_sources
+    user, tournament, error = _guard(request, tournament_id)
+    if error is not None:
+        return error
+    source = _source(tournament, source_id)
+    if source is None:
+        return _err(_SAY['SOURCE_NOT_FOUND'], 'SOURCE_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    preview = inputs.read_bool(request.data, 'preview', default=False)
+    try:
+        result = intake_sources.pull(source, commit=not preview, actor=user)
+    except intake_sources.SourceError as exc:
+        return _source_refuse(exc)
+    if preview:
+        return _ok(result, 'Preview only. Nothing was saved.')
+    added = sum(1 for r in result.get('rows', []) if r.get('code') in ('NEW_PLACEHOLDER', 'ACCOUNT_FOUND'))
+    return _ok(dict(result, source=intake_sources.row(source)), '%d added.' % added)

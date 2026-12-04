@@ -50,6 +50,10 @@ SCOPES = {
     # put results into real matches and tie game accounts to real people.
     'studio:accounts': 'Link player accounts in your game to V-ENT accounts',
     'studio:sessions': 'Run game sessions for V-ENT matches and report their results',
+    # Registrations sent in from another app (build list B4, inbox 608-8). It
+    # writes, so a live key with it is reviewed like the studio scopes.
+    'tournaments:registrations:write': 'Add registrations to tournaments the key\'s owner runs, '
+                                       'from any list shape, through a column mapping',
 }
 
 SCOPE_CHOICES = [(key, label) for key, label in SCOPES.items()]

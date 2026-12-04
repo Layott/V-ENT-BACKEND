@@ -688,6 +688,42 @@ class RegistrationIntakeMapping(models.Model):
         return '%s (%s)' % (self.name, self.owner_id)
 
 
+class RegistrationSource(models.Model):
+    """Another app's list of registrations, at an address V-ENT pulls (B4).
+
+    CEO, 3 December 2026 (inbox 608-8): registrations from "all types of APIs".
+    The address, the headers it wants, where the list sits in its answer and
+    which column is which, saved so the same list is pulled again on a press or
+    on a timer. `intake_sources.py` owns how it is fetched and imported.
+
+    The headers usually carry the other app's key, so they are kept encrypted
+    (R63) and only their names are ever shown back.
+    """
+    id = models.AutoField(primary_key=True)
+    tournament = models.ForeignKey(Tournament, on_delete=models.CASCADE,
+                                   related_name='registration_sources')
+    name = models.CharField(max_length=80, default='Registrations')
+    url = models.URLField(max_length=500)
+    headers_locked = models.TextField(blank=True, default='')
+    header_names = models.JSONField(default=list, blank=True)
+    list_path = models.CharField(max_length=200, blank=True, default='')
+    #: {column heading as the other app writes it: field key from intake.FIELDS}.
+    columns = models.JSONField(default=dict, blank=True)
+    #: Minutes between pulls; 0 is only when the organiser presses.
+    every_minutes = models.PositiveSmallIntegerField(default=0)
+    created_by = models.ForeignKey(Users, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name='registration_sources')
+    last_pulled_at = models.DateTimeField(null=True, blank=True)
+    last_result = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']
+
+    def __str__(self):
+        return '%s for %s' % (self.name, self.tournament_id)
+
+
 class TournamentRegistrationDraft(models.Model):
     """Where somebody is up to in registering for a tournament (inbox 436).
 

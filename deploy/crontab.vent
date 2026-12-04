@@ -32,6 +32,7 @@ MAILTO=""
 */10 * * * * cd /srv/vent/backend && ./venv/bin/python manage.py make_due_editions >> /srv/vent/logs/editions.log 2>&1
 */15 * * * * cd /srv/vent/backend && ./venv/bin/python manage.py settle_pending_topups >> /srv/vent/logs/topups.log 2>&1
 */15 * * * * cd /srv/vent/backend && ./venv/bin/python manage.py pay_due_prizes >> /srv/vent/logs/prizes.log 2>&1
+*/5 * * * * cd /srv/vent/backend && ./venv/bin/python manage.py pull_registration_sources >> /srv/vent/logs/registration_sources.log 2>&1
 
 # ------------------------------------------------------------------ hourly
 # Safe to run as often as you like: a period already charged is never charged twice.
