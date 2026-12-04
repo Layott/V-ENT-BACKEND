@@ -168,6 +168,47 @@ def set_place(request, match_id):
 
 
 @api_view(['POST'])
+def live_score(request, match_id):
+    """POST /tournament/match/<id>/live/ - the score while the match is played (B7).
+
+    Body: {"score_p1": n, "score_p2": n} and, in a shoot-out,
+    {"penalties_p1": n, "penalties_p2": n}. The match's own score: the broadcast
+    reads it, and recording the result later is the same numbers. A scheduled
+    match becomes "in progress" with its first live score. A finished one is
+    refused; taking a result back is the reopen door.
+    """
+    user, err = actor_from_request(request)
+    if err:
+        return err
+    match = _match(match_id)
+    if not may_record_results(user, match.tournament):
+        return _err('Only the people running this tournament can keep the score.',
+                    'FORBIDDEN', status.HTTP_403_FORBIDDEN)
+    if match.status not in ('scheduled', 'in_progress'):
+        return _err('This match is not open.', 'MATCH_NOT_OPEN', status.HTTP_409_CONFLICT)
+    if not (match.participant_1_id and match.participant_2_id):
+        return _err('Both sides must be known before the match is played.', 'SIDES_NOT_KNOWN',
+                    status.HTTP_409_CONFLICT)
+    s1 = inputs.read_int(request.data, 'score_p1', required=True, minimum=0, maximum=999)
+    s2 = inputs.read_int(request.data, 'score_p2', required=True, minimum=0, maximum=999)
+    p1 = inputs.read_int(request.data, 'penalties_p1', minimum=0, maximum=99)
+    p2 = inputs.read_int(request.data, 'penalties_p2', minimum=0, maximum=99)
+    with transaction.atomic():
+        locked = BracketMatch.objects.select_for_update().get(pk=match.pk)
+        if locked.status not in ('scheduled', 'in_progress'):
+            return _err('This match is not open.', 'MATCH_NOT_OPEN', status.HTTP_409_CONFLICT)
+        locked.score_p1, locked.score_p2 = s1, s2
+        fields = ['score_p1', 'score_p2', 'status']
+        if 'penalties_p1' in request.data or 'penalties_p2' in request.data:
+            locked.penalties_p1, locked.penalties_p2 = p1, p2
+            fields += ['penalties_p1', 'penalties_p2']
+        locked.status = 'in_progress'
+        locked.save(update_fields=fields)
+    match.refresh_from_db()
+    return _ok({'match': match_shape.match_row(match, private=True)}, 'Score updated.')
+
+
+@api_view(['POST'])
 def set_room(request, match_id):
     """POST /tournament/match/<id>/room/ - post the room code and password.
 

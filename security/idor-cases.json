@@ -8963,6 +8963,44 @@
    "r88": {
     "publicRead": "stations and their boards are the venue's public schedule (which desk, who plays now, who is next), the same thing the room's screen shows; room codes stay out unless the viewer may record results"
    }
+  },
+  {
+   "name": "B cannot keep the score of A's match",
+   "route": "tournament/match/<int:match_id>/live/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/match/{id}/live/",
+    "body": {
+     "score_p1": 9,
+     "score_p2": 0
+    }
+   },
+   "id": "R88MISSING",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the match is looked up before the results right is checked, so a real match answers 403 and a missing one 404; a match id is not secret (the bracket page lists every one)"
+   }
+  },
+  {
+   "name": "B cannot change what A's broadcast has on air",
+   "route": "tournament/<str:tournament_id>/studio/sessions/<int:session_id>/on-air/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/studio/sessions/1/on-air/",
+    "body": {
+     "clear": true
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the production right is checked before the session is looked up, so a real and a missing session answer the same 403"
+   }
   }
  ]
 }

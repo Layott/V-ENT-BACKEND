@@ -123,6 +123,8 @@ urlpatterns = [
          name="studio_sessions"),
     path("<str:tournament_id>/studio/sessions/<int:session_id>/",
          views_studio.session_detail, name="studio_session_detail"),
+    path("<str:tournament_id>/studio/sessions/<int:session_id>/on-air/",
+         views_studio.on_air, name="studio_on_air"),
     path("<str:tournament_id>/studio/sessions/<int:session_id>/element/<str:kind>/",
          views_studio.element, name="studio_element"),
     # The four layers an operator pastes into OBS once. See BroadcastSlot.
@@ -258,6 +260,7 @@ urlpatterns = [
     path("match/<int:match_id>/room/", views_match_day.set_room, name="match_room"),
     path("match/<int:match_id>/time/", views_match_day.set_time, name="match_time"),
     path("match/<int:match_id>/place/", views_match_day.set_place, name="match_place"),
+    path("match/<int:match_id>/live/", views_match_day.live_score, name="match_live_score"),
     path("match/<int:match_id>/confirm-score/", confirm_match_score, name="confirm_match_score"),
     path("match/<int:match_id>/raise-dispute/", raise_dispute, name="raise_dispute"),
     path("match/<int:match_id>/dispute/", raise_dispute, name="raise_dispute_alias"),  # contract-table alias

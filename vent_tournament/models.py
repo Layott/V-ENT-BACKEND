@@ -2117,6 +2117,13 @@ class BroadcastSession(models.Model):
     # were doing did not match the original design."
     THEMES = [('vent', 'V-ENT'), ('rivalry', 'CADE Rivalry Series')]
     theme = models.CharField(max_length=16, choices=THEMES, default='vent')
+    # What the broadcast has on air (build list B7). A station follows whatever
+    # is being played there; a match stays put. The scorebar and the versus card
+    # read this match's own names, pictures, score and penalties (on_air.py).
+    on_air_station = models.ForeignKey('TournamentStation', on_delete=models.SET_NULL,
+                                       null=True, blank=True, related_name='+')
+    on_air_match = models.ForeignKey('BracketMatch', on_delete=models.SET_NULL,
+                                     null=True, blank=True, related_name='+')
 
     started_by = models.ForeignKey(
         Users, on_delete=models.SET_NULL, null=True, blank=True,
