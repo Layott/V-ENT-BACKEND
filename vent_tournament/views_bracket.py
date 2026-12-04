@@ -518,6 +518,10 @@ def match_detail(request, match_id):
     if stage_engine.settle_no_show(match) or stage_engine.settle_auto_confirm(match):
         match.refresh_from_db()
     body = match_shape.match_row(match, private=True)
+    # A player in this match is "private" for the room code, never for the
+    # game settings the organiser kept to the staff (B5).
+    from .game_settings import for_match
+    body['game_settings'] = for_match(match, everyone=not is_staff)
     settings = stage_settings.of_match(match)
     body.update({
         'score_submissions': submissions,

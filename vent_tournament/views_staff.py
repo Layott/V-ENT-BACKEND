@@ -113,7 +113,8 @@ def staff(request, tournament_id):
 
     # A username, or an email address that may belong to nobody yet
     # (inbox 455): then the role waits for them behind an emailed link.
-    from vent_auth.invites import invitee_for, offer_role
+    # The rule is staff_add's, shared with the creation wizard (B5).
+    from . import staff_add
     raw = (inputs.read_text(request.data, 'username', max_length=254)
            or inputs.read_text(request.data, 'email', max_length=254))
     if not raw:
@@ -121,25 +122,18 @@ def staff(request, tournament_id):
     permissions, refused = _asked_permissions(request)
     if refused is not None:
         return refused
-    person, email, problem = invitee_for(raw)
-    if problem:
-        return _err('There is no account with that username.', 'USER_NOT_FOUND',
-                    status.HTTP_404_NOT_FOUND, field='username')
-    if person is None:
-        invite = offer_role(RoleInvite.KIND_TOURNAMENT, tournament, email, 'staff', user,
-                            scopes=permissions)
-        return _ok({'invited': email, 'awaiting_signup': True, 'invite': _invite_row(invite)},
+    try:
+        person, email, permissions = staff_add.check(
+            raw, permissions, organiser_id=tournament.tournament_creator_id)
+    except staff_add.StaffError as err:
+        http = status.HTTP_404_NOT_FOUND if err.code == 'USER_NOT_FOUND' else status.HTTP_400_BAD_REQUEST
+        return _err(err.message, err.code, http, field='username')
+    done = staff_add.add(tournament, user, person, email, permissions)
+    if 'invite' in done:
+        return _ok({'invited': email, 'awaiting_signup': True, 'invite': _invite_row(done['invite'])},
                    'Invitation sent to %s.' % email)
-    if person.user_id == tournament.tournament_creator_id:
-        return _err('That is the organiser; they can already enter results.',
-                    'ALREADY_ORGANISER', field='username')
-    # Somebody already helping keeps what they hold: changing it is PATCH, so
-    # a second press of Add never quietly takes a permission away.
-    row, made = TournamentStaff.objects.get_or_create(
-        tournament=tournament, user=person,
-        defaults={'permissions': permissions, 'added_by': user})
-    return _ok({'staff': _staff_rows(tournament), 'added': made},
-               'Added.' if made else 'Already helping.')
+    return _ok({'staff': _staff_rows(tournament), 'added': done['made']},
+               'Added.' if done['made'] else 'Already helping.')
 
 
 def _invite_row(invite):

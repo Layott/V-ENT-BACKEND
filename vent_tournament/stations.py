@@ -174,9 +174,9 @@ def board(tournament, station, *, private=False):
     done = list(here.filter(status='completed').order_by('-completed_at', '-id')[:5])
     row = station_row(station)
     row.update({
-        'now': [match_shape.match_row(m, private=private) for m in playing],
-        'next': [match_shape.match_row(m, private=private) for m in waiting[:6]],
-        'results': [match_shape.match_row(m, private=private) for m in done],
+        'now': [match_shape.match_row(m, private=private, staff=private) for m in playing],
+        'next': [match_shape.match_row(m, private=private, staff=private) for m in waiting[:6]],
+        'results': [match_shape.match_row(m, private=private, staff=private) for m in done],
         'waiting_count': len(waiting),
     })
     return row

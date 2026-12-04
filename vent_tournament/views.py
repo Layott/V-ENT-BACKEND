@@ -1056,6 +1056,27 @@ def _league_settings(data, team_size):
     }
 
 
+# Choices a tournament cannot be published without. A draft may be saved
+# before they are made; it stores them blank, because the columns are NOT
+# NULL and a None there crashed every early Save Draft with a 500 (found
+# walking build list B5, 4 December 2026).
+_CHOICES_TO_PUBLISH = (
+    ('tournament_type', 'where it is played (online, physical or hybrid)'),
+    ('tournament_access', 'who can enter (teams, players or both)'),
+)
+
+
+def _unmade_choices(read):
+    return [(name, words) for name, words in _CHOICES_TO_PUBLISH if not read(name)]
+
+
+def _choices_refusal(missing):
+    return Response({'code': 'FIELD_REQUIRED', 'status': 'error', 'field': missing[0][0],
+                     'data': {'fields': [name for name, _w in missing]},
+                     'message': 'Choose %s before publishing.' % ' and '.join(w for _n, w in missing)},
+                    status=status.HTTP_400_BAD_REQUEST)
+
+
 @api_view(['POST'])
 def create_tournament(request):
     try:
@@ -1148,6 +1169,13 @@ def create_tournament(request):
             if score_confirmation_mode not in valid_modes:
                 score_confirmation_mode = 'both_players_confirm'
             is_draft_bool = inputs.read_bool(request.data, 'is_draft', default=True)
+            chosen = {'tournament_type': tournament_type, 'tournament_access': tournament_access}
+            unmade = _unmade_choices(chosen.get)
+            if unmade and not is_draft_bool:
+                return _choices_refusal(unmade)
+            tournament_type = tournament_type or ''
+            tournament_access = tournament_access or ''
+            entry_type = entry_type or ''
 
             # The organiser settings that decide who may enter, how the draw is
             # made and whether there is a check-in window. The wizard sends them
@@ -1216,7 +1244,15 @@ def create_tournament(request):
                      'message': 'There is no game called %s.' % game},
                     status=status.HTTP_400_BAD_REQUEST)
 
-            # Validate dates
+            # Validate dates. Both columns are required, a draft included;
+            # a save without them compared None with None and answered 500
+            # (found walking B5, 4 December 2026).
+            if not start_date_and_time or not end_date_and_time:
+                return Response(
+                    {'code': 'DATES_REQUIRED', 'status': 'error', 'data': {},
+                     'field': 'start_date_and_time' if not start_date_and_time else 'end_date_and_time',
+                     'message': 'Set when the tournament starts and ends. A draft needs both too.'},
+                    status=status.HTTP_400_BAD_REQUEST)
             if start_date_and_time >= end_date_and_time:
                 raise ValueError("Start date and time must be before end date and time.")
 
@@ -1255,6 +1291,14 @@ def create_tournament(request):
                                  'message': "You cannot run a tournament in "
                                             "that organization's name.",
                                  'data': {}}, status=status.HTTP_403_FORBIDDEN)
+
+            # Game settings and helpers from the wizard (B5), checked before
+            # anything is written.
+            from . import wizard_extras
+            try:
+                extras = wizard_extras.read(request.data, organiser_id=creator.user_id)
+            except wizard_extras.ExtrasError as err:
+                return err.response()
 
             # Create Tournament
             tournament = Tournament.objects.create(
@@ -1362,6 +1406,8 @@ def create_tournament(request):
                     logo=logo,
                 )
                 tournament.sponsors.add(sponsor)
+
+            wizard_extras.apply(tournament, creator, extras)
 
             return Response({"status": "success", "message": "Tournament created successfully",
                              "data": {"tournament_id": tournament.tournament_id,
@@ -1874,6 +1920,13 @@ def view_tournament(request, tournament_id):
         from vent_event.views_linking import entry_is_covered, event_brand, _viewer
         viewer = _viewer(request)
 
+        # The organiser's game settings (B5): what players see, or every one
+        # for whoever sets the structure (the draft wizard reads them back).
+        from . import game_settings as game_settings_rules
+        from .access import may as may_do
+        data["game_settings"] = game_settings_rules.for_tournament(
+            tournament, everyone=not (viewer and may_do(viewer, tournament, 'structure')))
+
         # Whether this viewer already holds a place, so the page can stop
         # offering a Register button the API would refuse.
         if viewer:
@@ -2380,6 +2433,15 @@ def _edit_tournament(request, tournament_id):
         if not is_owner and not acting_as_admin:
             return Response({ 'code': 'ONLY_TOURNAMENT_ORGANIZER_CAN','status': 'error', 'message': 'Only the tournament organizer can edit this tournament'}, status=status.HTTP_403_FORBIDDEN)
 
+        # Publishing a draft needs the choices a draft may leave blank.
+        # Checked before anything is written: a refusal returned later in
+        # this atomic block would keep the writes made before it.
+        if request.data.get('is_draft') is not None and not inputs.read_bool(request.data, 'is_draft'):
+            unmade = _unmade_choices(lambda name: request.data.get(name) if name in request.data
+                                     else getattr(tournament, name))
+            if unmade:
+                return _choices_refusal(unmade)
+
         refused = uploads.files_refusal(request, ('tournament_logo', 'tournament_banner', 'sponsor_logos'))
         if refused:
             return refused
@@ -2445,6 +2507,14 @@ def _edit_tournament(request, tournament_id):
             updated_fields = ['tournament_organization']
         else:
             updated_fields = []
+
+        # Game settings and helpers from the wizard (B5), checked before the
+        # save; a draft saved again sends them again.
+        from . import wizard_extras
+        try:
+            extras = wizard_extras.read(request.data, organiser_id=tournament.tournament_creator_id)
+        except wizard_extras.ExtrasError as err:
+            return err.response()
 
         # The registration window and the edition, under the names the create
         # wizard sends. Kept out of `editable_text` because they map onto
@@ -2821,6 +2891,8 @@ def _edit_tournament(request, tournament_id):
 
         if updated_fields:
             tournament.save(update_fields=updated_fields)
+        wizard_extras.apply(tournament, user, extras)
+        if updated_fields:
 
             # An organiser who finds their start time changed deserves to be
             # able to find out who changed it. Only recorded when somebody other

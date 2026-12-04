@@ -562,37 +562,24 @@ def event_managers(request, event_id):
         return _err('Only the event organizer can add managers.',
                     'ONLY_EVENT_ORGANIZER_CAN', status.HTTP_403_FORBIDDEN)
 
-    # An email address or a username, and the address may belong to nobody yet.
-    from vent_auth.invites import invitee_for
-
+    # An email address or a username, and the address may belong to nobody
+    # yet: then the role waits for them behind an emailed link (inbox 455).
+    # The rule is manager_add's, shared with the creation wizard (B5).
+    from . import manager_add
     raw = (request.data.get('username') or request.data.get('email') or '').strip()
-    target, email, problem = invitee_for(raw)
-    if problem:
-        return _err(problem, 'USER_NOT_FOUND', status.HTTP_404_NOT_FOUND)
-    role = request.data.get('role') or 'manager'
-    if role not in ('manager', 'door'):
-        return _err('That is not a role on an event.', 'VALIDATION_FAILED')
-    if target is None:
-        # Nobody here with that address yet. The role waits for them
-        # (inbox 455): they get an email with a link, make an account from it,
-        # and accept; signing up attaches the invitation to them. It used to
-        # email "join V-ENT" and leave the organiser to add them again.
-        from vent_auth.invites import offer_role
-        from vent_auth.models import RoleInvite
-        invite = offer_role(RoleInvite.KIND_EVENT, event, email, role, user)
-        return _ok({'invited': email, 'awaiting_signup': True, 'invite': _invite_row(invite)},
+    try:
+        target, email, role = manager_add.check(raw, request.data.get('role') or 'manager',
+                                                organiser_id=event.creator_id)
+    except manager_add.ManagerError as err:
+        http = status.HTTP_404_NOT_FOUND if err.code in ('USER_NOT_FOUND', 'USERNAME_REQUIRED') \
+            else status.HTTP_400_BAD_REQUEST
+        return _err(err.message, err.code, http)
+    done = manager_add.add(event, user, target, email, role)
+    if 'invite' in done:
+        return _ok({'invited': email, 'awaiting_signup': True, 'invite': _invite_row(done['invite'])},
                    'Invitation sent to %s.' % email, status.HTTP_201_CREATED)
-    if target.user_id == event.creator_id:
-        return _err('They already own this event.', 'ALREADY_THE_ORGANIZER')
-
-    manager, created = EventManager.objects.get_or_create(
-        event=event, user=target, defaults={'role': role, 'added_by': user})
-    if not created:
-        manager.role = role
-        manager.save(update_fields=['role'])
-
-    return _ok(_manager_row(request, manager), 'Added.',
-               status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+    return _ok(_manager_row(request, done['manager']), 'Added.',
+               status.HTTP_201_CREATED if done['made'] else status.HTTP_200_OK)
 
 
 @api_view(['DELETE'])

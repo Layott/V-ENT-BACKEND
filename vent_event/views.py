@@ -47,7 +47,7 @@ VALID_EVENT_CATEGORIES = {'esports', 'anime', 'concert', 'convention', 'other'}
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _error(message, code, http_status, field_errors=None):
+def _error(message, code, http_status=status.HTTP_400_BAD_REQUEST, field_errors=None):
     """Build the canonical error envelope: {status, data, message, code}."""
     data = {}
     if field_errors:
@@ -239,6 +239,14 @@ def create_event(request):
         return _error("You cannot run an event in that organization's name.",
                       'ORG_NOT_YOURS', status.HTTP_403_FORBIDDEN)
 
+    # Helpers named in the wizard (build list B5), checked before anything
+    # is written so a mistyped name is refused on the wizard's own step.
+    from . import manager_add
+    try:
+        helpers = manager_add.check_wizard_list(data.get('staff'), organiser_id=user.user_id)
+    except manager_add.ManagerError as err:
+        return _error(err.message, err.code, field_errors={'staff': err.who})
+
     capacity_mode = (data.get('capacity_mode') or '').strip() or 'per_day'
     if capacity_mode not in ('per_day', 'total'):
         capacity_mode = 'per_day'
@@ -395,6 +403,9 @@ def create_event(request):
             for platform, url in _as_dict(data.get('social_links')).items():
                 if url and str(url).strip():
                     SocialLink.objects.create(event=event, platform=platform, url=str(url).strip())
+
+            for person, email, role in helpers:
+                manager_add.add(event, user, person, email, role)
 
         return Response({
             'status': 'success',
@@ -920,7 +931,21 @@ def edit_event(request, event_id):
         event.banner = request.FILES['banner']
         updated.append('banner')
 
-    if not updated and social_links is None:
+    # Helpers from the wizard when a draft is saved again (B5). Only the
+    # organiser hands out management, as at the console's own door.
+    helpers = None
+    if 'staff' in data:
+        from vent_auth.actors import may_override
+        from . import manager_add
+        if event.creator_id != user.user_id and not may_override(user, 'manage_events'):
+            return _error('Only the event organizer can add managers.',
+                          'ONLY_EVENT_ORGANIZER_CAN', status.HTTP_403_FORBIDDEN)
+        try:
+            helpers = manager_add.check_wizard_list(data.get('staff'), organiser_id=event.creator_id)
+        except manager_add.ManagerError as err:
+            return _error(err.message, err.code, field_errors={'staff': err.who})
+
+    if not updated and social_links is None and helpers is None:
         return _error('Nothing to change.', 'NO_FIELDS_TO_UPDATE',
                       status.HTTP_400_BAD_REQUEST)
 
@@ -933,6 +958,8 @@ def edit_event(request, event_id):
             if url:
                 SocialLink.objects.create(event=event, platform=platform, url=url)
         updated.append('social_links')
+    for person, email, role in helpers or []:
+        manager_add.add(event, user, person, email, role)
 
     if acting_as_admin:
         # An organiser who finds their venue changed deserves to be able to find
