@@ -41,8 +41,11 @@ class SealTests(TestCase):
             # Another code under the same seal: forged.
             with self.assertRaises(ticket_seal.SealError):
                 ticket_seal.read('VT-ABCD2346.' + mark)
-            # A seal edited by one character: tampered.
-            flipped = mark[:-1] + ('A' if mark[-1] != 'A' else 'B')
+            # A seal edited by one character: tampered. A middle character, never
+            # the last: 86 base64url characters carry 64 bytes, so the last one
+            # holds only 2 bits that count, and swapping it for A or B changed
+            # nothing about one run in sixteen (full suite, 4 December 2026).
+            flipped = mark[:40] + ('A' if mark[40] != 'A' else 'B') + mark[41:]
             with self.assertRaises(ticket_seal.SealError):
                 ticket_seal.read(code + '.' + flipped)
             with self.assertRaises(ticket_seal.SealError):
