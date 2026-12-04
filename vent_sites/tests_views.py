@@ -275,8 +275,15 @@ class ViewBeaconTests(Base):
 
     @override_settings(AUTH_THROTTLE_ENABLED=True)
     def test_counting_is_rate_limited(self):
-        for _ in range(60):
-            self.count('theirsite.com')
-        res = self.count('theirsite.com')
+        # One minute held still: the limiter counts per clock minute, and 61
+        # requests that straddle a minute boundary start counting again, which
+        # failed once in a slow parallel run (4 December 2026).
+        from unittest import mock
+        from django.utils import timezone
+        still = timezone.now().replace(second=0, microsecond=0)
+        with mock.patch('vent_auth.throttle.timezone.now', return_value=still):
+            for _ in range(60):
+                self.count('theirsite.com')
+            res = self.count('theirsite.com')
         self.assertEqual(res.status_code, 429)
         self.assertEqual(EmbedView.objects.get(host='theirsite.com').views, 60)
