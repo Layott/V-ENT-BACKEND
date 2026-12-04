@@ -2178,6 +2178,11 @@ class BroadcastSession(models.Model):
     # were doing did not match the original design."
     THEMES = [('vent', 'V-ENT'), ('rivalry', 'CADE Rivalry Series')]
     theme = models.CharField(max_length=16, choices=THEMES, default='vent')
+    # A vertical (1080 x 1920) output beside the usual one, for a TikTok or
+    # Shorts stream (build list B14, inbox 608-7: "TikTok might or might not").
+    # Off, every portrait address draws nothing, so the operator can take the
+    # whole vertical output off air with one switch.
+    portrait = models.BooleanField(default=False)
     # What the broadcast has on air (build list B7). A station follows whatever
     # is being played there; a match stays put. The scorebar and the versus card
     # read this match's own names, pictures, score and penalties (on_air.py).
