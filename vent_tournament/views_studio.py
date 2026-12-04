@@ -534,6 +534,97 @@ def session_detail(request, tournament_id, session_id):
                            'tournament', session_id)
 
 
+def clock_state(session):
+    """The clock as every browser source reads it: what it says now on the
+    server, whether it runs, and which way. A page adds the seconds since it
+    fetched, so it ticks between polls without drifting apart."""
+    c = dict(session.clock or {})
+    elapsed = float(c.get('elapsed_s') or 0)
+    if c.get('running') and c.get('started_at'):
+        from django.utils.dateparse import parse_datetime
+        started = parse_datetime(c['started_at'])
+        if started is not None:
+            elapsed += max(0.0, (timezone.now() - started).total_seconds())
+    mode = c.get('mode') or 'up'
+    duration = int(c.get('duration_s') or 0)
+    shown = max(0.0, duration - elapsed) if mode == 'down' else elapsed
+    return {
+        'label': c.get('label') or '',
+        'mode': mode,
+        'duration_s': duration,
+        'running': bool(c.get('running')),
+        'seconds': int(shown),
+        'server_now': timezone.now().isoformat(),
+    }
+
+
+@api_view(['POST'])
+def clock(request, tournament_id, session_id):
+    """POST /tournament/<ref>/studio/sessions/<id>/clock/ (B8)
+
+    Body: {"action": "start" | "stop" | "reset", "label": text, "mode": "up" |
+    "down", "duration_s": n}. Start and stop keep what had run; reset clears it.
+    """
+    owner = find_owner('tournament', tournament_id)
+    if owner is None:
+        return _err('Tournament not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    user = _viewer(request)
+    if not may_run_production(user, owner):
+        return _refuse('tournament')
+    session = owner.broadcast_sessions.filter(pk=session_id).first()
+    if session is None:
+        return _err('No such broadcast.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    c = dict(session.clock or {})
+    if 'label' in request.data:
+        c['label'] = inputs.read_text(request.data, 'label', max_length=60)
+    if 'mode' in request.data:
+        mode = inputs.read_text(request.data, 'mode', max_length=8)
+        if mode not in ('up', 'down'):
+            return _err('The clock counts up or down.', 'VALIDATION_ERROR')
+        c['mode'] = mode
+    if 'duration_s' in request.data:
+        c['duration_s'] = inputs.read_int(request.data, 'duration_s', minimum=0, maximum=24 * 3600)
+    action = inputs.read_text(request.data, 'action', max_length=8)
+    now = timezone.now()
+    if action == 'start' and not c.get('running'):
+        c['running'], c['started_at'] = True, now.isoformat()
+    elif action == 'stop' and c.get('running'):
+        c['elapsed_s'] = clock_state(session)['seconds'] if (c.get('mode') or 'up') == 'up' else (
+            int(c.get('duration_s') or 0) - clock_state(session)['seconds'])
+        c['running'], c['started_at'] = False, None
+    elif action == 'reset':
+        c['running'], c['started_at'], c['elapsed_s'] = False, None, 0
+    elif action not in ('', 'start', 'stop'):
+        return _err('Start, stop or reset.', 'VALIDATION_ERROR')
+    session.clock = c
+    session.save(update_fields=['clock'])
+    return _ok({'clock': clock_state(session)}, 'Clock set.')
+
+
+@api_view(['POST'])
+def mvp(request, tournament_id):
+    """POST /tournament/<ref>/mvp/ (B8): {"registration_id": n, "note": text} or {"clear": true}."""
+    from .models import TournamentRegistration
+    owner = find_owner('tournament', tournament_id)
+    if owner is None:
+        return _err('Tournament not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    user = _viewer(request)
+    if not may_run_production(user, owner):
+        return _refuse('tournament')
+    if inputs.read_bool(request.data, 'clear'):
+        owner.mvp_registration, owner.mvp_note = None, ''
+    else:
+        rid = inputs.read_int(request.data, 'registration_id', required=True, minimum=1)
+        reg = TournamentRegistration.objects.filter(pk=rid, tournament=owner).first()
+        if reg is None:
+            return _err('That player is not in this tournament.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+        owner.mvp_registration = reg
+        owner.mvp_note = inputs.read_text(request.data, 'note', max_length=140)
+    owner.save(update_fields=['mvp_registration', 'mvp_note'])
+    from . import knockout_feed
+    return _ok({'mvp': knockout_feed.mvp(owner, request)}, 'MVP saved.')
+
+
 @api_view(['POST'])
 def on_air(request, tournament_id, session_id):
     """POST /tournament/<ref>/studio/sessions/<id>/on-air/ (build list B7)
@@ -851,7 +942,12 @@ def feed(request, token):
         # The match the broadcast has on air (B7). The scorebar and the versus
         # card draw from this, so the score on air is the match's own.
         'on_air': on_air_data,
-        'version': '%s|%s|%s|%s|%s' % (_version(session, elements),
-                                       data.get('version', ''), len(assets),
-                                       run_stamp, on_air_rules.stamp(on_air_data)),
+        # The clock the operator runs (B8).
+        'clock': clock_state(session),
+        'version': '%s|%s|%s|%s|%s|%s' % (_version(session, elements),
+                                          data.get('version', ''), len(assets),
+                                          run_stamp, on_air_rules.stamp(on_air_data),
+                                          '%s%s' % (bool((session.clock or {}).get('running')),
+                                                    (session.clock or {}).get('started_at') or
+                                                    (session.clock or {}).get('elapsed_s'))),
     }), 'Studio feed')

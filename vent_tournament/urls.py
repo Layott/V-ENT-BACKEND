@@ -125,6 +125,9 @@ urlpatterns = [
          views_studio.session_detail, name="studio_session_detail"),
     path("<str:tournament_id>/studio/sessions/<int:session_id>/on-air/",
          views_studio.on_air, name="studio_on_air"),
+    path("<str:tournament_id>/studio/sessions/<int:session_id>/clock/",
+         views_studio.clock, name="studio_clock"),
+    path("<str:tournament_id>/mvp/", views_studio.mvp, name="tournament_mvp"),
     path("<str:tournament_id>/studio/sessions/<int:session_id>/element/<str:kind>/",
          views_studio.element, name="studio_element"),
     # The four layers an operator pastes into OBS once. See BroadcastSlot.

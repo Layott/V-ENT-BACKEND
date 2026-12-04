@@ -1135,6 +1135,9 @@ def overlay_feed(request, tournament_id):
 
     battle_royale, br_stamp = battle_royale_for(tournament, logos)
 
+    from . import knockout_feed
+    knockout = knockout_feed.block(tournament, request)
+
     # The bracket drawn from its seats, and the one list of what happened
     # (P1e). Both are public facts; the list never says who recorded a result.
     from . import happenings
@@ -1180,6 +1183,10 @@ def overlay_feed(request, tournament_id):
         # Every drawn stage, as the bracket page draws it, with each seat's
         # source for the placeholder (P1e).
         'bracket': bracket,
+        # A knockout's own block (B8): stations now and next, the rounds with
+        # halves, today's results, places with prizes and who goes through,
+        # the champion and the MVP. See knockout_feed.py.
+        'knockout': knockout,
         # What happened, newest first: results (and whether each still
         # stands), stages started and finished, places sent, the winner.
         'happenings': happened,
@@ -1222,7 +1229,8 @@ def overlay_feed(request, tournament_id):
             max([str(l.get('updated_at') or '') for l in lineups] or ['']),
             rivalry_stamp,
             run_stamp) + ('-' + br_stamp if br_stamp else '')
-        + '-%s-%s' % (_bracket_stamp(bracket), happenings.stamp(tournament)),
+        + '-%s-%s' % (_bracket_stamp(bracket), happenings.stamp(tournament))
+        + '-' + knockout_feed.stamp(knockout),
     }, 'message': ''})
 
 
