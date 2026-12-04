@@ -427,6 +427,15 @@ CATCHERS = [
     # A modal drawn inside the page is caught by it: the image viewer under the
     # bottom menu, then the share sheet under a sticky card's layer with a
     # 264px close button (4 December 2026). Debt: it may fall, never rise.
+    # An empty list blamed filters nobody had set: tournaments, then events,
+    # then the challenges list and the profile activity tables (4 December
+    # 2026, inbox 629). Every such message sits behind a named filters flag.
+    ('empty blame',
+     'an empty list says "match your filters" only when a filter is set',
+     FRONTEND, ['node', 'scripts/check-empty-blame.mjs'], True),
+    ('empty blame self-test',
+     'the empty-blame catcher still catches an unguarded message and passes a guarded one',
+     FRONTEND, ['node', 'scripts/check-empty-blame.mjs', '--self-test'], True),
     ('modal portals',
      'a modal is drawn at the end of <body> through createPortal, never inside the page',
      FRONTEND, ['node', 'scripts/check-modal-portal.mjs'], False),
