@@ -424,6 +424,15 @@ CATCHERS = [
     # The spacing walk needs a running site, so it runs before a UI ship; its
     # measure is proven here on every commit: text on a button, glued
     # controls, butted panels and cramped cards caught, near misses left alone.
+    # A modal drawn inside the page is caught by it: the image viewer under the
+    # bottom menu, then the share sheet under a sticky card's layer with a
+    # 264px close button (4 December 2026). Debt: it may fall, never rise.
+    ('modal portals',
+     'a modal is drawn at the end of <body> through createPortal, never inside the page',
+     FRONTEND, ['node', 'scripts/check-modal-portal.mjs'], False),
+    ('modal portals self-test',
+     'the modal catcher still counts a modal with no portal and passes one with',
+     FRONTEND, ['node', 'scripts/check-modal-portal.mjs', '--self-test'], True),
     ('spacing self-test',
      'the spacing catcher still names things that touch and leaves spaced ones alone',
      FRONTEND, ['node', 'scripts/check-spacing.mjs', '--self-test'], True),
