@@ -36,6 +36,7 @@ from django.core.validators import validate_email
 from vent_auth.models import Teams, Users
 from vent_auth.refs import team_by_ref
 
+from .access import PLACE_REFUSAL, may_place
 from .models import Tournament, TournamentInvitation
 
 
@@ -64,8 +65,18 @@ def _tournament(key):
     return find(key)
 
 
-def _may_manage(user, tournament):
-    return user is not None and tournament.tournament_creator_id == user.user_id
+def _may_place(user, tournament):
+    # The organiser, an admin running it, or a helper holding `place`: the one
+    # question every door that decides who is in asks (access.py). This asked
+    # for the creator alone, so an admin who runs the tournament saw the tab and
+    # was refused its list, and a helper given "place entrants" had no way in
+    # (inbox 633, 4 December 2026).
+    return may_place(user, tournament)
+
+
+def _place_refusal():
+    code, sentence = PLACE_REFUSAL
+    return _error(sentence, code, status.HTTP_403_FORBIDDEN)
 
 
 def _may_answer(user, invitation):
@@ -176,9 +187,8 @@ def invitations(request, tournament_id):
     if user is None:
         return _error('Sign in first.', 'AUTH_REQUIRED',
                       status.HTTP_401_UNAUTHORIZED)
-    if not _may_manage(user, tournament):
-        return _error('Only the organiser can see or send invitations.',
-                      'NOT_TOURNAMENT_ORGANIZER', status.HTTP_403_FORBIDDEN)
+    if not _may_place(user, tournament):
+        return _place_refusal()
 
     if request.method == 'GET':
         rows = (TournamentInvitation.objects
@@ -271,9 +281,11 @@ def invitation_detail(request, tournament_id, invitation_id):
         return _error('Tournament not found.', 'NOT_FOUND',
                       status.HTTP_404_NOT_FOUND)
     user = _viewer(request)
-    if not _may_manage(user, tournament):
-        return _error('Only the organiser can withdraw an invitation.',
-                      'NOT_TOURNAMENT_ORGANIZER', status.HTTP_403_FORBIDDEN)
+    if user is None:
+        return _error('Sign in first.', 'AUTH_REQUIRED',
+                      status.HTTP_401_UNAUTHORIZED)
+    if not _may_place(user, tournament):
+        return _place_refusal()
 
     invitation = TournamentInvitation.objects.filter(
         tournament=tournament, pk=invitation_id).first()

@@ -72,10 +72,14 @@ def _tournament(key):
     return find(key)
 
 
-def _may_manage(user, tournament):
-    """The organiser, or a platform admin who may manage tournaments."""
-    from .access import may_manage
-    return may_manage(user, tournament)
+def _may_place(user, tournament):
+    """The organiser, an admin, or a helper holding `place`.
+
+    Who is in is the `place` permission ("place entrants"), the one the import
+    already asked; these doors asked for the organiser alone, so a helper given
+    exactly this job could do none of it (inbox 633, 4 December 2026)."""
+    from .access import may_place
+    return may_place(user, tournament)
 
 
 def _guard(request, tournament_id):
@@ -88,9 +92,10 @@ def _guard(request, tournament_id):
     if user is None:
         return None, _error('Sign in first.', 'AUTH_REQUIRED',
                             status.HTTP_401_UNAUTHORIZED)
-    if not _may_manage(user, tournament):
-        return None, _error('Only the organiser can do that.',
-                            'NOT_TOURNAMENT_ORGANIZER', status.HTTP_403_FORBIDDEN)
+    if not _may_place(user, tournament):
+        from .access import PLACE_REFUSAL
+        code, sentence = PLACE_REFUSAL
+        return None, _error(sentence, code, status.HTTP_403_FORBIDDEN)
     return tournament, None
 
 
@@ -333,6 +338,15 @@ def entrants(request, tournament_id):
     them to run the tournament twice.
 
     Confirmed, and no entry fee is taken, because nobody was asked to pay.
+
+    A player with no V-ENT account (inbox 633, 4 December 2026): a username
+    nobody has is refused NO_SUCH_PLAYER with the name, so a typo never makes
+    an account; the screen then offers `new_player`, which makes one the way
+    the import does (vent_auth/placeholders.py, found first by email the way
+    intake._who finds a row), and the player takes it over later with their
+    email. Pressed twice, the second press finds the first account.
+
+        {team} | {username} | {new_player, email?, full_name?}
     """
     tournament, refusal = _guard(request, tournament_id)
     if refusal is not None:
@@ -340,9 +354,11 @@ def entrants(request, tournament_id):
 
     team_ref = inputs.read_text(request.data, 'team', max_length=200)
     username = inputs.read_text(request.data, 'username', max_length=129)
-    if bool(team_ref) == bool(username):
+    new_name = inputs.read_text(request.data, 'new_player', max_length=129)
+    if sum(1 for named in (team_ref, username, new_name) if named) != 1:
         return _error('Name either a team or a player.', 'VALIDATION_ERROR')
 
+    made_account = False
     if team_ref:
         team = team_by_ref(team_ref)
         if team is None:
@@ -350,11 +366,20 @@ def entrants(request, tournament_id):
                           status.HTTP_404_NOT_FOUND)
         target = {'team': team}
         who = team.team_name
-    else:
-        player = Users.objects.filter(username__iexact=username).first()
+    elif username:
+        player = Users.objects.filter(username__iexact=username.lstrip('@')).first()
         if player is None:
-            return _error('No player by that name.', 'NOT_FOUND',
-                          status.HTTP_404_NOT_FOUND)
+            return _error('Nobody on V-ENT is called %s.' % username, 'NO_SUCH_PLAYER',
+                          status.HTTP_404_NOT_FOUND, extra={'name': username})
+        target = {'user': player}
+        who = player.username
+    else:
+        player, made_account, refusal = _new_player(
+            tournament, new_name,
+            inputs.read_text(request.data, 'email', max_length=254),
+            inputs.read_text(request.data, 'full_name', max_length=148))
+        if refusal is not None:
+            return refusal
         target = {'user': player}
         who = player.username
 
@@ -367,6 +392,31 @@ def entrants(request, tournament_id):
 
     # Already in is not an error. An organiser pasting a list twice should be
     # told what is true, not shown a red box.
-    return _ok({'added': made, 'who': who,
+    return _ok({'added': made, 'who': who, 'new_account': made_account,
                 'registration_id': registration.id},
                '%s added.' % who if made else '%s was already in.' % who)
+
+
+def _new_player(tournament, name, email, full_name):
+    """(user, made, refusal) for a player typed by name with no account.
+
+    The account an email already belongs to is that person, so it is used
+    rather than a second one made beside it. A name already put in this way is
+    the same player pressed twice. Anything else gets an account from
+    placeholders.make, the one place such accounts are made."""
+    from vent_auth import placeholders
+    from . import intake
+
+    email = (email or '').strip().lower()
+    if email and not intake._EMAIL.match(email):
+        return None, False, _error('That is not an email address.', 'INVALID_EMAIL',
+                                   extra={'field': 'email'})
+    user, _key, email = intake._who({'gamer_tag': name, 'email': email})
+    if user is not None:
+        return user, False, None
+    handle = placeholders.handle_from(name)
+    already = (tournament.registrations.filter(user__username__iexact=handle)
+               .select_related('user').first())
+    if already is not None and placeholders.is_placeholder(already.user):
+        return already.user, False, None
+    return placeholders.make(handle, full_name or name, email), True, None
