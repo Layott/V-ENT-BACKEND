@@ -149,6 +149,13 @@ class Tournament(models.Model):
     # Check if its a draft
     is_draft = models.BooleanField(default=True)
 
+    # The player the organiser names most valuable (build list B8). The
+    # broadcast feed carries them with their picture, so a graphic can bind
+    # "the MVP's picture" to something that always exists.
+    mvp_registration = models.ForeignKey('TournamentRegistration', on_delete=models.SET_NULL,
+                                         null=True, blank=True, related_name='+')
+    mvp_note = models.CharField(max_length=140, blank=True, default='')
+
     # Whether the organiser waves entrants through or looks at each one.
     #
     # PRD: "Automated or manual procedure to accept or decline teams from your
@@ -2124,6 +2131,10 @@ class BroadcastSession(models.Model):
                                        null=True, blank=True, related_name='+')
     on_air_match = models.ForeignKey('BracketMatch', on_delete=models.SET_NULL,
                                      null=True, blank=True, related_name='+')
+    # A clock the operator runs from the panel (B8): counting up from a start,
+    # or down from a length. Kept as the moment it started and what had run
+    # before, so every browser source computes the same time from the feed.
+    clock = models.JSONField(default=dict, blank=True)
 
     started_by = models.ForeignKey(
         Users, on_delete=models.SET_NULL, null=True, blank=True,
