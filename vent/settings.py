@@ -522,6 +522,11 @@ SERVER_EMAIL = DEFAULT_FROM_EMAIL
 # production .env on 2026-08-18; it has never resolved.
 FRONTEND_URL = os.environ.get('FRONTEND_URL', 'https://app.v-ent.co')
 
+# A venue PC running a copy of one tournament (build list B15). Only a machine
+# marked so may load a venue copy: loading one replaces people with their
+# anonymous copies, which must never happen to the live database.
+VENT_VENUE = os.environ.get('VENT_VENUE') == '1'
+
 # Guard rail, because the failure above is invisible until a real person cannot
 # sign up: in production, refuse a frontend URL that does not point at a host we
 # actually serve. Better to fall back to the live app than to mail a dead link.

@@ -13,6 +13,7 @@ from django.conf.urls.static import static
 
 from . import views_formats
 from . import views_intake
+from . import views_venue
 from . import views_stations
 from . import views_game_settings
 from . import views_br
@@ -89,6 +90,9 @@ urlpatterns = [
     path("<str:tournament_id>/intake/read/", views_intake.read, name="intake_read"),
     path("<str:tournament_id>/intake/preview/", views_intake.preview, name="intake_preview"),
     path("<str:tournament_id>/intake/import/", views_intake.run_import, name="intake_import"),
+    # The venue fallback (build list B15): the copy down and the send back.
+    path("<str:tournament_id>/venue/snapshot/", views_venue.snapshot, name="venue_snapshot"),
+    path("<str:tournament_id>/venue/results/", views_venue.send_back, name="venue_results"),
     # From an address, on a press or a timer (build list B4).
     path("<str:tournament_id>/intake/fetch/", views_intake.fetch, name="intake_fetch"),
     path("<str:tournament_id>/intake/sources/", views_intake.sources, name="intake_sources"),
