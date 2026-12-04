@@ -84,6 +84,19 @@ def subscribe(request, ref):
         return error('That plan could not be found.', 'NOT_FOUND',
                      status.HTTP_404_NOT_FOUND)
 
+    # The wallet PIN when the wallet is what pays the first charge (inbox 636).
+    # A card is charged through Paystack, and renewals run on the say-so given
+    # here, so neither asks; this press is the one a person makes.
+    if not plan.trial_days and plan.price_vc > 0:
+        from vent_auth import wallets
+        wallet, _card = charging.payment_source(who)
+        if wallet is not None and wallet.wallet_balance >= plan.price_vc:
+            refusal = wallets.refuse_without_pin(wallet, request.data.get('pin'))
+            if refusal is not None:
+                return error(refusal['message'], refusal['code'],
+                             **{k: v for k, v in refusal.items()
+                                if k not in ('status', 'code', 'message')})
+
     try:
         sub, invoice = lifecycle.subscribe(who, plan)
     except lifecycle.SubscribeError as exc:

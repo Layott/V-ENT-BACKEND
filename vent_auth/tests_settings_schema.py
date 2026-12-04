@@ -43,12 +43,30 @@ class SettingsSchemaTests(TestCase):
     def post(self, path, body):
         return self.client.post(path, body, format='json', **self.auth)
 
-    def test_a_key_no_screen_offers_is_dropped_and_named(self):
+    def test_a_key_no_screen_offers_is_refused_by_name(self):
+        """It was dropped with a 200, which is how a screen saving something
+        that belongs elsewhere looked saved (the wallet PIN, inbox 636)."""
         res = self.post('/setting/update/', {'language': 'fr', 'is_admin': True,
                                               'junk': 'x' * 5000})
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.data['data']['ignored'], ['is_admin', 'junk'])
-        self.assertEqual(self.stored(), {'language': 'fr'})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.data['code'], 'NOT_A_SETTING')
+        self.assertEqual(res.data['data']['names'], ['is_admin', 'junk'])
+        row = UserSetting.objects.filter(user=self.user).first()
+        self.assertTrue(row is None or 'language' not in (row.data or {}))
+
+    def test_the_wallet_pin_flag_is_refused_rather_than_looking_saved(self):
+        res = self.post('/setting/payments/update/', {'wallet_pin_set': True})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.data['data']['names'], ['wallet_pin_set'])
+
+    def test_a_section_echoed_back_whole_still_saves(self):
+        """Panels send back the section they were handed, read-only keys and all."""
+        handed = self.client.get('/setting/', **self.auth)
+        security = dict((handed.data.get('data') or {}).get('security') or
+                        {'two_factor_enabled': False, 'login_alerts': True})
+        security['login_alerts'] = False
+        res = self.post('/setting/security/update/', security)
+        self.assertEqual(res.status_code, 200, res.data)
 
     def test_a_value_outside_its_choices_is_refused(self):
         res = self.post('/setting/privacy/update/', {'profile_visibility': 'everyone-ish'})
@@ -96,9 +114,13 @@ class SettingsSchemaTests(TestCase):
             'chapters_seen': ['c%d' % i for i in range(500)]}})
         self.assertEqual(big.status_code, 400)
 
-    def test_saved_cards_in_the_body_are_not_stored_as_settings(self):
-        """Cards live on SavedCard rows; the panel resends its list with each save."""
+    def test_saved_cards_in_the_body_are_refused_not_stored(self):
+        """Cards live on SavedCard rows. The panel used to resend its list with
+        each save, and it was dropped quietly; the panel no longer sends it."""
         res = self.post('/setting/payments/update/', {
             'default_method': 'card', 'saved_cards': [{'id': 1}], 'saved_banks': []})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.data['data']['names'], ['saved_banks', 'saved_cards'])
+        res = self.post('/setting/payments/update/', {'default_method': 'card'})
         self.assertEqual(res.status_code, 200)
         self.assertEqual(self.stored()['payments'], {'default_method': 'card'})

@@ -16,7 +16,7 @@ from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from . import premium, premium_sale
+from . import premium, premium_sale, wallets
 from .actors import actor_from_request
 from .models import UserWallet
 from .org_link import mine as my_orgs
@@ -85,10 +85,26 @@ def premium_buy(request):
     if err:
         return err
 
+    months = inputs.read_int(request.data, 'months', minimum=1, maximum=12, default=1)
+    # The wallet PIN, asked at this door like at every other spend (inbox 636).
+    # Only when the wallet can pay: short of coins, buy() says so with the
+    # numbers and the screen offers a card for the rest.
+    try:
+        price = premium_sale.price_for(months)
+    except premium_sale.PremiumSaleError:
+        price = 0       # not on sale: buy() below refuses it with its own code
+    wallet = UserWallet.objects.filter(user=user).first()
+    if price > 0 and wallet is not None and wallet.wallet_balance >= price:
+        refusal = wallets.refuse_without_pin(wallet, request.data.get('pin'))
+        if refusal is not None:
+            return _err(refusal['message'], refusal['code'], status.HTTP_400_BAD_REQUEST,
+                        data={k: v for k, v in refusal.items()
+                              if k not in ('status', 'code', 'message')})
+
     try:
         purchase = premium_sale.buy(
             user,
-            months=inputs.read_int(request.data, 'months', minimum=1, maximum=12, default=1),
+            months=months,
             org_slug=inputs.read_text(request.data, 'organisation', max_length=200) or None,
         )
     except premium_sale.PremiumSaleError as exc:

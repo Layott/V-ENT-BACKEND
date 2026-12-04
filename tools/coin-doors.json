@@ -1,0 +1,21 @@
+{
+  "vent_anime/money.py::_move": "system: the anime module is shut and every chapter costs 0 (project_anime_module); a paid chapter must ask the PIN at buy_chapter's door before it opens",
+  "vent_auth/premium_sale.py::buy": "pin: views_premium.premium_buy asks it when the wallet pays (tests_pin_doors.PremiumDoorTests)",
+  "vent_auth/views_wallet.py::wallet_deduct": "pin: checks it itself with wallets.check_pin before the debit",
+  "vent_auth/wallets.py::hold_for_payout": "pin: the withdraw door (views_wallet withdraw_initiate) checks it before holding the payout",
+  "vent_auth/wallets.py::settle_payout": "system: an admin settling a payout the owner already asked for with their PIN",
+  "vent_auth/wallets.py::transfer": "pin: callers ask it at their doors (send and send-to-many in views_wallet check it first; shared wallets pass pin=); admin moves in views_admin_orgs and views_records are authorised by the admin session and never ask the owner's PIN",
+  "vent_billing/charging.py::_collect_from_card": "system: the card is charged through Paystack and the coins it bought are spent at once; no wallet balance is touched by a person",
+  "vent_billing/charging.py::_collect_from_wallet": "pin: the first charge is asked at views_subs.subscribe (tests_pin_doors.SubscriptionDoorTests); renewals run unattended on that say-so (renew_subscriptions)",
+  "vent_billing/charging.py::attempt_charge": "pin: the first charge is asked at views_subs.subscribe (tests_pin_doors.SubscriptionDoorTests); renewals run unattended on that say-so (renew_subscriptions)",
+  "vent_event/game_fees.py::join_paid": "pin: checks it with wallets.check_pin before the debit",
+  "vent_event/views_tickets.py::buy_ticket": "pin: checks it with wallets.check_pin before the debit",
+  "vent_event/views_vendor_review.py::decide_stall": "system: rejecting a stall gives the buyer back their own payment, from the organiser who received it",
+  "vent_event/views_vendor_shop.py::_refund_cancelled": "system: a cancelled order gives the buyer back their own payment, from the seller who received it",
+  "vent_event/views_vendor_slots.py::buy_slot": "pin: checks it with wallets.check_pin before the debit",
+  "vent_event/views_vendors.py::create_order": "pin: checks it with wallets.check_pin before the debit",
+  "vent_marketplace/holds.py::hold": "system: the marketplace is gated shut (project_marketplace_gated); a hold must ask the PIN at its door before it opens",
+  "vent_tournament/services/prizes.py::distribute": "pin: views_bracket.distribute_prizes asks the organiser's PIN when their wallet tops the pool up (tests_pin_doors.PrizeTopUpDoorTests); pay_due_prizes runs unattended on the say-so given when it was scheduled",
+  "vent_tournament/services/wallet.py::debit": "pin: the engine under premium_sale.buy and prizes.distribute, each asked at its door (tests_pin_doors)",
+  "vent_tournament/views.py::join_tournament": "pin: checks it with wallets.check_pin before the debit"
+}
