@@ -11,14 +11,27 @@
 param(
     [string]$Copy = '',
     [switch]$Replace,
-    [string]$Frontend = '..\V-ENT-FRONTEND'
+    [string]$Frontend = '..\V-ENT-FRONTEND',
+    # The venue network address, when the PC has several and the guess is wrong.
+    [string]$Ip = ''
 )
 $ErrorActionPreference = 'Stop'
 
-# This PC's address on the venue network, for phones and the OBS PC.
-$ip = (Get-NetIPAddress -AddressFamily IPv4 |
-       Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
-       Select-Object -First 1).IPAddress
+# This PC's address on the venue network, for phones and the OBS PC: the adapter
+# that has a default gateway. The first address of any adapter was a WSL virtual
+# switch on the first real run (172.19.224.1, 4 December 2026), which no phone can
+# reach and which the API then refused to answer on the real address.
+$ip = $Ip
+if (-not $ip) {
+    $ip = (Get-NetIPConfiguration |
+           Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } |
+           Select-Object -First 1).IPv4Address.IPAddress
+}
+if (-not $ip) {
+    $ip = (Get-NetIPAddress -AddressFamily IPv4 |
+           Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
+           Select-Object -First 1).IPAddress
+}
 if (-not $ip) { $ip = 'localhost' }
 $site = "http://${ip}:3005"
 $api = "http://${ip}:8000"

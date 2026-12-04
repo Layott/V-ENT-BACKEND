@@ -69,6 +69,11 @@
     "first_seen": "2026-09-14",
     "since": "2026-09-14"
   },
+  "catalogue keys self-test": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
+  },
   "coin sources": {
     "count": 0,
     "first_seen": "2026-09-29",
@@ -363,6 +368,16 @@
     "count": 0,
     "first_seen": "2026-09-12",
     "since": "2026-09-12"
+  },
+  "label maps": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
+  },
+  "label maps self-test": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
   },
   "language blocks": {
     "count": 0,

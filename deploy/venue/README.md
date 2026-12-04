@@ -32,6 +32,12 @@ the API on port 8000 and the site on port 3005, both listening on the venue netw
 phones and the OBS PC use (http://<this PC>:3005). A later run without `-Copy` starts what is already there;
 with `-Copy` and `-Replace` it loads a newer copy over it.
 
+**Check the printed address before anyone uses it.** It is the address of the adapter with a default
+gateway, which is the venue network on a normal laptop. A PC with WSL, Hyper-V or a VPN has more than one;
+if the printed address is not the one the venue router gave this PC, run again with it named:
+`.\deploy\venue\start-venue.ps1 -Ip 192.168.1.20`. The site is rebuilt for a new address, which takes a few
+minutes once.
+
 The script sets everything a fresh clone lacks (there is no .env on a venue PC): a key for the API and one
 for sign-in, made once and kept in `venue-secrets.txt` beside `venue.sqlite3` (never the live ones); the
 venue address for the site, CORS and sign-in. The first time, Windows asks whether Python and Node may use
