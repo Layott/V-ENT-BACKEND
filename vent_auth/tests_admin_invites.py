@@ -147,3 +147,4 @@ class AdminInvitationTests(TestCase):
         mine = self.client.get('/auth/invitations/mine/', **auth).json()['data']['invitations']
         self.assertEqual(len(mine), 1)
         self.assertEqual(mine[0]['kind'], 'admin')
+        self.assertEqual(mine[0]['role_label'], 'Moderator')

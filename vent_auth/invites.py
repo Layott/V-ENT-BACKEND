@@ -315,6 +315,8 @@ def describe(invite, viewer=None):
         'name': name,
         'path': path,
         'role': invite.role,
+        # The role in words, from ROLE_WORDS: console roles read as the console names them.
+        'role_label': ROLE_WORDS.get(invite.role, invite.role),
         'status': invite.status,
         'invited_by': invite.invited_by.username if invite.invited_by_id else None,
         'email_hint': email_hint(invite.email or (invite.user.email if invite.user_id else '')),
