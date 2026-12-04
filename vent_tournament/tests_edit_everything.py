@@ -208,6 +208,9 @@ class EditEverythingTests(TestCase):
             # An edit that changed them would make two #12s or claim an
             # edition the blueprint never made.
             'blueprint', 'blueprint_edition',
+            # Who the broadcast names MVP (B8): its own door, studio/mvp/,
+            # which checks the registration belongs to this tournament.
+            'mvp_registration', 'mvp_note',
         }
         editable_here = {
             'tournament_title', 'tournament_description', 'tournament_rules',
