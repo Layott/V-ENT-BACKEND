@@ -165,6 +165,20 @@ class PutInTests(TestCase):
                 self.assertEqual(res.json()['code'], 'PLACE_REQUIRED')
         self.assertFalse(Users.objects.filter(username='Nope').exists())
 
+    def test_an_admin_running_it_reaches_the_invitations(self):
+        """The invitations doors asked for the creator alone, so an admin who
+        runs the tournament saw the tab and was refused its list."""
+        from vent_tournament.tests_staff_permissions import two_factor
+        admin, admin_auth = a_user('pi_admin')
+        admin.is_staff = True
+        admin.admin_role = 'tournament_admin'
+        admin.save(update_fields=['is_staff', 'admin_role'])
+        two_factor(admin)
+        res = self.client.get(self.invitations, **admin_auth)
+        self.assertEqual(res.status_code, 200, res.content[:300])
+        res = self.client.post(self.url, data={'new_player': 'By Admin'}, **admin_auth)
+        self.assertEqual(res.status_code, 200, res.content[:300])
+
     def test_signed_out_is_refused_everywhere(self):
         invitation = TournamentInvitation.objects.create(
             tournament=self.tournament, user=self.known, invited_by=self.organiser)
