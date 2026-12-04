@@ -126,13 +126,13 @@ class RecordOfTheDayTests(TestCase):
         TournamentRegistration.objects.filter(pk=self.regs[0].pk).update(final_position=1)
         TournamentRegistration.objects.filter(pk=self.regs[1].pk).update(final_position=2)
         rows = rows_of(self.get('places'))
-        self.assertEqual(rows[0], ['place', 'name', 'tag', 'prize', 'currency',
+        self.assertEqual(rows[0], ['place', 'name', 'tag', 'prize', 'currency', 'prize_coins',
                                    'prize_extras', 'qualified'])
         first = rows[1]
         self.assertEqual(first[0], '1')
         self.assertTrue(first[1])
         self.assertIn('500000', first[3])
-        self.assertEqual(first[5], 'Trophy')
+        self.assertEqual(first[6], 'Trophy')
         self.assertEqual([r[0] for r in rows[1:]], ['1', '2'])
 
     # --------------------------------------------------------- everything

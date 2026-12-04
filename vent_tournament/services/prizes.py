@@ -138,9 +138,23 @@ def plan(tournament):
     if funding['from_wallet_vc'] > 0 and not funding['wallet_can_cover']:
         problems.append('pool_short')
 
+    # A tournament announced in naira is checked in naira (B13): "500 VC" beside
+    # a prize the organiser typed as 500,000 naira makes them do the sum before
+    # they can trust the list. Naira only, because a coin is a fixed 1000 naira;
+    # a dollar figure moves with the day's rate and is not restated here.
+    total_announced = None
+    if (getattr(tournament, 'prize_currency', '') or 'VC').upper() == 'NGN':
+        from decimal import Decimal
+        from ..money import amount_label, ngn_per_coin
+        rate = ngn_per_coin()
+        for entry in rows:
+            entry['announced'] = amount_label(Decimal(entry['amount']) * rate, 'NGN')
+        total_announced = amount_label(Decimal(total) * rate, 'NGN')
+
     return {
         'rows': rows,
         'total': total,
+        'total_announced': total_announced,
         'already_paid': len(paid),
         'problems': problems,
         **funding,

@@ -299,9 +299,9 @@ def _places(tournament, request):
     # before that. Five places sharing fifth come out as five rows at 5.
     from .knockout_feed import places
     return (
-        ['place', 'name', 'tag', 'prize', 'currency', 'prize_extras', 'qualified'],
+        ['place', 'name', 'tag', 'prize', 'currency', 'prize_coins', 'prize_extras', 'qualified'],
         [[p.get('place'), p.get('name', ''), p.get('tag', ''), p.get('prize', ''),
-          p.get('prize_currency', ''), p.get('prize_extras', ''),
+          p.get('prize_currency', ''), p.get('prize_vc', ''), p.get('prize_extras', ''),
           'yes' if p.get('qualified') else 'no']
          for p in places(tournament, request)])
 
