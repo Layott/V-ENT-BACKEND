@@ -136,6 +136,14 @@ def _preview(matches=(), cleared=0, entrants=(), **extra):
             'entrants_moved': list(entrants), **extra}
 
 
+def _cascade_preview(match, later):
+    """What one press would take back (B10): this result and every played
+    one built on it, each named with its score, and nothing written."""
+    taken = [match] + list(later)
+    return _preview(taken, len(taken), [m.winner_id for m in taken if m.winner_id],
+                    results_taken=[_result_of(m) for m in taken], cascade=True)
+
+
 def _ids(rows):
     return [r['registration_id'] if isinstance(r, dict) else r for r in rows or []]
 
@@ -457,13 +465,75 @@ def replace(tournament, user, out_id, in_id, stage_id=None):
 # Inside a drawn bracket: one match
 # ---------------------------------------------------------------------------
 
-def reopen(match, user, preview=False):
+def _who(registration_id):
+    """The name a side plays under, for the record of a result taken back."""
+    if not registration_id:
+        return ''
+    from .models import TournamentRegistration
+    reg = TournamentRegistration.objects.select_related('team', 'user').filter(pk=registration_id).first()
+    if reg is None:
+        return ''
+    if reg.team_id:
+        return reg.team.team_name
+    return reg.user.username if reg.user_id else ''
+
+
+def _result_of(match):
+    """What a match said before it was taken back (B10): kept in the edit
+    record with who had entered it, so a correction never loses the old one."""
+    return {
+        'match': match.id, 'round_number': match.round_number, 'match_number': match.match_number,
+        'p1': _who(match.participant_1_id), 'p2': _who(match.participant_2_id),
+        'score': [match.score_p1, match.score_p2],
+        'penalties': ([match.penalties_p1, match.penalties_p2]
+                      if match.penalties_p1 is not None or match.penalties_p2 is not None else None),
+        'winner': _who(match.winner_id), 'status': match.status,
+        'recorded_by': (match.recorded_by.username if getattr(match, 'recorded_by_id', None) else None),
+        'recorded_at': (match.recorded_at.isoformat() if getattr(match, 'recorded_at', None) else None),
+    }
+
+
+def built_on(match):
+    """The played matches this result sent somebody into, and the ones
+    those sent on, nearest first (B10). Taking the result back takes these
+    back too."""
+    out, queue, seen = [], [match], {match.id}
+    while queue:
+        here = queue.pop(0)
+        for target_id in (here.winner_to_match_id, here.loser_to_match_id):
+            if not target_id or target_id in seen:
+                continue
+            seen.add(target_id)
+            target = BracketMatch.objects.select_for_update().get(pk=target_id)
+            if not _movable(target):
+                out.append(target)
+                queue.append(target)
+    return out
+
+
+def reopen(match, user, preview=False, cascade=False, because=None):
     """Take a result back off a match, so it can be played or entered again.
 
-    The winner it sent on comes back out of the next match, which must not
-    have been played yet: the organiser reopens the later match first, the same
-    order `results.py` asks for when a result is corrected.
+    The winner it sent on comes back out of the next match. When that match
+    has been played, `cascade` takes it back too, and everything built on it
+    (build list B10: "one press takes back a result and everything built on
+    it, naming what it clears"); without it the press is refused and the
+    preview names what a cascade would clear. Every result taken back stays in
+    the edit record: what it was, who entered it, who took it back.
     """
+    if cascade:
+        later = built_on(match)
+        if later:
+            if preview:
+                return _cascade_preview(match, later)
+            # Furthest first, so each one's next match is open again by the
+            # time it is taken back. Any refusal rolls the whole press back.
+            for m in reversed(later):
+                reopen(BracketMatch.objects.select_for_update().get(pk=m.pk), user, because=match.id)
+            match = BracketMatch.objects.select_for_update().get(pk=match.pk)
+            reopened = reopen(match, user)
+            reopened.cascaded = len(later)
+            return reopened
     tournament = match.tournament
     results_editable(tournament)
     if match.status not in ('completed', 'walkover_p1', 'walkover_p2', 'pending_opponent_confirm',
@@ -493,12 +563,16 @@ def reopen(match, user, preview=False):
             continue
         target = BracketMatch.objects.select_for_update().get(pk=target_id)
         if not _movable(target):
-            raise EditError('NEXT_MATCH_ALREADY_PLAYED', next_match=target.id)
+            # Say how many results one press would take back with it (B10).
+            raise EditError('NEXT_MATCH_ALREADY_PLAYED', next_match=target.id, built_on=len(built_on(match)))
         targets.append((target, slot))
 
     if preview:
         return _preview([match] + [t for t, _slot in targets], 1,
-                        [match.winner_id] if match.winner_id else [])
+                        [match.winner_id] if match.winner_id else [],
+                        results_taken=[_result_of(match)] if match.winner_id or match.status != 'scheduled' else [])
+
+    was = _result_of(match)
 
     for target, slot in targets:
         field = 'participant_%d_id' % (slot or 1)
@@ -517,7 +591,8 @@ def reopen(match, user, preview=False):
         match_slots.sync_reseeded(stage)
     reopened = reopen_finished(tournament, stage)
     _log(tournament, user, 'reopen', stage, match=match.id,
-         tournament_reopened=True if reopened else None)
+         tournament_reopened=True if reopened else None,
+         was=was, because=because)
     match.refresh_from_db()
     return match
 

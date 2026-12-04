@@ -238,17 +238,22 @@ def reopen_match(request, tournament_id, match_id):
         return err
 
     preview = _preview_asked(request)
+    # Take back everything built on this result too (B10). Asked for by the
+    # press, after a preview named each result it clears.
+    cascade = inputs.read_bool(request.data, 'cascade') or inputs.read_bool(request.query_params, 'cascade')
 
     def go():
         locked = BracketMatch.objects.select_for_update().get(pk=match.pk)
-        return bracket_edit.reopen(locked, user, preview=preview)
+        return bracket_edit.reopen(locked, user, preview=preview, cascade=cascade)
     reopened, err = _run(go)
     if err:
         return err
     if preview:
         return _ok(reopened, 'Preview.')
     from .match_shape import match_row
-    return _ok({'match': match_row(reopened)}, 'Result taken off.')
+    taken = 1 + getattr(reopened, 'cascaded', 0)
+    return _ok({'match': match_row(reopened), 'results_taken': taken},
+               'Result taken off.' if taken == 1 else '%d results taken off.' % taken)
 
 
 @api_view(['POST'])
