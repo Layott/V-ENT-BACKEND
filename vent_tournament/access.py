@@ -129,6 +129,20 @@ def may_manage(user, tournament):
     return role_of(user, tournament) in ('organiser', 'admin')
 
 
+#: The refusal every door that decides who is in answers with: invitations, the
+#: direct add, squads and the import (inbox 633, 4 December 2026). They all ask
+#: `may(user, tournament, 'place')`, the permission a helper is given as "place
+#: entrants"; before, the import asked it and the other three asked for the
+#: organiser alone, so a helper given exactly this job could do none of it.
+PLACE_REFUSAL = ('PLACE_REQUIRED',
+                 'Only the organiser or a helper who puts players in can do that.')
+
+
+def may_place(user, tournament):
+    """Whether this viewer decides who is in: the organiser, an admin, or a helper holding `place`."""
+    return may(user, tournament, 'place')
+
+
 def may_record_results(user, tournament):
     """The one question a result-recording view asks."""
     return may(user, tournament, 'report')
