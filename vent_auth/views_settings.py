@@ -268,7 +268,7 @@ def _update_section(request, section):
     unknown = [name for name in ignored if name not in echoes]
     if unknown:
         return Response({
-            'status': 'error', 'code': 'UNKNOWN_SETTING',
+            'status': 'error', 'code': 'NOT_A_SETTING',
             'data': {'names': unknown},
             'message': 'These are not settings here: %s.' % ', '.join(unknown),
         }, status=status.HTTP_400_BAD_REQUEST)

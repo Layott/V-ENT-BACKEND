@@ -49,7 +49,7 @@ class SettingsSchemaTests(TestCase):
         res = self.post('/setting/update/', {'language': 'fr', 'is_admin': True,
                                               'junk': 'x' * 5000})
         self.assertEqual(res.status_code, 400)
-        self.assertEqual(res.data['code'], 'UNKNOWN_SETTING')
+        self.assertEqual(res.data['code'], 'NOT_A_SETTING')
         self.assertEqual(res.data['data']['names'], ['is_admin', 'junk'])
         row = UserSetting.objects.filter(user=self.user).first()
         self.assertTrue(row is None or 'language' not in (row.data or {}))
