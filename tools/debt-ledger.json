@@ -449,6 +449,16 @@
     "first_seen": "2026-09-27",
     "since": "2026-09-27"
   },
+  "modal portals": {
+    "count": 15,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
+  },
+  "modal portals self-test": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
+  },
   "naira sign": {
     "count": 0,
     "first_seen": "2026-11-12",
@@ -748,6 +758,16 @@
     "count": 0,
     "first_seen": "2026-09-09",
     "since": "2026-09-12"
+  },
+  "staged matches tree": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
+  },
+  "staged matches tree self-test": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
   },
   "stale builds": {
     "count": 0,
