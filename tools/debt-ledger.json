@@ -124,6 +124,16 @@
     "first_seen": "2026-09-28",
     "since": "2026-09-28"
   },
+  "date ranges": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
+  },
+  "date ranges self-test": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
+  },
   "dead ticket codes": {
     "count": 0,
     "first_seen": "2026-09-07",
@@ -728,6 +738,11 @@
     "count": 0,
     "first_seen": "2026-09-07",
     "since": "2026-09-07"
+  },
+  "spacing self-test": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
   },
   "spinner for ever": {
     "count": 0,

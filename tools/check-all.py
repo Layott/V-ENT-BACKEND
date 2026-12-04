@@ -413,6 +413,30 @@ CATCHERS = [
     # 4 December 2026: build list B8 mounted a door at /tournament/<ref>/mvp/,
     # already the MVP table's address, and the table went dark on every screen
     # that read it while every test of both views still passed.
+    # Design review, inbox 629 (4 December 2026): a one-day tournament read
+    # "Nov 20, 2026 - Nov 20, 2026" because six places built their own range.
+    ('date ranges',
+     'a date range is the timing model\'s formatDateRange, never built by hand',
+     FRONTEND, ['node', 'scripts/check-date-ranges.mjs'], True),
+    ('date ranges self-test',
+     'the date range catcher still catches a hand-built range and passes the shared one',
+     FRONTEND, ['node', 'scripts/check-date-ranges.mjs', '--self-test'], True),
+    # The spacing walk needs a running site, so it runs before a UI ship; its
+    # measure is proven here on every commit: text on a button, glued
+    # controls, butted panels and cramped cards caught, near misses left alone.
+    ('spacing self-test',
+     'the spacing catcher still names things that touch and leaves spaced ones alone',
+     FRONTEND, ['node', 'scripts/check-spacing.mjs', '--self-test'], True),
+
+    # The hook checks the working tree; the commit takes the index. B10 shipped
+    # a version the catchers had refused because the fix was never re-staged.
+    ('staged matches tree',
+     'the commit takes what the hook checked (nothing staged then changed again)',
+     ROOT, [sys.executable, os.path.join(BACKEND, 'tools', 'check-staged-matches-tree.py')], True),
+    ('staged matches tree self-test',
+     'the staged-versus-tree catcher still catches a re-edited staged file',
+     ROOT, [sys.executable, os.path.join(BACKEND, 'tools', 'check-staged-matches-tree.py'), '--self-test'], True),
+
     ('url shadowing',
      'no address is mounted twice (the second never answers)',
      BACKEND, [DJANGO_PY, 'manage.py', 'test', 'vent_auth.tests_url_shadowing',

@@ -372,6 +372,11 @@ def get_user_informations(request):
             'favorite_games': _favorite_games_payload(user, request),
             'gaming_accounts': _gaming_accounts_payload(user),
             'achievements': list(achievements),
+            # The same list the public profile carries, each with the part this
+            # person had (player, organiser or both). Without it the owner's
+            # page counted the tournaments they RUN as "Tournaments played"
+            # (design review, inbox 629: 0 played beside 1 loss).
+            'tournaments': _public_tournaments(user),
         }
 
         return Response(
