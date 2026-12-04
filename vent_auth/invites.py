@@ -162,6 +162,8 @@ def claim_pending(user):
 ROLE_WORDS = {'door': 'door staff', 'scorekeeper': 'scorekeeper', 'manager': 'manager',
               'staff': 'tournament staff',
               'admin': 'admin', 'member': 'member'}
+# Console roles read as the console names them (Super Admin, Moderator, ...).
+ROLE_WORDS.update({key: label for key, label in Users.ADMIN_ROLE_CHOICES if key != 'admin'})
 
 #: The English the notification and the email carry. The screen translates the
 #: title by its English (`tx`), so it is one fixed sentence.
@@ -188,6 +190,8 @@ def _what(invite):
     if isinstance(invite, OrgInvite):
         org = invite.org
         return 'organization', org.org_name, '/organizations/%s' % (org.slug or org.org_id)
+    if invite.kind == invite.KIND_ADMIN:
+        return 'admin', 'the V-ENT admin console', '/admin'
     target = invite.target
     if invite.kind == invite.KIND_EVENT:
         # Door staff are refused by the event console and work the scanner,
@@ -232,6 +236,36 @@ def offer_role(kind, target, email, role, inviter, scopes=None):
         invite.role, invite.scopes, invite.invited_by = role, scopes, inviter
         invite.save(update_fields=['role', 'scopes', 'invited_by'])
     send_invitation_email(invite)
+    return invite
+
+
+def offer_admin(email, admin_role, inviter):
+    """A seat in the admin console for whoever owns `email`.
+
+    The role applies only when that person accepts, signed in to an account
+    whose email is this address and has been verified (`answer`). An address
+    that already has an account gets the same invitation, attached to it, so
+    the role is always taken by somebody pressing Accept, never pushed on them.
+    One pending invitation per address: a second send changes the role offered.
+    """
+    from .models import RoleInvite
+    email = normalise_email(email)
+    if not email:
+        raise ValueError('not an email address')
+    invite = RoleInvite.objects.filter(kind=RoleInvite.KIND_ADMIN, email__iexact=email,
+                                       status=RoleInvite.STATUS_PENDING).first()
+    if invite is None:
+        invite = RoleInvite.objects.create(kind=RoleInvite.KIND_ADMIN, email=email,
+                                           role=admin_role, invited_by=inviter)
+    elif invite.role != admin_role:
+        invite.role = admin_role
+        invite.invited_by = inviter
+        invite.save(update_fields=['role', 'invited_by'])
+    existing = Users.objects.filter(email__iexact=email, is_active=True).first()
+    if existing is not None and invite.user_id is None:
+        invite.user = existing
+        invite.save(update_fields=['user'])
+        _tell(existing, invite)
     return invite
 
 
@@ -281,6 +315,8 @@ def describe(invite, viewer=None):
         'name': name,
         'path': path,
         'role': invite.role,
+        # The role in words, from ROLE_WORDS: console roles read as the console names them.
+        'role_label': ROLE_WORDS.get(invite.role, invite.role),
         'status': invite.status,
         'invited_by': invite.invited_by.username if invite.invited_by_id else None,
         'email_hint': email_hint(invite.email or (invite.user.email if invite.user_id else '')),
@@ -328,6 +364,10 @@ def answer(invite, user, accept):
         OrgMember.objects.get_or_create(
             org=invite.org, user=user,
             defaults={'role': invite.role, 'scopes': invite.scopes or []})
+    elif invite.kind == invite.KIND_ADMIN:
+        from .admin_grants import grant_admin_role
+        grant_admin_role(user, invite.role, invite.invited_by,
+                         reason='accepted an admin invitation', via=invite.token)
     elif invite.kind == invite.KIND_EVENT:
         from vent_event.models import EventManager
         row, made = EventManager.objects.get_or_create(

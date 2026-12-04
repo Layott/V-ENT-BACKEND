@@ -34,6 +34,8 @@ from rest_framework.response import Response
 from .decorators import (ADMIN_ROLES, ROLE_LABEL, ROLE_PERMISSIONS,
                          ROLE_SHORT, ROLES_AWAITING_THEIR_FEATURE,
                          admin_role_required, effective_admin_role)
+from .admin_grants import grant_admin_role
+from .invites import LOOKS_LIKE_EMAIL, normalise_email, offer_admin, send_invitation_email
 from .models import AdminAction, Users
 from vent_auth import fuzzy
 from . import inputs
@@ -134,7 +136,45 @@ def admin_admins(request):
         'results': [_admin_row(u) for u in rows],
         'count': rows.count(),
         'roles': _catalogue(),
+        'invitations': [_invite_row(i) for i in _pending_admin_invites()],
     })
+
+
+def _pending_admin_invites():
+    from .models import RoleInvite
+    return (RoleInvite.objects.filter(kind=RoleInvite.KIND_ADMIN,
+                                      status=RoleInvite.STATUS_PENDING)
+            .select_related('invited_by', 'user').order_by('-created_at'))
+
+
+def _invite_row(invite):
+    return {
+        'token': invite.token,
+        'email': invite.email,
+        'admin_role': invite.role,
+        'role_label': ROLE_LABEL.get(invite.role, invite.role),
+        'invited_by': invite.invited_by.username if invite.invited_by_id else None,
+        'has_account': invite.user_id is not None,
+        'created_at': invite.created_at.isoformat() if invite.created_at else None,
+    }
+
+
+@api_view(['POST'])
+@admin_role_required(MANAGE_ROLES)
+def admin_cancel_admin_invite(request, token):
+    """Take back an admin invitation nobody has answered yet."""
+    from .models import RoleInvite
+    invite = RoleInvite.objects.filter(kind=RoleInvite.KIND_ADMIN, token=token,
+                                       status=RoleInvite.STATUS_PENDING).first()
+    if invite is None:
+        return _err('That invitation is not waiting for an answer.', 'NOT_FOUND',
+                    status.HTTP_404_NOT_FOUND)
+    invite.status = RoleInvite.STATUS_CANCELLED
+    invite.save(update_fields=['status'])
+    AdminAction.objects.create(
+        admin=request.admin_user, action_type='cancel_admin_invite', target_model='RoleInvite',
+        target_id=invite.token, reason='', metadata={'email': invite.email, 'role': invite.role})
+    return _ok({'invitation': _invite_row(invite)}, 'Invitation cancelled.')
 
 
 def _catalogue():
@@ -190,6 +230,22 @@ def admin_grant_role(request):
 
     target = (Users.objects.filter(username__iexact=username).first()
               or Users.objects.filter(email__iexact=username).first())
+    if target is None and not revoke and LOOKS_LIKE_EMAIL.match(username):
+        # Nobody has this address yet: invite it (inbox 626). The role waits
+        # until the owner of the address signs up, verifies and accepts.
+        if wanted not in ADMIN_ROLES:
+            return _err('That is not one of the roles.', 'VALIDATION_ERROR')
+        email = normalise_email(username)
+        if not email:
+            return _err('That email address is not valid.', 'VALIDATION_ERROR')
+        invite = offer_admin(email, wanted, admin)
+        send_invitation_email(invite)
+        AdminAction.objects.create(
+            admin=admin, action_type='invite_admin', target_model='RoleInvite',
+            target_id=invite.token, reason=reason,
+            metadata={'email': email, 'role': wanted})
+        return _ok({'invitation': _invite_row(invite)},
+                   'Invitation sent. The role applies when they sign up and accept.')
     if target is None:
         return _err('No account called %s.' % username, 'NOT_FOUND',
                     status.HTTP_404_NOT_FOUND)
@@ -222,15 +278,7 @@ def admin_grant_role(request):
     if wanted not in ADMIN_ROLES:
         return _err('That is not one of the roles.', 'VALIDATION_ERROR')
 
-    target.admin_role = wanted
-    target.is_staff = True
-    target.role = 'admin'
-    target.save(update_fields=['admin_role', 'is_staff', 'role'])
-
-    AdminAction.objects.create(
-        admin=admin, action_type='grant_admin_role', target_model='User',
-        target_id=str(target.user_id), reason=reason,
-        metadata={'username': target.username, 'was': before, 'now': wanted})
+    grant_admin_role(target, wanted, admin, reason=reason)
 
     return _ok({'admin': _admin_row(target),
                 'two_factor': _two_factor_ready(target)},

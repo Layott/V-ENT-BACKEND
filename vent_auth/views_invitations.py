@@ -76,6 +76,10 @@ def _may_withdraw(user, invite):
         return OrgMember.objects.filter(
             org=invite.org, user=user,
             role__in=(OrgMember.ROLE_OWNER, OrgMember.ROLE_ADMIN)).exists()
+    if invite.kind == invite.KIND_ADMIN:
+        # A console seat: anybody who may grant console roles may take it back.
+        from .decorators import ROLE_PERMISSIONS
+        return user.is_staff and user.admin_role in ROLE_PERMISSIONS['manage_admins']
     if invite.kind == invite.KIND_EVENT:
         from .actors import may_override
         return invite.event.creator_id == user.user_id or may_override(user, 'manage_events')
