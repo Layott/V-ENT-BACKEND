@@ -11,7 +11,7 @@ from django.utils import timezone
 from vent_auth.models import RoleInvite, Users
 
 from .models import Event, EventManager
-from .tests_create_event_rules import CreateEventRulesTests
+from . import tests_create_event_rules as event_rules
 
 
 def person(name):
@@ -23,10 +23,10 @@ def person(name):
 
 
 class EventWizardStaffTests(TestCase):
-    create = CreateEventRulesTests.create
+    create = event_rules.CreateEventRulesTests.create
 
     def setUp(self):
-        CreateEventRulesTests.setUp(self)
+        event_rules.CreateEventRulesTests.setUp(self)
         self.helper, self.helper_auth = person('ew_helper')
 
     def test_helpers_arrive_with_the_event(self):

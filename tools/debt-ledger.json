@@ -834,6 +834,11 @@
     "first_seen": "2026-09-29",
     "since": "2026-09-29"
   },
+  "url shadowing": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
+  },
   "user chips": {
     "count": 0,
     "first_seen": "2026-09-07",
