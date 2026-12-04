@@ -6,7 +6,7 @@ every 90 days. `check-security --rule R82` reads this file.
 
 | Database | Provider | Schedule | Retention | Backups go to | Restore rehearsed on | By |
 |---|---|---|---|---|---|---|
-| mysql (vent) | self-hosted MySQL on the InterServer VPS (vps3903624, 162.35.55.56 since 4 Dec 2026), dumped by `deploy/backup.sh` | daily 03:00 server time (cron), freshness check 11:00, off-site copy daily 03:45 (`deploy/vent-offsite-backup.sh`) | 14 days on the box (`find -mtime +14 -delete` in backup.sh); 30 days of dumps on Google Drive (`OFFSITE_KEEP_DAYS`), deleted media and private files 30 days in Drive trash | `/srv/vent/backups/db-YYYY-MM-DD-HHMM.sql.gz` on the box, media alongside, AND Google Drive on vermillioninformation@gmail.com, encrypted by rclone crypt (`offsite:v-ent/` db/, media/, private/) | 2026-12-04 (new box, from Google Drive: 264 tables restored, file byte-identical to the box copy; the database had no users yet, so the row count check is rerun after the first sign-up) | Claude, in session |
+| mysql (vent) | self-hosted MySQL on the InterServer VPS (vps3903624, 162.35.55.56 since 4 Dec 2026), dumped by `deploy/backup.sh` | daily 03:00 server time (cron), freshness check 11:00, off-site copy daily 03:45 (`deploy/vent-offsite-backup.sh`) | 14 days on the box (`find -mtime +14 -delete` in backup.sh); 30 days of dumps on Google Drive (`OFFSITE_KEEP_DAYS`), deleted media and private files 30 days in Drive trash | `/srv/vent/backups/db-YYYY-MM-DD-HHMM.sql.gz` on the box, media alongside, AND Google Drive on vermillioninformation@gmail.com, encrypted by rclone crypt (`offsite:v-ent/` db/, media/, private/) | 2026-12-04 (new box, from Google Drive: db-2026-12-04-0205 pulled back byte-identical, restore-check.sh "restore ok: 264 tables", vent_auth_users 1 row) | Claude, in session |
 
 ## The rehearsal on 30 September 2026
 
@@ -76,6 +76,6 @@ The CEO moved the off-site copy from Backblaze to Google Drive on vermillioninfo
 - `tools/test-offsite-backup.sh` covers all of that both ways (12 cases); the old script fails 5.
 - Rehearsed 4 December: the newest dump pulled back from Drive was byte-identical to the box copy
   and `deploy/restore-check.sh` restored 264 tables from it. It then refused, correctly, because the
-  freshly built database had no users yet. Rerun after the first sign-up to complete the row.
+  freshly built database had no users yet. Rerun at 02:07 the same night, after the first sign-up: "restore ok: 264 tables, 1 rows across the key tables".
   `restore-check.sh` needs the vent user to hold rights on `vent\_restore\_check\_%`; granted.
 
