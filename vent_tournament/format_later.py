@@ -258,11 +258,17 @@ def _check_neighbours(stage, fmt):
         before = rows[index - 1]
         feeds = stage_settings.feeds_into(before.format, before.settings)
         if feeds and fmt.key not in feeds:
-            raise FormatLaterError('FORMAT_CANNOT_FOLLOW', 'format', format=fmt.key)
+            # The stage before is named, so the reader knows which one refuses
+            # it (api.FORMAT_CANNOT_FOLLOW reads {detail.previous}).
+            raise FormatLaterError('FORMAT_CANNOT_FOLLOW', 'format', format=fmt.key,
+                                   previous=before.label)
     if index + 1 < len(rows) and not is_undecided(rows[index + 1]):
         feeds = stage_settings.feeds_into(fmt.key, stage_settings.clean(fmt.key, {}))
         if rows[index + 1].format not in (feeds or ()):
-            raise FormatLaterError('FORMAT_CANNOT_FOLLOW', 'format', format=fmt.key)
+            # The other direction: this format cannot feed the stage after it.
+            # Its own code, because "cannot follow" names the wrong stage.
+            raise FormatLaterError('FORMAT_CANNOT_LEAD', 'format', format=fmt.key,
+                                   next=rows[index + 1].label)
 
 
 def sweep(tournament, now=None):

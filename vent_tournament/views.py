@@ -1071,7 +1071,14 @@ def _unmade_choices(read):
 
 
 def _choices_refusal(missing):
-    return Response({'code': 'FIELD_REQUIRED', 'status': 'error', 'field': missing[0][0],
+    # A code per case, because the sentence names the choices and a translated
+    # page cannot be handed the English words for them (FIELD_REQUIRED reads
+    # {label}, which this refusal never had; translation pass, 4 December).
+    names = [name for name, _w in missing]
+    code = ('PUBLISH_CHOICES_REQUIRED' if len(names) > 1
+            else 'PLAY_TYPE_REQUIRED' if names[0] == 'tournament_type'
+            else 'ENTRY_TYPE_REQUIRED')
+    return Response({'code': code, 'status': 'error', 'field': missing[0][0],
                      'data': {'fields': [name for name, _w in missing]},
                      'message': 'Choose %s before publishing.' % ' and '.join(w for _n, w in missing)},
                     status=status.HTTP_400_BAD_REQUEST)

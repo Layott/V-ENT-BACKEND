@@ -6,11 +6,20 @@
     "translation keys",
     "dictionary parity",
     "server codes",
-    "tx text",
-    "format explainers"
+    "tx text"
   ],
   "why": {
-    "translation keys, dictionary parity, server codes, tx text": "English first (CEO, 24 October 2026, inbox 538).",
-    "format explainers": "Explainers for new formats are held by the CEO (inbox 518, 17 October 2026), so a new format such as league_phase (P3 W3a) ships without one; the catcher reports the formats still owed one. Remove it from this list when the hold lifts."
+    "translation keys, dictionary parity, server codes, tx text": "English first (CEO, 24 October 2026, inbox 538). The rule stands for every build from 24 October on (each ships in English, then gets its own French and Portuguese pass), so the deferral stays between passes."
+  },
+  "passes": [
+    {
+      "date": "2026-12-04",
+      "inbox": 631,
+      "asked": "French and Portuguese for everything built since 24 October: Start it now",
+      "result": "all four counts brought to 0 (1166 keys translated by hand, 50 keys and 43 server refusals added); any count above 0 from here on is French and Portuguese owed for work since this date"
+    }
+  ],
+  "lifted": {
+    "format explainers": "Deferred for the CEO hold on new explainers (inbox 518, 17 October 2026). The hold lifted on 24 October; the catcher read 0 on 4 December 2026 and blocks again."
   }
 }
