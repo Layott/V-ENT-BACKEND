@@ -9019,6 +9019,57 @@
     ],
     "reason": "the production right is checked before the session is looked up, so a real and a missing session answer the same 403"
    }
+  },
+  {
+   "name": "B cannot read the wiring of A's design",
+   "route": "tournament/<str:tournament_id>/overlays/<int:overlay_id>/elements/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/walk-cup-fee/overlays/1/elements/"
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the production right is checked on the tournament before the overlay is looked up, so a real and a missing overlay answer the same 403"
+   }
+  },
+  {
+   "name": "B cannot rewire A's design",
+   "route": "tournament/<str:tournament_id>/overlays/<int:overlay_id>/bindings/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/overlays/1/bindings/",
+    "body": {
+     "bindings": []
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the production right is checked on the tournament before the overlay is looked up, so a real and a missing overlay answer the same 403"
+   }
+  },
+  {
+   "name": "B cannot play or hide A's design",
+   "route": "tournament/<str:tournament_id>/overlays/<int:overlay_id>/animation/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/overlays/1/animation/",
+    "body": {
+     "action": "hide"
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the production right is checked on the tournament before the overlay is looked up, so a real and a missing overlay answer the same 403"
+   }
   }
  ]
 }

@@ -49,9 +49,25 @@
 
   /* `team.name` out of the data, with the row's own fields addressable bare so
      a repeat can say `name` rather than `team.name`. */
+  function clockText(data) {
+    var c = (data && data.clock) || {};
+    var seconds = Number(c.seconds || 0);
+    if (c.running && data.__fetchedAt) {
+      var gone = (Date.now() - data.__fetchedAt) / 1000;
+      seconds = c.mode === 'down' ? Math.max(0, seconds - gone) : seconds + gone;
+    }
+    seconds = Math.floor(seconds);
+    var m = Math.floor(seconds / 60);
+    var sec = seconds % 60;
+    return (m < 10 ? '0' : '') + m + ':' + (sec < 10 ? '0' : '') + sec;
+  }
+
   function read(path, scope, data) {
     var parts = String(path).split('|')[0].trim().split('.');
     var root;
+    /* The clock the operator runs (B8), worked out here so it ticks every
+       second rather than every poll. */
+    if (parts[0] === 'clock' && parts[1] === 'text' && parts.length === 2) return clockText(data);
     if (parts.length === 1) {
       /* Inside a repeat, `scope` is the row and a bare field means that row's
          own field, which is the documented rule. At the top level `scope` is
@@ -145,7 +161,9 @@
       /* Inside a row, a repeat over one of that row's own lists: a player's
          `pictures`, say. The row wins, because a name that exists on the row
          cannot have meant the one at the top of the feed. */
+      var dotted = what.indexOf('.') !== -1 ? read(what, null, data) : null;
       var rows = (scope && Array.isArray(scope[what])) ? scope[what]
+        : Array.isArray(dotted) ? dotted
         : (what === 'players'
           ? ((data.__team && data.__team.players) || [])
           : (data[what === 'standings' ? 'teams' : what] || []));
@@ -513,7 +531,116 @@
     });
   }
 
+  /* ------------------------------------------------------------------
+     Bindings (B9). The organiser pointed elements of a designer's file at
+     fields in the studio; they arrive on the script tag. Nothing here writes
+     into the file: an element is found by the path the studio stored.
+     ------------------------------------------------------------------ */
+  var BINDINGS = [];
+  try { BINDINGS = JSON.parse((tag && tag.getAttribute('data-bindings')) || '[]') || []; } catch (e) { BINDINGS = []; }
+  var STATE = tag && tag.getAttribute('data-state');
+  var animation = { play: null, hidden: false, hold: false, replay_on_change: true };
+  var lastSignature = null;
+  var hasClock = BINDINGS.some(function (b) { return String(b.field).indexOf('clock') === 0; });
+
+  function setValue(el, kind, value) {
+    if (!el) return;
+    if (kind === 'src') {
+      var url = String(value || '');
+      if (el.tagName === 'IMG') {
+        if (url && el.getAttribute('src') !== url) el.setAttribute('src', url);
+        el.style.visibility = url ? '' : 'hidden';
+      } else {
+        el.style.backgroundImage = url ? 'url("' + url.replace(/"/g, '%22') + '")' : 'none';
+      }
+    } else if (kind === 'show') {
+      el.style.display = value && value !== '0' && value !== 'false' ? '' : 'none';
+    } else {
+      var text = String(value === null || value === undefined ? '' : value);
+      if (el.textContent !== text) el.textContent = text;
+    }
+  }
+
+  function applyBindings(data) {
+    var signature = [];
+    BINDINGS.forEach(function (b) {
+      var el = document.querySelector(b.selector);
+      if (!el) return;
+      if (b.delay_ms) el.style.animationDelay = b.delay_ms + 'ms';
+      if (b.kind === 'repeat') {
+        var rows = read(b.field, null, data);
+        rows = Array.isArray(rows) ? rows : [];
+        if (!el.__ventBindTemplate) {
+          var first = el.firstElementChild;
+          if (!first) return;
+          el.__ventBindTemplate = first.cloneNode(true);
+        }
+        el.innerHTML = '';
+        rows.forEach(function (row) {
+          var copy = el.__ventBindTemplate.cloneNode(true);
+          (b.row_fields || []).forEach(function (f) {
+            var target = null;
+            try { target = copy.querySelector(':scope > ' + f.selector); } catch (e) { target = null; }
+            if (!target) target = copy.querySelector(f.selector);
+            var v = read(f.field, row, data);
+            setValue(target, f.kind, v);
+            signature.push(String(v));
+          });
+          el.appendChild(copy);
+        });
+        signature.push(rows.length);
+        return;
+      }
+      var value = read(b.field, null, data);
+      setValue(el, b.kind, value);
+      if (String(b.field).indexOf('clock') !== 0) signature.push(String(value));
+    });
+    var joined = signature.join('|');
+    if (lastSignature !== null && joined !== lastSignature && animation.replay_on_change && !animation.hold) {
+      replay();
+    }
+    lastSignature = joined;
+  }
+
+  /* The design's own animation, played again from the start: every CSS
+     animation and transition on the page is cancelled and played. */
+  function replay() {
+    if (document.getAnimations) {
+      document.getAnimations().forEach(function (a) {
+        try { a.cancel(); a.play(); } catch (e) { /* a finished one may refuse */ }
+      });
+      return;
+    }
+    var html = document.body.innerHTML;
+    document.body.innerHTML = html;
+  }
+
+  function applyState(next) {
+    if (!next) return;
+    document.documentElement.style.visibility = next.hidden ? 'hidden' : '';
+    if (animation.play !== null && next.play !== animation.play && !next.hidden) replay();
+    animation = next;
+  }
+
+  function pollState() {
+    if (!STATE) return;
+    fetch(STATE, { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (body) { if (body && body.data) applyState(body.data.animation); })
+      .catch(function () { /* the venue's line dropped; the design stays as it is */ });
+  }
+  if (STATE) { pollState(); setInterval(pollState, 2000); }
+  if (hasClock) {
+    setInterval(function () {
+      if (!lastData) return;
+      BINDINGS.forEach(function (b) {
+        if (String(b.field).indexOf('clock') === 0) setValue(document.querySelector(b.selector), b.kind, read(b.field, null, lastData));
+      });
+    }, 1000);
+  }
+
   function apply(data) {
+    data.__fetchedAt = Date.now();
     var want = wantedTag();
     writeFonts(data.fonts);
     var teams = data.teams || [];
@@ -527,6 +654,7 @@
 
     fill(document, null, data);
     repeat(document, null, data);
+    applyBindings(data);
 
     /* Kept, so a layer built after the first feed arrived still gets its text.
        Filled before `build()` is called, because an overlay that throws must
