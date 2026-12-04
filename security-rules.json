@@ -3,10 +3,11 @@
     "gate": [
       "image_refusal",
       "file_refusal",
-      "files_refusal"
+      "files_refusal",
+      "read_file"
     ],
     "verified": "2026-09-30",
-    "$comment": "vent_auth/uploads.py: image_refusal and file_refusal sniff the bytes (images also opened with PIL), cap the size and allow a short list per door; files_refusal runs them over the named fields of a request. Every FileField stores under OpaqueName (random hex name). A file that calls one counts as typed, sniffed and capped (R70)."
+    "$comment": "vent_auth/uploads.py: image_refusal and file_refusal sniff the bytes (images also opened with PIL), cap the size and allow a short list per door; files_refusal runs them over the named fields of a request. Every FileField stores under OpaqueName (random hex name). A file that calls one counts as typed, sniffed and capped (R70). vent_tournament/intake.py read_file (the registration import, 4 Dec 2026): caps the size at MAX_BYTES before and after reading, tells Excel by its first bytes (PK) whatever the name says, decodes everything else as text or refuses, and stores nothing: the file is parsed in memory and dropped."
   },
   "$comment": "How V-ENT's backend meets owner rules R55 to R61 (17 September 2026). Read by ~/.claude/skills/security-rules/scripts/check-security.mjs. The mapping table is 'Owner rules 55 to 61 in V-ENT' in ../CLAUDE.md. Every allow row below was read by hand before it was written; a new one needs a reason somebody else can check.",
   "frontend": [],

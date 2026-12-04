@@ -119,6 +119,8 @@ def read(request, tournament_id):
     chosen = None
     mapping_id = request.data.get('mapping_id')
     if mapping_id not in (None, ''):
+        # rls: a saved mapping is read only through owner=user, the signed-in organiser _guard
+        # returned after may('manage'); another person's mapping id finds nothing.
         chosen = RegistrationIntakeMapping.objects.filter(owner=user, pk=mapping_id).first() \
             if str(mapping_id).isdigit() else None
         if chosen is not None:

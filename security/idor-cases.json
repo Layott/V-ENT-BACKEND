@@ -8844,6 +8844,64 @@
     ],
     "reason": "only the buyer's own orders are looked up, so another person's code answers the same 404 as a missing one"
    }
+  },
+  {
+   "name": "B cannot read a list into A's tournament",
+   "route": "tournament/<str:tournament_id>/intake/read/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/intake/read/",
+    "body": {
+     "text": "gamer tag\nprobe"
+    }
+   }
+  },
+  {
+   "name": "B cannot preview an import into A's tournament",
+   "route": "tournament/<str:tournament_id>/intake/preview/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/intake/preview/",
+    "body": {
+     "text": "gamer tag\nprobe",
+     "columns": {
+      "gamer tag": "gamertag"
+     }
+    }
+   }
+  },
+  {
+   "name": "B cannot import players into A's tournament",
+   "route": "tournament/<str:tournament_id>/intake/import/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/intake/import/",
+    "body": {
+     "text": "gamer tag\nprobe",
+     "columns": {
+      "gamer tag": "gamertag"
+     }
+    }
+   }
+  },
+  {
+   "name": "B cannot read or delete A's saved import mapping",
+   "route": "tournament/intake/mappings/<int:mapping_id>/",
+   "attempt": {
+    "as": "b",
+    "method": "DELETE",
+    "path": "/tournament/intake/mappings/{id}/"
+   },
+   "id": "R88MISSING",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "a mapping is looked up only through owner=the signed-in user, so another person's id answers the same 404 as a missing one"
+   }
   }
  ]
 }
