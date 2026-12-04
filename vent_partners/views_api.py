@@ -107,6 +107,8 @@ def api_index(request):
             'stats': '/api/v1/tournaments/<id>/stats/',
             'structure': '/api/v1/tournaments/<slug or id>/structure/',
             'standings': '/api/v1/tournaments/<slug or id>/standings/',
+            # The one that writes (B4): POST, any list shape, through a column mapping.
+            'registrations (POST)': '/api/v1/tournaments/<slug or id>/registrations/',
             'studio': '/api/v1/studio/',
             'teams': '/api/v1/teams/',
             'team': '/api/v1/teams/<id>/',
@@ -512,3 +514,79 @@ def rankings(request):
             for i, r in enumerate(rows)
         ],
     }, 'Rankings')
+
+
+# ---------------------------------------------------------------------------
+# Registrations in (build list B4, inbox 608-8)
+# ---------------------------------------------------------------------------
+
+_INTAKE_SAY = {
+    'NO_ROWS': 'There are no rows in that list.',
+    'TOO_MANY_ROWS': 'That list has too many rows.',
+    'TOO_MANY_COLUMNS': 'That list has too many columns.',
+    'LIST_NOT_FOUND': 'No list of players was found in that JSON. Send `path` to say where it is.',
+    'MAPPING_NOT_AN_OBJECT': '`columns` must be an object of heading to field.',
+    'UNKNOWN_FIELD': 'One column points at a field that does not exist.',
+    'FIELD_TWICE': 'Two columns point at the same field.',
+    'NO_NAME_COLUMN': 'Point at least one column at gamer_tag, username, full_name or email.',
+}
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@requires_scope('tournaments:registrations:write')
+def tournament_registrations_write(request, tournament_ref):
+    """POST /api/v1/tournaments/<slug or id>/registrations/ - entrants from any list.
+
+    CEO, 3 December 2026: registrations from "all types of APIs ... arranged in
+    any manner". The body is whatever the other app has: the list of players
+    anywhere inside it (`path`, dots, says where when there are several), any
+    headings. `columns` says which heading is which field
+    ({"PSN ID": "gamer_tag", "Mobile": "phone"}); `mapping` names a mapping the
+    key's owner saved on the import screen; with neither, the import screen's
+    own first guess is used. `preview: true` answers what each row would
+    become and writes nothing. The same code as the import screen
+    (`vent_tournament.intake`), so a row reads the same whichever door it came
+    through, and somebody already in is never added twice.
+
+    The key's owner must be able to place entrants in that tournament.
+    """
+    from vent_tournament import intake, intake_sources
+    from vent_tournament.access import may
+    from vent_tournament.lookup import find
+    from vent_tournament.models import RegistrationIntakeMapping
+
+    tournament = find(tournament_ref)
+    if tournament is None:
+        return Response({'status': 'error', 'code': 'TOURNAMENT_NOT_FOUND',
+                         'message': 'No such tournament.', 'data': None},
+                        status=status.HTTP_404_NOT_FOUND)
+    owner = request.partner.owner
+    if not may(owner, tournament, 'place'):
+        return Response({'status': 'error', 'code': 'FORBIDDEN',
+                         'message': 'The owner of this key does not run that tournament.',
+                         'data': None}, status=status.HTTP_403_FORBIDDEN)
+
+    body = request.data
+    options = body if isinstance(body, dict) else {}
+    records = options.get('records', body)
+    try:
+        table = intake.read_json(records, str(options.get('path') or '')[:200])
+        columns = options.get('columns')
+        if columns is not None and (not isinstance(columns, dict) or not columns):
+            raise intake.IntakeError('MAPPING_NOT_AN_OBJECT')
+        if columns is None and options.get('mapping'):
+            # rls: a saved mapping is read only through owner=the key's owner.
+            name = str(options['mapping'])[:80]
+            saved = RegistrationIntakeMapping.objects.filter(owner=owner, name=name).first()
+            columns = saved.columns if saved is not None else None
+        result = intake.apply(tournament, table['rows'],
+                              intake_sources.columns_for(columns or {}, table['headings']),
+                              commit=not inputs.read_bool(options, 'preview', default=False),
+                              actor=owner)
+    except intake.IntakeError as exc:
+        return Response({'status': 'error', 'code': exc.code,
+                         'message': _INTAKE_SAY.get(exc.code, 'That list could not be used.'),
+                         'data': None}, status=status.HTTP_400_BAD_REQUEST)
+    return _ok(result, 'Preview only. Nothing was saved.' if not result.get('committed')
+               else 'Registrations received.')

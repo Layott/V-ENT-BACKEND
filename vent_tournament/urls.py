@@ -89,6 +89,13 @@ urlpatterns = [
     path("<str:tournament_id>/intake/read/", views_intake.read, name="intake_read"),
     path("<str:tournament_id>/intake/preview/", views_intake.preview, name="intake_preview"),
     path("<str:tournament_id>/intake/import/", views_intake.run_import, name="intake_import"),
+    # From an address, on a press or a timer (build list B4).
+    path("<str:tournament_id>/intake/fetch/", views_intake.fetch, name="intake_fetch"),
+    path("<str:tournament_id>/intake/sources/", views_intake.sources, name="intake_sources"),
+    path("<str:tournament_id>/intake/sources/<int:source_id>/", views_intake.source_detail,
+         name="intake_source"),
+    path("<str:tournament_id>/intake/sources/<int:source_id>/pull/", views_intake.source_pull,
+         name="intake_source_pull"),
     # A registration saved as it goes (inbox 436). The list is first, so its
     # fixed words are never read as a tournament reference.
     path("registration-drafts/mine/", views_registration_draft.my_registration_drafts,
