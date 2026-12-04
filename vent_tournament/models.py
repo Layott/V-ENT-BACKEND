@@ -3267,3 +3267,41 @@ class BRNameAlias(models.Model):
 
     def __str__(self):
         return '%s -> %s' % (self.screen_name, self.user_id or self.registration_id)
+
+
+class TournamentStation(models.Model):
+    """A place a match is played: a desk with one console or two, streamed or not.
+
+    CEO via the hub, 3 December 2026 (inbox 608-3, build list B6): "a match can
+    use two or one". Until now a station was only a label typed on each match
+    (`BracketMatch.station`), so nothing knew what stations a tournament had,
+    how many consoles each holds, or which one the stream points at. The
+    organiser now sets them up; a match keeps its label, which is always one of
+    these names once any exist (`stations.set_place_label`), so the clash check,
+    the export and every screen that already reads the label keep working.
+
+    `moderators` are the people who run this desk on their phone. Who may enter
+    a result is still the tournament's one permission (`access.may_record_results`);
+    a moderator is somebody the organiser has also made staff.
+    """
+
+    CONSOLE_CHOICES = [(1, 'One console'), (2, 'Two consoles')]
+
+    tournament = models.ForeignKey('Tournament', on_delete=models.CASCADE, related_name='stations')
+    name = models.CharField(max_length=40)
+    slug = models.CharField(max_length=60)
+    previous_slugs = models.JSONField(default=list, blank=True)
+    consoles = models.PositiveSmallIntegerField(choices=CONSOLE_CHOICES, default=1)
+    streamed = models.BooleanField(default=False)
+    position = models.PositiveIntegerField(default=0)
+    note = models.CharField(max_length=140, blank=True, default='')
+    moderators = models.ManyToManyField(Users, blank=True, related_name='stations_moderated')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['position', 'id']
+        unique_together = [('tournament', 'name'), ('tournament', 'slug')]
+
+    def __str__(self):
+        return '%s at %s' % (self.name, self.tournament_id)
+

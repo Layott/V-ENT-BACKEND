@@ -95,3 +95,100 @@ def clashes(match, when=None, station=None):
         for user_id in sorted(set(mine) & set(theirs)):
             out.append({**row, 'kind': 'person', 'person': mine[user_id]})
     return out
+
+
+# ---------------------------------------------------------------------------
+# Stations the organiser sets up (build list B6, inbox 608-3)
+# ---------------------------------------------------------------------------
+#
+# A station used to be a label typed on a match and nothing else. These are the
+# stations a tournament actually has. The label on a match stays the one place a
+# match says where it is played, and once a tournament has stations that label
+# must be one of their names, so nothing that reads it (the clash check above,
+# the export, the match room) needs to know stations became a model.
+
+def defined(tournament):
+    from .models import TournamentStation
+    return list(TournamentStation.objects.filter(tournament=tournament)
+                .prefetch_related('moderators'))
+
+
+def slug_for(tournament, name, exclude_id=None):
+    """A slug unique inside this tournament. The name decides it (R22)."""
+    from django.utils.text import slugify
+    from .models import TournamentStation
+    base = (slugify(name or '') or 'station')[:52]
+    taken = set(TournamentStation.objects.filter(tournament=tournament)
+                .exclude(pk=exclude_id).values_list('slug', flat=True))
+    slug, n = base, 2
+    while slug in taken:
+        slug = '%s-%d' % (base, n)
+        n += 1
+    return slug
+
+
+def resolve(tournament, key):
+    """(station, moved). A station by its slug, or by one it used to have, so a
+    link to "station-3" still opens it after it was renamed "Stage left"."""
+    from .models import TournamentStation
+    key = (key or '').strip().lower()
+    rows = TournamentStation.objects.filter(tournament=tournament)
+    found = rows.filter(slug=key).first()
+    if found is not None:
+        return found, False
+    for row in rows:
+        if key in (row.previous_slugs or []):
+            return row, True
+    return None, False
+
+
+def placement_problem(tournament, label):
+    """A code when `label` cannot be a station here, else None. A blank label
+    always clears; any label is fine while the tournament has no stations."""
+    from .models import TournamentStation
+    label = (label or '').strip()
+    if not label:
+        return None
+    names = list(TournamentStation.objects.filter(tournament=tournament)
+                 .values_list('name', flat=True))
+    if names and label not in names:
+        return 'UNKNOWN_STATION'
+    return None
+
+
+def rename_on_matches(tournament, old, new):
+    """A renamed station takes its matches with it."""
+    if old and new and old != new:
+        BracketMatch.objects.filter(tournament=tournament, station=old).update(station=new)
+
+
+def board(tournament, station, *, private=False):
+    """What a station's phone shows: the match being played, what is next in the
+    running order (both sides known first), and the last results here."""
+    from . import match_shape
+    here = BracketMatch.objects.filter(tournament=tournament, station=station.name) \
+        .select_related('participant_1', 'participant_2', 'winner')
+    playing = list(here.filter(status='in_progress').order_by(*BracketMatch.SCHEDULE_ORDER))
+    waiting = list(here.filter(status='scheduled').order_by(*BracketMatch.SCHEDULE_ORDER))
+    waiting.sort(key=lambda m: 0 if (m.participant_1_id and m.participant_2_id) else 1)
+    done = list(here.filter(status='completed').order_by('-completed_at', '-id')[:5])
+    row = station_row(station)
+    row.update({
+        'now': [match_shape.match_row(m, private=private) for m in playing],
+        'next': [match_shape.match_row(m, private=private) for m in waiting[:6]],
+        'results': [match_shape.match_row(m, private=private) for m in done],
+        'waiting_count': len(waiting),
+    })
+    return row
+
+
+def station_row(station):
+    return {
+        'slug': station.slug,
+        'name': station.name,
+        'consoles': station.consoles,
+        'streamed': station.streamed,
+        'position': station.position,
+        'note': station.note,
+        'moderators': [{'username': u.username} for u in station.moderators.all()],
+    }
