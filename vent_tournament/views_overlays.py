@@ -121,7 +121,9 @@ def serialize(overlay, request):
         'id': overlay.id,
         'name': overlay.name,
         'url': url,
-        'binding': overlay.binding,
+        # A file wired in the studio (B9) follows the tournament as much as one
+        # its designer marked, whatever the upload found in it.
+        'binding': ('marked' if overlay.bindings and overlay.binding == 'none' else overlay.binding),
         'bound_fields': overlay.bound_fields,
         'bound_to_kind': 'event' if overlay.event_id else 'tournament',
         'bound_to': (
@@ -300,6 +302,118 @@ def _inject(markup, runtime_tag):
 
 
 @xframe_options_exempt
+def overlay_state(request, token):
+    """GET /overlay/<token>/state/ - what the panel is doing with this design
+    (B9). Public by token, like the overlay itself: a browser source cannot
+    sign in, and it says nothing but play, hold and hide."""
+    from . import design_binding
+    overlay = TournamentOverlay.objects.filter(token=str(token)).first()
+    if overlay is None:
+        return HttpResponse('{"status":"error","code":"NOT_FOUND"}', status=404,
+                            content_type='application/json')
+    body = {'status': 'success', 'data': {
+        'animation': design_binding.animation_of(overlay),
+        'bindings_version': overlay.updated_at.isoformat() if overlay.updated_at else '',
+    }}
+    response = HttpResponse(json.dumps(body), content_type='application/json')
+    response['Cache-Control'] = 'no-store'
+    response['Access-Control-Allow-Origin'] = '*'
+    return response
+
+
+def _bindable(request, tournament_id, overlay_id):
+    """(overlay, error): an uploaded design production may wire and run."""
+    from .production_access import may_run_production
+    tournament = _tournament(tournament_id)
+    if tournament is None:
+        return None, _error('Tournament not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    if not may_run_production(_viewer(request), tournament):
+        return None, _error('Only the people running this broadcast can change a design.',
+                            'FORBIDDEN', status.HTTP_403_FORBIDDEN)
+    overlay = TournamentOverlay.objects.filter(tournament=tournament, pk=overlay_id).first()
+    if overlay is None:
+        return None, _error('Overlay not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    return overlay, None
+
+
+def _markup(overlay):
+    try:
+        overlay.file.open('rb')
+        return overlay.file.read().decode('utf-8', 'replace')
+    finally:
+        try:
+            overlay.file.close()
+        except Exception:                                   # noqa: BLE001
+            pass
+
+
+@api_view(['GET'])
+def design_elements(request, tournament_id, overlay_id):
+    """GET /tournament/<ref>/overlays/<id>/elements/ (B9): what in the file can
+    carry data, the fields it can point at, and what is wired now."""
+    from . import design_binding
+    overlay, error = _bindable(request, tournament_id, overlay_id)
+    if error is not None:
+        return error
+    return _ok({
+        'elements': design_binding.elements(_markup(overlay)),
+        'fields': design_binding.field_catalogue(),
+        'row_fields': design_binding.ROW_FIELDS,
+        'bindings': overlay.bindings or [],
+        'animation': design_binding.animation_of(overlay),
+    })
+
+
+@api_view(['POST'])
+def design_bindings(request, tournament_id, overlay_id):
+    """POST /tournament/<ref>/overlays/<id>/bindings/ {"bindings": [...]} (B9)."""
+    from . import design_binding
+    overlay, error = _bindable(request, tournament_id, overlay_id)
+    if error is not None:
+        return error
+    try:
+        cleaned = design_binding.clean_bindings(_markup(overlay), request.data.get('bindings'))
+    except design_binding.BindingError as err:
+        return _error('That wiring does not fit this file: %s %s' % (err.code, err.detail),
+                      err.code, status.HTTP_400_BAD_REQUEST, extra={'detail': err.detail})
+    overlay.bindings = cleaned
+    overlay.save(update_fields=['bindings', 'updated_at'])
+    return _ok({'bindings': cleaned}, 'Saved. The design fills from the tournament now.')
+
+
+@api_view(['POST'])
+def design_animation(request, tournament_id, overlay_id):
+    """POST /tournament/<ref>/overlays/<id>/animation/ (B9)
+
+    {"action": "play" | "hide" | "show" | "hold" | "release"} and/or
+    {"replay_on_change": bool}. Play plays the design's animation again from the
+    start; hold keeps it as it is when the data changes; hide takes it off."""
+    from . import design_binding
+    overlay, error = _bindable(request, tournament_id, overlay_id)
+    if error is not None:
+        return error
+    state = design_binding.animation_of(overlay)
+    action = str(request.data.get('action') or '').strip()
+    if action == 'play':
+        state['play'] = int(state.get('play') or 0) + 1
+        state['hidden'] = False
+    elif action == 'hide':
+        state['hidden'] = True
+    elif action == 'show':
+        state['hidden'] = False
+    elif action == 'hold':
+        state['hold'] = True
+    elif action == 'release':
+        state['hold'] = False
+    elif action:
+        return _error('Play, hide, show, hold or release.', 'VALIDATION_ERROR')
+    if 'replay_on_change' in request.data:
+        state['replay_on_change'] = bool(request.data.get('replay_on_change'))
+    overlay.animation = state
+    overlay.save(update_fields=['animation', 'updated_at'])
+    return _ok({'animation': state}, 'Done.')
+
+
 def serve_overlay(request, token, owner=None, label=None):
     """The URL pasted into OBS, vMix, or anything else with a browser source.
 
@@ -345,6 +459,16 @@ def serve_overlay(request, token, owner=None, label=None):
         owner = overlay.tournament
         feed = request.build_absolute_uri(
             '/tournament/%s/overlay-feed/' % (owner.slug or owner.tournament_id))
+        # Inside a broadcast (B9): `?s=<broadcast token>` reads that broadcast's
+        # feed, which also carries the match on air, the clock and the rest, so
+        # a design can bind them. Only a live broadcast of the same tournament.
+        studio_token = str(request.GET.get('s') or '').strip()
+        if studio_token:
+            from .models import BroadcastSession
+            live = BroadcastSession.objects.filter(token=studio_token, status='live',
+                                                   tournament=owner).first()
+            if live is not None:
+                feed = request.build_absolute_uri('/studio/%s/feed/' % live.token)
     runtime = request.build_absolute_uri(
         '/static/overlay-runtime.js?v=%s' % _runtime_version())
 
@@ -390,10 +514,16 @@ def serve_overlay(request, token, owner=None, label=None):
     # The runtime is configured through a data attribute rather than a query
     # string on the OVERLAY, so an overlay's own `?t=AX` reaches it untouched.
     # The `?v=` above is on the RUNTIME's own URL and is a different thing.
+    # The wiring and the panel's control of the animation (B9).
+    binds_attr = ''
+    if overlay.bindings:
+        binds_attr = ' data-bindings="%s"' % escape(json.dumps(overlay.bindings, separators=(',', ':')))
+    state_attr = ' data-state="%s"' % escape(request.build_absolute_uri('/overlay/%s/state/' % overlay.token))
+
     tag = (
         '<script id="vent-overlay-runtime" '
-        'data-feed="%s" data-every="4000"%s%s src="%s"></script>'
-        % (feed, layers_attr, sits_attr, runtime))
+        'data-feed="%s" data-every="4000"%s%s%s%s src="%s"></script>'
+        % (feed, layers_attr, sits_attr, binds_attr, state_attr, runtime))
 
     response = HttpResponse(_inject(markup, tag),
                             content_type='text/html; charset=utf-8')

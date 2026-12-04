@@ -2010,6 +2010,13 @@ class TournamentOverlay(models.Model):
     # rather than on every request from OBS. See `overlay_binding.inspect`.
     binding = models.CharField(max_length=20, default='none')
     bound_fields = models.JSONField(default=list, blank=True)
+    # Element by element wiring of a designer's file to the feed (B9): which
+    # text, picture or repeated block shows which field. Kept beside the file,
+    # never written into it. See design_binding.py.
+    bindings = models.JSONField(default=list, blank=True)
+    # What the operator is doing with the design's own animation from the
+    # panel: a play counter, held, hidden, replay when the data changes.
+    animation = models.JSONField(default=dict, blank=True)
 
     # Where it sits on the frame, in the SAME nine places and the same pixel
     # nudge a V-ENT graphic uses. See `presentation.py`, which is the one list.

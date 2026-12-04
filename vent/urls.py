@@ -39,6 +39,7 @@ urlpatterns = [
          overlay_views.serve_overlay, name="serve_overlay_named"),
     # The bare address. Every URL ever handed out keeps working: this one is
     # pasted into an OBS scene collection that may not be opened for months.
+    path("overlay/<str:token>/state/", overlay_views.overlay_state, name="overlay_state"),
     path("overlay/<str:token>/", overlay_views.serve_overlay, name="serve_overlay"),
     # A shortened ticket link. Root-mounted and two characters long because the
     # length of the address is the entire feature: it is read aloud on a
