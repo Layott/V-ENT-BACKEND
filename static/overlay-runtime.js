@@ -570,6 +570,7 @@
       if (b.kind === 'repeat') {
         var rows = read(b.field, null, data);
         rows = Array.isArray(rows) ? rows : [];
+        if (b.limit) rows = rows.slice(0, b.limit);
         if (!el.__ventBindTemplate) {
           var first = el.firstElementChild;
           if (!first) return;

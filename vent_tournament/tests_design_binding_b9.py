@@ -99,6 +99,12 @@ class DesignBindingTests(TestCase):
         ]
         res = self.client.post(self.base + 'bindings/', {'bindings': wiring}, format='json')
         self.assertEqual(res.status_code, 200, res.content[:300])
+        repeat = next(b for b in res.json()['data']['bindings'] if b['kind'] == 'repeat')
+        self.assertEqual(repeat['limit'], 3)
+        self.overlay.refresh_from_db()
+        listed = self.client.get('/tournament/%s/overlays/' % self._key()).json()['data']
+        rows = listed.get('overlays') or listed.get('results') or []
+        self.assertEqual(rows[0]['binding'], 'marked')
         page = APIClient().get('/overlay/%s/' % self.overlay.token).content.decode()
         self.assertIn('data-bindings=', page)
         self.assertIn('knockout.mvp.name', page)

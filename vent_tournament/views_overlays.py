@@ -121,7 +121,9 @@ def serialize(overlay, request):
         'id': overlay.id,
         'name': overlay.name,
         'url': url,
-        'binding': overlay.binding,
+        # A file wired in the studio (B9) follows the tournament as much as one
+        # its designer marked, whatever the upload found in it.
+        'binding': ('marked' if overlay.bindings and overlay.binding == 'none' else overlay.binding),
         'bound_fields': overlay.bound_fields,
         'bound_to_kind': 'event' if overlay.event_id else 'tournament',
         'bound_to': (

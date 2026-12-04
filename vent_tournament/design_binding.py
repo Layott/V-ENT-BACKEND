@@ -278,6 +278,13 @@ def clean_bindings(markup, raw):
                     raise BindingError('UNKNOWN_KIND', s_kind)
                 rows.append({'selector': s_sel, 'kind': s_kind, 'field': s_field})
             row['row_fields'] = rows
+            # As many rows as the designer drew, unless the organiser says how
+            # many: a leaderboard made for eight does not grow to sixteen.
+            try:
+                limit = int(item.get('limit') or found[selector].get('rows') or 0)
+            except (TypeError, ValueError):
+                raise BindingError('BAD_LIMIT')
+            row['limit'] = max(1, min(64, limit or 1))
         out.append(row)
     return out
 
