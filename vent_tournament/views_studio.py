@@ -177,9 +177,11 @@ def _version(session, elements):
 
     # The overlay style too (inbox 393): every designed overlay reads it, and a
     # style changed under a stale version would change nothing on air.
-    return '%s-%s-%s-%s-%s-%s-%s' % (
+    # The portrait switch too (B14): a vertical page waits on it.
+    return '%s-%s-%s-%s-%s-%s-%s-%s' % (
         session.id,
         session.theme,
+        int(bool(session.portrait)),
         overlay_style.stamp(session.style),
         sum(1 for e in elements.values() if e['active']),
         stamp,
@@ -267,6 +269,10 @@ def _session_payload(session, request):
                       for role, _label in BroadcastSlot.ROLES},
         'legacy_slot_urls': {role: '%s/slot-%s' % (page_base, role)
                              for role, _label in BroadcastSlot.ROLES},
+        # The vertical output (B14): the same four layers at 1080 x 1920.
+        'portrait': session.portrait,
+        'portrait_slot_urls': {role: '%s/slot-%s/%s?shape=portrait' % (named_base, role, session.token)
+                               for role, _label in BroadcastSlot.ROLES},
         # The house style, and what a console may offer for it.
         'defaults': presentation.resolve(session.defaults, None),
         'presentation_options': presentation.catalogue(),
@@ -372,6 +378,11 @@ def _session_detail(request, owner, kind, session_id):
         except overlay_style.StyleError as err:
             return _err('That overlay style could not be read.', 'INVALID_STYLE', field=err.field)
         session.save(update_fields=['style'])
+
+    if request.method == 'POST' and 'portrait' in request.data:
+        # The vertical output, on or off for the whole broadcast (B14).
+        session.portrait = inputs.read_bool(request.data, 'portrait')
+        session.save(update_fields=['portrait'])
 
     if request.method == 'POST' and 'theme' in request.data:
         # Which look this broadcast is drawn in. Refused rather than ignored
@@ -877,7 +888,7 @@ def feed(request, token):
         return _ok(dict(data, **{
             'session': {'id': session.id, 'name': session.name,
                         'is_live': True, 'theme': session.theme,
-                        'style': session.style or {}},
+                        'style': session.style or {}, 'portrait': session.portrait},
             'kind': 'event',
             'elements': elements,
             # What each of the four layers is holding right now. A slot page
@@ -920,7 +931,7 @@ def feed(request, token):
     return _ok(dict(data, **{
         'session': {'id': session.id, 'name': session.name,
                     'is_live': True, 'theme': session.theme,
-                    'style': session.style or {}},
+                    'style': session.style or {}, 'portrait': session.portrait},
         'kind': 'tournament',
         'elements': elements,
         # What each of the four layers is holding right now.
