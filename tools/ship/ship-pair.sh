@@ -106,5 +106,5 @@ for side in BE FE; do
   gh pr merge "$BR" --merge 2>&1 | tail -1
   echo "$side $(gh pr view "$BR" --json state -q .state)"
 done
-ssh -i ~/.ssh/vent_vps vent@162.35.101.16 "bash /srv/vent/backend/deploy/backup.sh" 2>&1 | tail -2
-ssh -i ~/.ssh/vent_vps vent@162.35.101.16 "/srv/vent/deploy/deploy.sh" 2>&1 | tail -4
+ssh -i ~/.ssh/vent_vps vent@162.35.55.56 "bash /srv/vent/backend/deploy/backup.sh" 2>&1 | tail -2
+ssh -i ~/.ssh/vent_vps vent@162.35.55.56 "/srv/vent/deploy/deploy.sh" 2>&1 | tail -4

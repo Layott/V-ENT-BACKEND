@@ -28,7 +28,7 @@ case "$verb" in
     pat='*'
     while [ $# -gt 0 ]; do [ "$1" = --include ] && pat=$2; shift; done
     mkdir -p "$dst"
-    for f in "$src"/$pat; do [ -f "$f" ] && cp "$f" "$dst/"; done
+    for f in "$src"/$pat; do [ -f "$f" ] && cp -p "$f" "$dst/"; done
     if [ -n "${STUB_TRUNCATE:-}" ]; then
       for f in "$dst"/*; do head -c 5 "$f" > "$f.t" && mv "$f.t" "$f"; done
     fi
@@ -36,7 +36,7 @@ case "$verb" in
   sync)
     src=$1 dst=$(to_path "$2")
     rm -rf "$dst"; mkdir -p "$dst"
-    cp -r "$src"/. "$dst"/
+    cp -rp "$src"/. "$dst"/
     if [ -n "${STUB_DROP_MEDIA:-}" ] && [ "${2##*/}" = media ]; then
       find "$dst" -type f | head -1 | xargs rm -f
     fi
@@ -45,6 +45,16 @@ case "$verb" in
     p=$(to_path "$1")
     [ -f "$p" ] || exit 3
     echo "$(wc -c < "$p" | tr -d ' ') 2026-11-14 03:45:00.000000000 $(basename "$p")"
+    exit 0 ;;
+  about)
+    # indented, with a space after the colon, the way the real rclone prints it
+    printf '{\n\t"total": 16106127360,\n\t"used": 1000,\n\t"free": %s\n}\n' "${STUB_FREE:-14307634871}"
+    exit 0 ;;
+  delete)
+    p=$(to_path "$1"); shift
+    age=
+    while [ $# -gt 0 ]; do [ "$1" = --min-age ] && age=${2%d}; shift; done
+    [ -n "$age" ] && find "$p" -type f -name 'db-*.sql.gz' -mtime +"$((age - 1))" -delete
     exit 0 ;;
   size)
     p=$(to_path "$1")
@@ -80,6 +90,7 @@ run() {
           BACKUP_DEST="$T/backups" OFFSITE_MEDIA="$T/media" OFFSITE_PRIVATE="$T/private" \
           OFFSITE_CONF="$T/offsite.conf" BACKUP_ENV_FILE="$T/env" OFFSITE_SENDMAIL="$T/bin/sendmail" \
           bash "$SCRIPT" 2>&1); code=$?
+    printf '%s' "$out" > "$T/last.txt"
     if [ "$want" = ok ] && [ "$code" -ne 0 ]; then echo "FAIL: $label: exited $code: $out"; fails=$((fails+1)); return; fi
     if [ "$want" = fail ] && [ "$code" -eq 0 ]; then echo "FAIL: $label: exited 0: $out"; fails=$((fails+1)); return; fi
     case "$out" in *"$needle"*) ;; *) echo "FAIL: $label: output lacks '$needle': $out"; fails=$((fails+1)); return ;; esac
@@ -104,10 +115,30 @@ run fail "has no BUCKET= line" "empty bucket file"
 # 4. the whole thing, done right
 echo 'BUCKET=vent-offsite-backups' > "$T/offsite.conf"
 run ok "offsite ok: db-2026-11-14-0300.sql.gz" "configured, whole copy"
+case "$(cat "$T/last.txt")" in *"Drive free 14307634871 bytes"*) ;; *) echo "FAIL: the free space on Drive was not read"; fails=$((fails+1)) ;; esac
 [ -f "$T/bucket/vent-offsite-backups/db/db-2026-11-14-0300.sql.gz" ] \
     || { echo "FAIL: the newest dump is not in the bucket"; fails=$((fails+1)); }
 [ -f "$T/bucket/vent-offsite-backups/private/kyc/id.jpg" ] \
     || { echo "FAIL: the private folder is not in the bucket"; fails=$((fails+1)); }
+
+# 4b. a dump older than 30 days in Drive goes, last night's stays
+old="$T/bucket/vent-offsite-backups/db/db-2026-10-01-0300.sql.gz"
+echo old > "$old"; touch -d '40 days ago' "$old"
+run ok "offsite ok" "prune after a proved copy"
+[ ! -f "$old" ] || { echo "FAIL: a 40 day old dump was kept"; fails=$((fails+1)); }
+[ -f "$T/bucket/vent-offsite-backups/db/db-2026-11-13-0300.sql.gz" ]     || { echo "FAIL: a 1 day old dump was removed"; fails=$((fails+1)); }
+
+# 4c. Drive nearly full: the copy still goes, and somebody is told
+STUB_FREE=1500000000 run ok "offsite ok" "low Drive space"
+grep -q 'Subject: V-ENT off-site backup WARNING' "$T/mail.txt"     || { echo "FAIL: low Drive space mailed nobody"; fails=$((fails+1)); }
+
+# 4d. Drive full: fails before copying anything
+STUB_FREE=10 run fail "Google Drive is full" "Drive full"
+
+# 4e. an emptied media folder never empties the copy
+for i in $(seq 1 30); do echo x > "$T/bucket/vent-offsite-backups/media/profile_pictures/extra$i.png"; done
+run fail "would delete more than half" "mass delete refused"
+rm -f "$T/bucket/vent-offsite-backups/media/profile_pictures"/extra*.png
 
 # 5. what landed is not what left
 rm -rf "$T/bucket/vent-offsite-backups"
@@ -115,7 +146,7 @@ STUB_TRUNCATE=1 run fail "bytes here but" "truncated upload"
 
 # 6. a media file missing from the bucket
 rm -rf "$T/bucket/vent-offsite-backups"
-STUB_DROP_MEDIA=1 run fail "media files but the bucket holds" "media short in the bucket"
+STUB_DROP_MEDIA=1 run fail "media files but the copy holds" "media short in the bucket"
 
 # 7. backup.sh never produced a dump
 rm -f "$T/backups"/db-*.sql.gz
