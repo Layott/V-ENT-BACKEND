@@ -34,10 +34,12 @@ EVERY = (0, 5, 15, 30, 60)
 
 
 class SourceError(Exception):
-    def __init__(self, code, field=None):
+    def __init__(self, code, field=None, **values):
         super().__init__(code)
         self.code = code
         self.field = field
+        # What the refusal names (api.TOO_LARGE reads {max_mb}), published as is.
+        self.values = values
 
 
 def url_problem(url):
@@ -121,7 +123,7 @@ def fetch(url, headers, path=''):
         for chunk in res.iter_content(65536):
             body += chunk
             if len(body) > intake.MAX_BYTES:
-                raise SourceError('TOO_LARGE', 'url')
+                raise SourceError('TOO_LARGE', 'url', max_mb=intake.MAX_BYTES // 1024 // 1024)
     finally:
         res.close()
     text = body.decode(res.encoding or 'utf-8', errors='replace')

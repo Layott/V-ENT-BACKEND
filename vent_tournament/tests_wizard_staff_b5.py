@@ -65,7 +65,7 @@ class WizardStaffTests(TestCase):
         res = self.client.put('/tournament/edit-tournament/%s/' % t.pk, {'is_draft': False},
                               content_type='application/json', **self.auth)
         self.assertEqual(res.status_code, 400)
-        self.assertEqual(res.data['code'], 'FIELD_REQUIRED')
+        self.assertEqual(res.data['code'], 'PUBLISH_CHOICES_REQUIRED')
         self.assertEqual(res.data['data']['fields'], ['tournament_type', 'tournament_access'])
         t.refresh_from_db()
         self.assertTrue(t.is_draft)
@@ -76,7 +76,7 @@ class WizardStaffTests(TestCase):
         # Published straight from create without them is refused too.
         res = self.client.post('/tournament/create-tournament/',
                                dict(body, tournament_title='Second', is_draft='0'), **self.auth)
-        self.assertEqual(res.data['code'], 'FIELD_REQUIRED')
+        self.assertEqual(res.data['code'], 'PUBLISH_CHOICES_REQUIRED')
 
     def test_the_organiser_cannot_be_their_own_helper(self):
         res = self.create(staff=json.dumps([{'who': 'dr_org'}]))

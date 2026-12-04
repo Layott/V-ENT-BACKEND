@@ -234,6 +234,8 @@ _SAY.update({
 
 def _source_refuse(exc):
     body = {'field': exc.field} if getattr(exc, 'field', None) else None
+    if getattr(exc, 'values', None):
+        body = dict(body or {}, **exc.values)
     return _err(_SAY.get(exc.code, 'That address could not be used.'), exc.code, extra=body)
 
 

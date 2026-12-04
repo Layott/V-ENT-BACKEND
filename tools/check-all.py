@@ -349,6 +349,16 @@ CATCHERS = [
     ('literal text self-test',
      'the literal text catcher still catches a literal hint and a label',
      FRONTEND, ['node', 'scripts/check-literal-text.mjs', '--self-test'], True),
+    # A screen's own list of English labels, rendered raw: five on one walk of
+    # the French and Portuguese pass (4 December 2026), the console status, My
+    # tournaments, both disputes pages and the admin role names, while the
+    # translated label model sat unused. Screens ask lib/labels.js.
+    ('label maps',
+     'no screen renders its own list of English labels; it asks the label model',
+     FRONTEND, ['node', 'scripts/check-label-maps.mjs'], True),
+    ('label maps self-test',
+     'the label map catcher still catches a raw status list and leaves brand names alone',
+     FRONTEND, ['node', 'scripts/check-label-maps.mjs', '--self-test'], True),
     # A name a screen calls that nothing defines: the Money tab and both
     # vendor-stall panels crashed on production (useAutoRefresh never imported),
     # 29 September 2026. ESLint no-undef over every reachable file.
@@ -848,6 +858,15 @@ CATCHERS = [
     ('server codes self-test',
      'the server codes catcher still catches a code with no translation',
      BACKEND, [sys.executable, 'tools/check-server-codes.py', '--self-test'], True),
+    # A server list the screens translate by key (partner scopes, league
+    # scoring choices) gaining an entry with no key: four scopes and all ten
+    # scoring choices on the French and Portuguese pass, 4 December 2026.
+    ('catalogue keys',
+     'every partner scope and league scoring choice has its key in en, fr and pt',
+     BACKEND, [sys.executable, 'tools/check-catalogue-keys.py'], True),
+    ('catalogue keys self-test',
+     'the catalogue key catcher still catches a new scope and a choice never keyed',
+     BACKEND, [sys.executable, 'tools/check-catalogue-keys.py', '--self-test'], True),
     # Seven places each ranked a table their own way and three gave wrong
     # results (P0, 16 October 2026: "these are fine."). ranking.order is the one.
     ('one ranking',
