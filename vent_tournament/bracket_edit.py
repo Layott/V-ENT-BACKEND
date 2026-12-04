@@ -470,12 +470,11 @@ def _who(registration_id):
     if not registration_id:
         return ''
     from .models import TournamentRegistration
-    reg = TournamentRegistration.objects.select_related('team', 'user').filter(pk=registration_id).first()
-    if reg is None:
-        return ''
-    if reg.team_id:
-        return reg.team.team_name
-    return reg.user.username if reg.user_id else ''
+    reg = TournamentRegistration.objects.filter(pk=registration_id).first()
+    # The name every screen shows a side by (full name for a player, the
+    # team's or squad's own name), never the username.
+    from .match_shape import names
+    return (names(reg)[0] or '') if reg is not None else ''
 
 
 def _result_of(match):
