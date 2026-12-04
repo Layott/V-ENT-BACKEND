@@ -179,7 +179,8 @@ class ExportTests(TestCase):
         self.assertIn(res.status_code, (400, 401, 403))
 
     def test_an_unknown_sheet_is_refused(self):
-        res = self.get('everything')
+        # Not 'everything': that became a real sheet with B11.
+        res = self.get('nonsense')
         self.assertEqual(res.status_code, 400)
 
     def test_an_unknown_tournament_is_a_404(self):
