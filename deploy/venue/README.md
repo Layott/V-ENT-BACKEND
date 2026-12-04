@@ -32,6 +32,11 @@ the API on port 8000 and the site on port 3005, both listening on the venue netw
 phones and the OBS PC use (http://<this PC>:3005). A later run without `-Copy` starts what is already there;
 with `-Copy` and `-Replace` it loads a newer copy over it.
 
+The script sets everything a fresh clone lacks (there is no .env on a venue PC): a key for the API and one
+for sign-in, made once and kept in `venue-secrets.txt` beside `venue.sqlite3` (never the live ones); the
+venue address for the site, CORS and sign-in. The first time, Windows asks whether Python and Node may use
+the network: allow them on private networks, or phones and the OBS PC cannot reach the site.
+
 `VENT_VENUE=1` is set by the script. Only a machine with it may load a copy, because loading replaces people
 with their anonymous copies (names and pictures, no email, no password), which must never happen on live.
 
