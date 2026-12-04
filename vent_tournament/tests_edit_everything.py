@@ -211,6 +211,9 @@ class EditEverythingTests(TestCase):
             # Who the broadcast names MVP (B8): its own door, studio/mvp/,
             # which checks the registration belongs to this tournament.
             'mvp_registration', 'mvp_note',
+            # The organiser's game settings (B5): their own door,
+            # game-settings/, which checks each one has a name.
+            'game_settings',
         }
         editable_here = {
             'tournament_title', 'tournament_description', 'tournament_rules',

@@ -64,6 +64,11 @@ def _viewer(request):
     return user
 
 
+def _stage_game_settings(stage, manager):
+    from .game_settings import stage_values
+    return stage_values(stage, everyone=not manager)
+
+
 def _row(stage, viewer=None, manager=False):
     fmt = formats.get(stage.format)
     undecided = format_later.is_undecided(stage)
@@ -75,6 +80,9 @@ def _row(stage, viewer=None, manager=False):
         'order': stage.order,
         'label': stage.label,
         'format': stage.format,
+        # Game setting values changed for this stage or its rounds (B5);
+        # a value of a setting kept to the staff only for who runs it.
+        'game_settings': _stage_game_settings(stage, manager),
         'format_label': (fmt.label if fmt else
                          format_later.DEFAULT_LABEL if undecided else stage.format),
         # Chosen later (P4c): how it will be, or was, settled. None for a stage

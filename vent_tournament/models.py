@@ -156,6 +156,12 @@ class Tournament(models.Model):
                                          null=True, blank=True, related_name='+')
     mvp_note = models.CharField(max_length=140, blank=True, default='')
 
+    # The organiser's own game settings (build list B5, inbox 608-4): half
+    # length, team rating, difficulty, anything the game has, each shown to
+    # players or kept to the staff. [{label, value, shown}]. A stage, round or
+    # match may change a value; see game_settings.py.
+    game_settings = models.JSONField(default=list, blank=True)
+
     # Whether the organiser waves entrants through or looks at each one.
     #
     # PRD: "Automated or manual procedure to accept or decline teams from your
@@ -952,6 +958,8 @@ class BracketMatch(models.Model):
     # "PC 3", "Table 2"; "Wave A". Staff set both from the console, and
     # stations.py refuses a station or a person due at two matches at once.
     station = models.CharField(max_length=40, blank=True, default='')
+    # This match's own game setting values, {label: value} (B5).
+    game_settings = models.JSONField(default=dict, blank=True)
     wave = models.CharField(max_length=40, blank=True, default='')
     # Per-match check-in. Somebody who has not checked in by the deadline loses
     # by forfeit when their opponent did; the deadline is fixed when the match
@@ -1404,6 +1412,9 @@ class TournamentStage(models.Model):
     # away, best-of per round, draws, check-in minutes. Cleaned by
     # `stage_settings.clean`, which is the one place the shape is decided.
     settings = models.JSONField(default=dict, blank=True)
+    # Game setting values for this stage and its rounds (B5):
+    # {'all': {label: value}, 'rounds': {'2': {label: value}}}.
+    game_settings = models.JSONField(default=dict, blank=True)
 
     # How the people coming out of the previous stage are placed into this
     # one. 'cross' puts group winners against runners-up from another group

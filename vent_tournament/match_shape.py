@@ -104,6 +104,11 @@ def _rules(m):
     return rules_of(m)
 
 
+def _game_settings(m, staff):
+    from .game_settings import for_match
+    return for_match(m, everyone=not staff)
+
+
 def _qualifies(m):
     """Whether this match's winner goes through a stage that stops at a
     threshold (P3 W1): nothing is drawn after it and it is not a final."""
@@ -116,7 +121,7 @@ def _qualifies(m):
     return bool(threshold_of(stage.settings))
 
 
-def match_row(m, *, private=False):
+def match_row(m, *, private=False, staff=False):
     row = {
         'match_id': m.id,
         'stage_id': m.stage_id,
@@ -164,6 +169,10 @@ def match_row(m, *, private=False):
         'slots': slot_rows(m),
         # How it is played and where each rule comes from (P1c).
         'rules': _rules(m),
+        # The organiser's game settings for this match (B5): what players may
+        # see, or all of them for the people running it. `private` is the
+        # room code, which the two sides get too, so it is not the test.
+        'game_settings': _game_settings(m, staff),
     }
     if private:
         row['room_code'] = m.room_code

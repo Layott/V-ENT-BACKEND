@@ -14,6 +14,7 @@ from django.conf.urls.static import static
 from . import views_formats
 from . import views_intake
 from . import views_stations
+from . import views_game_settings
 from . import views_br
 from . import views_delete
 from . import views_standings as standings_views
@@ -72,6 +73,12 @@ urlpatterns = [
     path("intake/mappings/", views_intake.mappings, name="intake_mappings"),
     path("intake/mappings/<int:mapping_id>/", views_intake.mapping_detail,
          name="intake_mapping"),
+    path("<str:tournament_id>/game-settings/", views_game_settings.tournament_settings,
+         name="game_settings"),
+    path("<str:tournament_id>/stages/<int:stage_id>/game-settings/",
+         views_game_settings.stage_settings, name="stage_game_settings"),
+    path("<str:tournament_id>/matches/<int:match_id>/game-settings/",
+         views_game_settings.match_settings, name="match_game_settings"),
     path("<str:tournament_id>/stations/", views_stations.station_list, name="stations"),
     path("<str:tournament_id>/stations/<str:station_slug>/", views_stations.station_detail,
          name="station_detail"),

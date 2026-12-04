@@ -1256,6 +1256,14 @@ def create_tournament(request):
                                             "that organization's name.",
                                  'data': {}}, status=status.HTTP_403_FORBIDDEN)
 
+            # Game settings and helpers from the wizard (B5), checked before
+            # anything is written.
+            from . import wizard_extras
+            try:
+                extras = wizard_extras.read(request.data, organiser_id=creator.user_id)
+            except wizard_extras.ExtrasError as err:
+                return err.response()
+
             # Create Tournament
             tournament = Tournament.objects.create(
                 tournament_title=tournament_title,
@@ -1362,6 +1370,8 @@ def create_tournament(request):
                     logo=logo,
                 )
                 tournament.sponsors.add(sponsor)
+
+            wizard_extras.apply(tournament, creator, extras)
 
             return Response({"status": "success", "message": "Tournament created successfully",
                              "data": {"tournament_id": tournament.tournament_id,
@@ -1873,6 +1883,13 @@ def view_tournament(request, tournament_id):
         # pays their entry fee.
         from vent_event.views_linking import entry_is_covered, event_brand, _viewer
         viewer = _viewer(request)
+
+        # The organiser's game settings (B5): what players see, or every one
+        # for whoever sets the structure (the draft wizard reads them back).
+        from . import game_settings as game_settings_rules
+        from .access import may as may_do
+        data["game_settings"] = game_settings_rules.for_tournament(
+            tournament, everyone=not (viewer and may_do(viewer, tournament, 'structure')))
 
         # Whether this viewer already holds a place, so the page can stop
         # offering a Register button the API would refuse.
@@ -2446,6 +2463,14 @@ def _edit_tournament(request, tournament_id):
         else:
             updated_fields = []
 
+        # Game settings and helpers from the wizard (B5), checked before the
+        # save; a draft saved again sends them again.
+        from . import wizard_extras
+        try:
+            extras = wizard_extras.read(request.data, organiser_id=tournament.tournament_creator_id)
+        except wizard_extras.ExtrasError as err:
+            return err.response()
+
         # The registration window and the edition, under the names the create
         # wizard sends. Kept out of `editable_text` because they map onto
         # differently named columns, and because an empty string here means
@@ -2821,6 +2846,8 @@ def _edit_tournament(request, tournament_id):
 
         if updated_fields:
             tournament.save(update_fields=updated_fields)
+        wizard_extras.apply(tournament, user, extras)
+        if updated_fields:
 
             # An organiser who finds their start time changed deserves to be
             # able to find out who changed it. Only recorded when somebody other

@@ -9083,6 +9083,59 @@
      "note": "x"
     }
    }
+  },
+  {
+   "name": "B cannot rewrite A's game settings",
+   "route": "tournament/<str:tournament_id>/game-settings/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/game-settings/",
+    "body": {
+     "settings": [
+      {
+       "label": "Half length",
+       "value": "1 minute"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "B cannot change a stage's game settings on A's tournament",
+   "route": "tournament/<str:tournament_id>/stages/<int:stage_id>/game-settings/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/stages/1/game-settings/",
+    "body": {
+     "values": {}
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the structure right is checked on the tournament before the stage or match is looked up, so a real and a missing one answer the same 403"
+   }
+  },
+  {
+   "name": "B cannot change a match's game settings on A's tournament",
+   "route": "tournament/<str:tournament_id>/matches/<int:match_id>/game-settings/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/matches/1/game-settings/",
+    "body": {
+     "values": {}
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the structure right is checked on the tournament before the stage or match is looked up, so a real and a missing one answer the same 403"
+   }
   }
  ]
 }

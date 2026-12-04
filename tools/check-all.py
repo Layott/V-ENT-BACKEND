@@ -410,6 +410,14 @@ CATCHERS = [
      'one catalogue of formats, not a second copy drifting',
      ROOT, [sys.executable, os.path.join(BACKEND, 'tools', 'check-format-catalogue.py')], True),
 
+    # 4 December 2026: build list B8 mounted a door at /tournament/<ref>/mvp/,
+    # already the MVP table's address, and the table went dark on every screen
+    # that read it while every test of both views still passed.
+    ('url shadowing',
+     'no address is mounted twice (the second never answers)',
+     BACKEND, [DJANGO_PY, 'manage.py', 'test', 'vent_auth.tests_url_shadowing',
+               '--settings=vent_tournament.test_settings'], True),
+
     # Inbox 434 and 439: fifty party games in five places (the server's list,
     # the frontend's keys, the animations, the words in three languages).
     ('party games',
