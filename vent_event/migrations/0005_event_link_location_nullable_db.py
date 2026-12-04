@@ -32,6 +32,14 @@ def _make_not_null(apps, schema_editor):
 
 class Migration(migrations.Migration):
 
+    # MySQL cannot roll DDL back, and Django refuses DDL inside the atomic block
+    # it puts around RunPython ("Executing DDL statements while in a transaction
+    # on databases that can't perform a rollback is prohibited"). Every other
+    # reconcile migration here already says this; this one did not, and nothing
+    # noticed until 4 December 2026, the first MySQL ever built from migrations
+    # alone (the rebuild after the server loss).
+    atomic = False
+
     dependencies = [
         ('vent_event', '0004_reconcile_event_columns'),
     ]

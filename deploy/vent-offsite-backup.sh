@@ -1,7 +1,7 @@
 #!/bin/bash
-# vent-offsite-backup.sh - copy the nightly backup OFF the box, to Backblaze B2.
+# vent-offsite-backup.sh - copy the nightly backup OFF the box, to Google Drive, encrypted.
 #
-#   Cron (deploy/crontab.vent): 45 3 * * *, after backup.sh at 03:00, as the vent user.
+#   Cron (deploy/crontab.vent): 45 3 * * *, every day, after backup.sh at 03:00, as vent.
 #
 # Why this exists. On 14 November 2026 InterServer deleted the V-ENT server for an
 # unpaid invoice ("Unfortunately no data exist"). Every backup went with it, because
@@ -9,32 +9,54 @@
 # had listed that as open since September. A backup on the box survives a bad
 # migration; it does not survive losing the box.
 #
-# Set up once, on the box, as vent (the CEO creates the bucket and a key that can
-# reach ONLY that bucket, see tasks/vps/REBUILD-2026-11-14.md):
+# Where it goes (CEO, 3 December 2026, inbox 609; "the backup must backup everyday
+# please to google drive", inbox 619): Google Drive on vermillioninformation@gmail.com,
+# replacing the Backblaze plan of 14 November. Two rclone remotes, both as vent:
 #
-#     sudo apt-get install -y rclone
-#     rclone config                         new remote, name: offsite, type: b2, paste the key
-#     rclone lsd offsite:                   must list the bucket
-#     echo 'BUCKET=<bucket name>' > /srv/vent/offsite.conf
+#   gdrive    type drive, scope drive.file: rclone sees ONLY the files it created,
+#             nothing else in that Drive or its Gmail.
+#   offsite   type crypt over gdrive:vent-offsite-backups. Contents AND names are
+#             encrypted on this box before they leave, because the copy carries
+#             identity documents (private/) and every member's personal data (db/).
+#             Without the two crypt passphrases the copy is unreadable, to Google
+#             and to us: they live in C:\Users\Sweez\.ssh\vent-secrets.txt
+#             (RCLONE_CRYPT_PASSWORD, RCLONE_CRYPT_SALT) and nowhere in git.
+#
+# Set up once (tasks/vps/REBUILD-2026-11-14.md, Phase 6):
+#
+#     rclone authorize "drive" "eyJzY29wZSI6ImRyaXZlLmZpbGUifQ"   on a PC with a browser;
+#                                                 the owner of the Drive signs in
+#     rclone config create gdrive drive scope=drive.file token='<what authorize printed>'
+#     rclone config create offsite crypt remote=gdrive:vent-offsite-backups \
+#         password=<RCLONE_CRYPT_PASSWORD> password2=<RCLONE_CRYPT_SALT> --obscure
+#     echo 'BUCKET=v-ent' > /srv/vent/offsite.conf        the top folder inside offsite:
 #     /srv/vent/backend/deploy/vent-offsite-backup.sh      once by hand, read the last line
 #
 # What goes up:
-#   db/        every db-*.sql.gz in /srv/vent/backups (copy: nothing in the bucket is
-#              ever deleted by this script; the bucket's lifecycle rule decides that)
+#   db/        every db-*.sql.gz in /srv/vent/backups, copied, never overwritten. Dumps
+#              older than OFFSITE_KEEP_DAYS (30) are removed from Drive, but only after
+#              tonight's dump has been proved there, so a run of failed nights can
+#              never empty it.
 #   media/     /srv/vent/media, synced, so only what changed travels
-#   private/   /srv/vent/private (identity documents), synced the same way. The bucket
-#              is private and B2 keeps a deleted file's old version for as long as the
-#              lifecycle rule says, which is what makes sync safe here.
+#   private/   /srv/vent/private (identity documents), synced the same way.
+#   A file deleted on the box is deleted from the copy too, which puts it in Drive's
+#   trash, and Drive keeps trash for 30 days: that is the window to get it back. A
+#   sync that would delete more than half of what the copy holds is REFUSED, so an
+#   emptied folder on the box cannot empty the copy in one night.
 #
-# Restore:
+# Drive is 15 GB, shared with that account's Gmail and Photos. Every run reads the
+# free space; under OFFSITE_WARN_FREE_GB (2) it mails a warning and carries on, and
+# when tonight's dump would not fit at all it fails before copying.
+#
+# Restore (any machine with rclone and the same two remotes):
 #   rclone copy offsite:$BUCKET/db/<file> /srv/vent/backups/
 #   rclone sync offsite:$BUCKET/media/   /srv/vent/media/
 #   rclone sync offsite:$BUCKET/private/ /srv/vent/private/
 #
 # Proved by contents, never by exit code (feedback_backup_verified_by_contents): after
-# the copy the newest dump's size in the bucket must equal its size here, and the
-# bucket must hold at least as many media and private files as the box. Anything else
-# fails, says why, and mails BACKUP_ALERT_EMAIL like backup.sh does.
+# the copy the newest dump's size in Drive must equal its size here, and Drive must
+# hold at least as many media and private files as the box. Anything else fails,
+# says why, and mails BACKUP_ALERT_EMAIL like backup.sh does.
 #
 # Not configured is a FAILURE, not a quiet skip. A skipped off-site copy is exactly
 # the state that lost the platform, so it must be loud from the first night.
@@ -50,6 +72,8 @@ CONF=${OFFSITE_CONF:-/srv/vent/offsite.conf}
 REMOTE=${OFFSITE_REMOTE:-offsite}
 ENV_FILE=${BACKUP_ENV_FILE:-/srv/vent/backend/.env}
 SENDMAIL=${OFFSITE_SENDMAIL:-/usr/sbin/sendmail}
+KEEP_DAYS=${OFFSITE_KEEP_DAYS:-30}
+WARN_FREE_GB=${OFFSITE_WARN_FREE_GB:-2}
 
 # BACKUP_ALERT_EMAIL, READ from .env, never sourced: .env is Django's file, and
 # `DEFAULT_FROM_EMAIL=V-ENT <info@v-ent.co>` is a redirection to bash.
@@ -85,7 +109,7 @@ MAILEOF
 fail() {
     echo "$(date -Is) OFFSITE FAILED: $*" >&2
     notify "V-ENT off-site backup FAILED on $(hostname)" \
-        "The nightly copy to the off-site bucket did not complete.
+        "The nightly copy to Google Drive did not complete.
 
 Reason: $*
 
@@ -93,6 +117,16 @@ The backups on the box are still there, but nothing new left the box tonight.
 If the box is lost before this is fixed, so is everything since the last good
 off-site copy."
     exit 1
+}
+
+warn() {
+    echo "$(date -Is) OFFSITE WARNING: $*" >&2
+    notify "V-ENT off-site backup WARNING on $(hostname)" \
+        "Tonight's copy to Google Drive went through, but:
+
+$*
+
+Nothing has failed yet. It will, if this is left."
 }
 
 # Counts files under a local directory. 0 when it does not exist.
@@ -104,28 +138,49 @@ local_count() {
     fi
 }
 
-# Counts objects under a remote path, from `rclone size --json`.
+# Reads one whole-number field out of rclone's JSON. rclone prints `size --json`
+# packed and `about --json` indented ("free": 123, with a space), so the space is
+# optional: the packed-only pattern read Drive's free space as unknown on the
+# first night on the new box.
+json_number() {
+    { grep -oE "\"$1\": *[0-9]+" || true; } | grep -oE '[0-9]+$' | tail -1
+}
+
+# Counts objects under a remote path, from `rclone size --json`. 0 when absent.
 remote_count() {
     local json
     json=$(rclone size "$1" --json 2>/dev/null) || { echo 0; return 0; }
-    printf '%s' "$json" | { grep -oE '"count":[0-9]+' || true; } | cut -d: -f2 | tail -1
+    printf '%s' "$json" | json_number count
+}
+
+# A sync deletes from the copy whatever the box no longer has. Refuse one that
+# would remove more than half of what the copy holds: that is an emptied or
+# unmounted folder on the box, not a night's normal deletions.
+guard_sync() {
+    local dir=$1 dest=$2 here there
+    here=$(local_count "$dir")
+    there=$(remote_count "$dest")
+    there=${there:-0}
+    if [ "$there" -gt 20 ] && [ $((here * 2)) -lt "$there" ]; then
+        fail "$dir holds $here files but the copy holds $there: syncing would delete more than half of it. If that is really intended, move the old copy aside by hand first"
+    fi
 }
 
 # ------------------------------------------------------------------ preconditions
 command -v rclone >/dev/null 2>&1 \
-    || fail "rclone is not installed. Fix: sudo apt-get install -y rclone"
+    || fail "rclone is not installed. Fix: the rclone .deb from downloads.rclone.org (the apt one is years old)"
 
 # `grep -c ... || true`, never `grep -q`: -q exits on the first match, rclone
 # takes SIGPIPE, and pipefail turns a FOUND remote into a failure (the backup.sh
 # trap of 8 September).
 FOUND=$(rclone listremotes 2>/dev/null | grep -cx "${REMOTE}:" || true)
 [ "${FOUND:-0}" -ge 1 ] \
-    || fail "there is no rclone remote called '$REMOTE'. Fix: rclone config (name $REMOTE, type b2, the bucket's key)"
+    || fail "there is no rclone remote called '$REMOTE'. Fix: rclone config, a crypt remote named $REMOTE over the Google Drive remote (see the top of this file)"
 
 [ -r "$CONF" ] \
-    || fail "$CONF is missing. Fix: echo 'BUCKET=<bucket name>' > $CONF"
+    || fail "$CONF is missing. Fix: echo 'BUCKET=v-ent' > $CONF"
 BUCKET=$(grep -m1 '^BUCKET=' "$CONF" | cut -d= -f2- | tr -d '\r"'"'"' ' || true)
-[ -n "$BUCKET" ] || fail "$CONF has no BUCKET= line. Fix: echo 'BUCKET=<bucket name>' > $CONF"
+[ -n "$BUCKET" ] || fail "$CONF has no BUCKET= line. Fix: echo 'BUCKET=v-ent' > $CONF"
 
 # `|| true` inside: under pipefail a missing $SRC would otherwise end the script
 # here with no message at all, which is the one outcome this file exists to stop.
@@ -136,6 +191,20 @@ NEWEST=$({ find "$SRC" -maxdepth 1 -type f -name 'db-*.sql.gz' -printf '%T@ %p\n
 NAME=$(basename "$NEWEST")
 LOCAL_SIZE=$(stat -c%s "$NEWEST")
 
+# ------------------------------------------------------------------ Drive space
+# `rclone about` on Drive: free is what is left of the 15 GB after Drive, Gmail and
+# Photos. Unknown is logged, never taken as plenty.
+FREE=$({ rclone about "$REMOTE:" --json 2>/dev/null || true; } | json_number free)
+if [ -z "$FREE" ]; then
+    echo "$(date -Is) note: could not read the free space on $REMOTE:" >&2
+else
+    [ "$FREE" -gt "$LOCAL_SIZE" ] \
+        || fail "Google Drive is full: $FREE bytes free, tonight's dump is $LOCAL_SIZE. Free space in that account (Drive, Gmail, Photos) or move to a paid plan"
+    FREE_GB=$((FREE / 1000000000))
+    [ "$FREE_GB" -ge "$WARN_FREE_GB" ] \
+        || warn "Google Drive has about $FREE_GB GB free (of 15, shared with that account's Gmail and Photos). The copy fails when it fills. Free space there, or move the account to a paid plan."
+fi
+
 # ------------------------------------------------------------------------ copy
 rclone copy "$SRC" "$REMOTE:$BUCKET/db" --include 'db-*.sql.gz' --transfers 4 -q \
     || fail "copying the dumps to $REMOTE:$BUCKET/db failed"
@@ -144,6 +213,7 @@ for pair in "media:$MEDIA" "private:$PRIVATE"; do
     dest=${pair%%:*}
     dir=${pair#*:}
     [ -d "$dir" ] || continue
+    guard_sync "$dir" "$REMOTE:$BUCKET/$dest"
     rclone sync "$dir" "$REMOTE:$BUCKET/$dest" --transfers 8 --fast-list -q \
         || fail "syncing $dir to $REMOTE:$BUCKET/$dest failed"
 done
@@ -156,11 +226,18 @@ REMOTE_SIZE=$({ rclone lsl "$REMOTE:$BUCKET/db/$NAME" 2>/dev/null || true; } | a
 MEDIA_HERE=$(local_count "$MEDIA")
 MEDIA_THERE=$(remote_count "$REMOTE:$BUCKET/media")
 [ "${MEDIA_THERE:-0}" -ge "$MEDIA_HERE" ] \
-    || fail "the box has $MEDIA_HERE media files but the bucket holds ${MEDIA_THERE:-0}"
+    || fail "the box has $MEDIA_HERE media files but the copy holds ${MEDIA_THERE:-0}"
 
 PRIVATE_HERE=$(local_count "$PRIVATE")
 PRIVATE_THERE=$(remote_count "$REMOTE:$BUCKET/private")
 [ "${PRIVATE_THERE:-0}" -ge "$PRIVATE_HERE" ] \
-    || fail "the box has $PRIVATE_HERE private files but the bucket holds ${PRIVATE_THERE:-0}"
+    || fail "the box has $PRIVATE_HERE private files but the copy holds ${PRIVATE_THERE:-0}"
 
-echo "$(date -Is) offsite ok: $NAME ($LOCAL_SIZE bytes) in $BUCKET/db, media $MEDIA_THERE files, private $PRIVATE_THERE files"
+# ------------------------------------------------------ keep OFFSITE_KEEP_DAYS
+# Only now, with tonight's dump proved in Drive. --min-age reads the dump's own
+# time, which rclone copy carries over from the box.
+rclone delete "$REMOTE:$BUCKET/db" --include 'db-*.sql.gz' --min-age "${KEEP_DAYS}d" -q \
+    || warn "removing dumps older than $KEEP_DAYS days from $REMOTE:$BUCKET/db failed; Drive fills faster until it works"
+DUMPS_THERE=$(remote_count "$REMOTE:$BUCKET/db")
+
+echo "$(date -Is) offsite ok: $NAME ($LOCAL_SIZE bytes) in $BUCKET/db ($DUMPS_THERE dumps kept), media $MEDIA_THERE files, private $PRIVATE_THERE files, Drive free ${FREE:-unknown} bytes"

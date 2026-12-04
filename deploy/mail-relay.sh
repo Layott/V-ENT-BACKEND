@@ -148,7 +148,25 @@ postconf -e \
     "smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt" \
     "smtp_generic_maps = regexp:$GENERIC" \
     "inet_interfaces = loopback-only" \
-    "mynetworks = 127.0.0.0/8 [::1]/128"
+    "mynetworks = 127.0.0.0/8 [::1]/128" \
+    "default_transport = smtp" \
+    "relay_transport = relay"
+
+# The box's own name, never v-ent.co. Postfix delivers locally whatever is in
+# mydestination, and mydestination carries $myhostname: a box called v-ent.co
+# would swallow every mail to info@v-ent.co instead of handing it to Google.
+# The InterServer image of December 2026 shipped myhostname = ubuntu24.is.cc,
+# mydestination with a stray "1", and default_transport = relay_transport =
+# error, so nothing ever left: every message, the relay test included, bounced
+# at once with "relay=none". All three are set here so a new box cannot repeat it.
+BOX_NAME=$(hostname -f 2>/dev/null || hostname)
+case "$BOX_NAME" in
+    *v-ent.co|"") BOX_NAME="$(hostname -s 2>/dev/null || echo vent-box).localdomain" ;;
+esac
+postconf -e \
+    "myhostname = $BOX_NAME" \
+    'myorigin = $myhostname' \
+    'mydestination = $myhostname, localhost.localdomain, localhost'
 
 postfix check || die "postfix check failed after the change; read the lines above"
 systemctl restart postfix

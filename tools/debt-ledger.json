@@ -94,6 +94,16 @@
     "first_seen": "2026-10-12",
     "since": "2026-10-12"
   },
+  "crontab": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
+  },
+  "crontab self-test": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
+  },
   "css classes": {
     "count": 0,
     "first_seen": "2026-09-07",
@@ -468,6 +478,11 @@
     "count": 0,
     "first_seen": "2026-09-08",
     "since": "2026-09-08"
+  },
+  "offsite backup": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
   },
   "one link writer": {
     "count": 0,

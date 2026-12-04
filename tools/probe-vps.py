@@ -5,7 +5,7 @@ Run it:
 
     python V-ENT-BACKEND/tools/probe-vps.py
     python V-ENT-BACKEND/tools/probe-vps.py --self-test
-    python V-ENT-BACKEND/tools/probe-vps.py --host 162.35.101.16 --json
+    python V-ENT-BACKEND/tools/probe-vps.py --host 162.35.55.56 --json
 
 ## Why this exists
 
@@ -16,7 +16,7 @@ abandoned as blocked on it. The measurement behind that verdict was:
 
 which was true, and irrelevant. `138.68.126.199` is the `evotv` host in
 `~/.ssh/config`, a different project on a different provider. The V-ENT box is
-`162.35.101.16`, which is what `v-ent.co` resolves to and what every SSH line
+`162.35.55.56`, which is what `v-ent.co` resolves to and what every SSH line
 in this repo has always used. A whole day of work was written off against an
 address that was never the box.
 
@@ -57,8 +57,8 @@ from urllib import request as urlrequest
 
 # The V-ENT production box. Confirmed by `nslookup v-ent.co` rather than quoted
 # from a note, and cross-checked against every `ssh` line in this repo, all of
-# which use vent@162.35.101.16 with ~/.ssh/vent_vps.
-DEFAULT_HOST = "162.35.101.16"
+# which use vent@162.35.55.56 with ~/.ssh/vent_vps.
+DEFAULT_HOST = "162.35.55.56"
 
 # The address the 7 September probe used, kept here deliberately. It is the
 # `evotv` host, NOT V-ENT. Probing it alongside the real one is what makes the
