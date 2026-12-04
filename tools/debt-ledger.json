@@ -234,6 +234,16 @@
     "first_seen": "2026-10-17",
     "since": "2026-10-17"
   },
+  "empty blame": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
+  },
+  "empty blame self-test": {
+    "count": 0,
+    "first_seen": "2026-12-04",
+    "since": "2026-12-04"
+  },
   "endpoints with no screen": {
     "count": 0,
     "first_seen": "2026-09-09",
