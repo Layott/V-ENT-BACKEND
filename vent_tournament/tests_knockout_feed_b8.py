@@ -73,7 +73,7 @@ class KnockoutFeedTests(TestCase):
 
     def test_the_mvp_is_named_by_production_and_carried_with_a_picture_field(self):
         reg = self.regs[0]
-        res = client_for(self.creator).post('/tournament/%s/mvp/' % self.ref,
+        res = client_for(self.creator).post('/tournament/%s/studio/mvp/' % self.ref,
                                             {'registration_id': reg.id, 'note': 'Six goals'}, format='json')
         self.assertEqual(res.status_code, 200, res.content[:300])
         mvp = self.feed()['knockout']['mvp']
@@ -81,7 +81,7 @@ class KnockoutFeedTests(TestCase):
         self.assertIn('logo', mvp)
         from .tests_stage_engine import field as another_field
         other, _c, other_regs = another_field(4, 'single_elimination')
-        refused = client_for(self.creator).post('/tournament/%s/mvp/' % self.ref,
+        refused = client_for(self.creator).post('/tournament/%s/studio/mvp/' % self.ref,
                                                 {'registration_id': other_regs[0].id}, format='json')
         self.assertEqual(refused.status_code, 404)
 

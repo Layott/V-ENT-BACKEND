@@ -127,7 +127,9 @@ urlpatterns = [
          views_studio.on_air, name="studio_on_air"),
     path("<str:tournament_id>/studio/sessions/<int:session_id>/clock/",
          views_studio.clock, name="studio_clock"),
-    path("<str:tournament_id>/mvp/", views_studio.mvp, name="tournament_mvp"),
+    # Who the broadcast names MVP (B8). Not /mvp/: that is the player-stats
+    # MVP table, which Django matched second and so never reached.
+    path("<str:tournament_id>/studio/mvp/", views_studio.mvp, name="tournament_mvp"),
     path("<str:tournament_id>/studio/sessions/<int:session_id>/element/<str:kind>/",
          views_studio.element, name="studio_element"),
     # The four layers an operator pastes into OBS once. See BroadcastSlot.

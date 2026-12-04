@@ -9070,6 +9070,19 @@
     ],
     "reason": "the production right is checked on the tournament before the overlay is looked up, so a real and a missing overlay answer the same 403"
    }
+  },
+  {
+   "name": "B cannot name the broadcast MVP on A's tournament",
+   "route": "tournament/<str:tournament_id>/studio/mvp/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/studio/mvp/",
+    "body": {
+     "registration": null,
+     "note": "x"
+    }
+   }
   }
  ]
 }
