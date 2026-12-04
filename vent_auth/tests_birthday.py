@@ -1,4 +1,4 @@
-"""A person sets their own date of birth, once (inbox 351)."""
+"""A person sets their own date of birth, and changes it whenever they like (inbox 351, 634)."""
 import datetime
 
 from django.test import TestCase
@@ -17,17 +17,19 @@ class BirthdayTests(TestCase):
         return self.client.post('/setting/birthday/', data=dict({'date_of_birth': value}, **extra),
                                 content_type='application/json', **self.auth)
 
-    def test_set_once_then_locked(self):
+    def test_set_then_changed_whenever(self):
+        """CEO, 4 December 2026 (inbox 634): "allow them swap it whenever"."""
         res = self.post('2004-05-06')
-        self.assertEqual((res.status_code, res.json()['data']['locked']), (200, True))
+        self.assertEqual(res.status_code, 200, res.content[:200])
         again = self.post('1990-01-01')
-        self.assertEqual((again.status_code, again.json()['code']), (409, 'BIRTHDAY_LOCKED'))
-        self.assertEqual(UserProfile.objects.get(user=self.me).date_of_birth, datetime.date(2004, 5, 6))
+        self.assertEqual(again.status_code, 200, again.content[:200])
+        self.assertEqual(again.json()['data']['date_of_birth'], '1990-01-01')
+        self.assertEqual(UserProfile.objects.get(user=self.me).date_of_birth, datetime.date(1990, 1, 1))
 
     def test_read_back(self):
         self.post('2001-02-03')
         data = self.client.get('/setting/birthday/', **self.auth).json()['data']
-        self.assertEqual(data, {'date_of_birth': '2001-02-03', 'locked': True})
+        self.assertEqual(data, {'date_of_birth': '2001-02-03'})
 
     def test_impossible_dates_are_refused(self):
         future = (datetime.date.today() + datetime.timedelta(days=2)).isoformat()

@@ -20,7 +20,7 @@ from vent_auth.actors import actor_from_request
 from vent_auth.throttle import limited
 
 from . import intake
-from .access import may
+from .access import PLACE_REFUSAL, may_place
 from .lookup import find
 from .models import RegistrationIntakeMapping
 
@@ -63,9 +63,9 @@ def _guard(request, tournament_id):
     tournament = find(tournament_id)
     if tournament is None:
         return None, None, _err('Tournament not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
-    if not may(user, tournament, 'place'):
-        return None, None, _err('Only the organiser or a helper who places entrants can do that.',
-                                'FORBIDDEN', status.HTTP_403_FORBIDDEN)
+    if not may_place(user, tournament):
+        code, sentence = PLACE_REFUSAL
+        return None, None, _err(sentence, code, status.HTTP_403_FORBIDDEN)
     return user, tournament, None
 
 
