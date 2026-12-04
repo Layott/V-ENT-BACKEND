@@ -428,6 +428,15 @@ CATCHERS = [
      'the spacing catcher still names things that touch and leaves spaced ones alone',
      FRONTEND, ['node', 'scripts/check-spacing.mjs', '--self-test'], True),
 
+    # The hook checks the working tree; the commit takes the index. B10 shipped
+    # a version the catchers had refused because the fix was never re-staged.
+    ('staged matches tree',
+     'the commit takes what the hook checked (nothing staged then changed again)',
+     ROOT, [sys.executable, os.path.join(BACKEND, 'tools', 'check-staged-matches-tree.py')], True),
+    ('staged matches tree self-test',
+     'the staged-versus-tree catcher still catches a re-edited staged file',
+     ROOT, [sys.executable, os.path.join(BACKEND, 'tools', 'check-staged-matches-tree.py'), '--self-test'], True),
+
     ('url shadowing',
      'no address is mounted twice (the second never answers)',
      BACKEND, [DJANGO_PY, 'manage.py', 'test', 'vent_auth.tests_url_shadowing',
