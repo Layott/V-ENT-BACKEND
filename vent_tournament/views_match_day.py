@@ -150,6 +150,10 @@ def set_place(request, match_id):
                if 'station' in request.data else match.station)
     wave = (inputs.read_text(request.data, 'wave', max_length=40)
             if 'wave' in request.data else match.wave)
+    # Once the tournament has stations (B6), the label must be one of them.
+    if 'station' in request.data and stations.placement_problem(match.tournament, station):
+        return _err("That is not one of this tournament's stations.", 'UNKNOWN_STATION',
+                    status.HTTP_400_BAD_REQUEST)
     found = stations.clashes(match, station=station)
     if found and not inputs.read_bool(request.data, 'allow_clash'):
         return _clash(found)

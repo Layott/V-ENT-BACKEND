@@ -8902,6 +8902,67 @@
     ],
     "reason": "a mapping is looked up only through owner=the signed-in user, so another person's id answers the same 404 as a missing one"
    }
+  },
+  {
+   "name": "B cannot add a station to A's tournament",
+   "route": "tournament/<str:tournament_id>/stations/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/stations/",
+    "body": {
+     "name": "probe"
+    }
+   },
+   "r88": {
+    "publicRead": "stations and their boards are the venue's public schedule (which desk, who plays now, who is next), the same thing the room's screen shows; room codes stay out unless the viewer may record results"
+   }
+  },
+  {
+   "name": "B cannot rename A's station",
+   "route": "tournament/<str:tournament_id>/stations/<str:station_slug>/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/stations/station-1/",
+    "body": {
+     "name": "probe"
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the organiser's structure right is checked before the station is looked up, so a real and a missing station answer the same 403"
+   }
+  },
+  {
+   "name": "B cannot remove A's station",
+   "route": "tournament/<str:tournament_id>/stations/<str:station_slug>/delete/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/stations/station-1/delete/",
+    "body": {}
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the structure right is checked before the station is looked up, so a real and a missing station answer the same 403"
+   }
+  },
+  {
+   "name": "A station's board is public; it changes nothing",
+   "route": "tournament/<str:tournament_id>/stations/<str:station_slug>/board/",
+   "attempt": {
+    "as": "b",
+    "method": "DELETE",
+    "path": "/tournament/walk-cup-fee/stations/station-1/board/"
+   },
+   "r88": {
+    "publicRead": "stations and their boards are the venue's public schedule (which desk, who plays now, who is next), the same thing the room's screen shows; room codes stay out unless the viewer may record results"
+   }
   }
  ]
 }
