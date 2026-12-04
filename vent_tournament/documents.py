@@ -37,27 +37,25 @@ def as_txt(lines, filename):
     return _attach(body, 'text/plain; charset=utf-8', filename)
 
 
-def as_csv(header, rows, filename):
+def csv_text(header, rows):
+    """The CSV itself, for a caller that puts several in one file (a zip)."""
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     if header:
         writer.writerow(header)
     for row in rows:
         writer.writerow(row)
-    return _attach(buffer.getvalue(), 'text/csv; charset=utf-8', filename)
+    return buffer.getvalue()
 
 
-def as_xlsx(header, rows, filename, sheet_title='Sheet1'):
-    """A real spreadsheet, not a CSV named .xls.
+def as_csv(header, rows, filename):
+    return _attach(csv_text(header, rows), 'text/csv; charset=utf-8', filename)
 
-    Excel warns loudly when a file's contents do not match its extension, and
-    the person seeing that warning is a customer of whoever sent them the file.
-    """
-    from openpyxl import Workbook
 
-    book = Workbook()
-    sheet = book.active
-    sheet.title = sheet_title[:31]          # Excel's own limit
+def _fill_sheet(sheet, title, header, rows):
+    from openpyxl.utils import get_column_letter
+
+    sheet.title = title[:31]          # Excel's own limit
     if header:
         sheet.append(list(header))
     for row in rows:
@@ -67,15 +65,52 @@ def as_xlsx(header, rows, filename, sheet_title='Sheet1'):
     # spreadsheet somebody has to fix before they can read it.
     for index, column in enumerate(sheet.columns, start=1):
         longest = max((len(str(cell.value or '')) for cell in column), default=8)
-        sheet.column_dimensions[chr(64 + index) if index <= 26 else 'A'].width = \
-            min(60, max(10, longest + 2))
+        sheet.column_dimensions[get_column_letter(index)].width = min(60, max(10, longest + 2))
 
+
+def workbook_bytes(sheets):
+    """One workbook, a tab per `(title, header, rows)`."""
+    from openpyxl import Workbook
+
+    book = Workbook()
+    for index, (title, header, rows) in enumerate(sheets):
+        sheet = book.active if index == 0 else book.create_sheet()
+        _fill_sheet(sheet, title, header, rows)
     buffer = io.BytesIO()
     book.save(buffer)
-    return _attach(
-        buffer.getvalue(),
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        filename)
+    return buffer.getvalue()
+
+
+XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+
+
+def as_xlsx(header, rows, filename, sheet_title='Sheet1'):
+    """A real spreadsheet, not a CSV named .xls.
+
+    Excel warns loudly when a file's contents do not match its extension, and
+    the person seeing that warning is a customer of whoever sent them the file.
+    """
+    return _attach(workbook_bytes([(sheet_title, header, rows)]), XLSX_TYPE, filename)
+
+
+def as_workbook(sheets, filename):
+    """Several sheets as tabs of one workbook (build list B11)."""
+    return _attach(workbook_bytes(sheets), XLSX_TYPE, filename)
+
+
+def as_zip(files, filename):
+    """Several files in one download, `files` being `(name, text or bytes)`.
+
+    The free form of "one download for everything": a CSV per sheet, each
+    opening in whatever the person has.
+    """
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for name, body in files:
+            archive.writestr(name, body.encode('utf-8') if isinstance(body, str) else body)
+    return _attach(buffer.getvalue(), 'application/zip', filename)
 
 
 def as_docx(title, header, rows, filename, note=''):
