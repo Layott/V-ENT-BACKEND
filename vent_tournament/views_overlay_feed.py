@@ -355,10 +355,16 @@ def side_identity(registration, request):
         }
     if registration.user_id:
         user = registration.user
+        # A player's own photo (B7): a one-on-one knockout's versus card and
+        # scorebar show the two people playing. The profile picture the person
+        # set, never a guessed address; none set reads as no picture.
+        from vent_auth.models import UserProfile
+        profile = UserProfile.objects.filter(user_id=user.pk).only('profile_picture').first()
+        picture = profile.profile_picture if profile is not None else None
         return {
             'tag': (user.username or '')[:6].upper(),
             'name': user.full_name or user.username,
-            'logo': '',
+            'logo': _url(request, picture) if picture else '',
         }
     return None
 

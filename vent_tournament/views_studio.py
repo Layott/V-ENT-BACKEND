@@ -52,7 +52,7 @@ from vent_auth import premium
 from . import overlay_style
 from . import text_layers
 from .models import (
-    BroadcastElement, BroadcastSession, BroadcastSlot, TournamentOverlay)
+    BracketMatch, BroadcastElement, BroadcastSession, BroadcastSlot, TournamentOverlay)
 from .production_access import (
     REFUSAL_CODE, find_owner, kind_of, may_run_production, viewer as _viewer)
 from .views_assets import library_for, resolve_asset, serialize as serialize_asset
@@ -274,6 +274,11 @@ def _session_payload(session, request):
         # list rather than a hardcoded pair in the console, so a look added
         # here appears there without a second change.
         'theme': session.theme,
+        # What is on air (B7): the station it follows or the match it holds.
+        'on_air_setting': {
+            'station': session.on_air_station.slug if session.on_air_station_id else None,
+            'match_id': session.on_air_match_id,
+        },
         # The overlay style every designed overlay follows (inbox 393).
         'style': session.style or {},
         # Whether the downloads are this owner's (inbox 397). The pictures and
@@ -530,6 +535,44 @@ def session_detail(request, tournament_id, session_id):
 
 
 @api_view(['POST'])
+def on_air(request, tournament_id, session_id):
+    """POST /tournament/<ref>/studio/sessions/<id>/on-air/ (build list B7)
+
+    Body: {"station": "<slug>"} to follow a station, {"match_id": n} to hold one
+    match, or {"clear": true}. One of the three; the last one sent wins.
+    """
+    from . import stations as station_lookup
+    owner = find_owner('tournament', tournament_id)
+    if owner is None:
+        return _err('Tournament not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    user = _viewer(request)
+    if not may_run_production(user, owner):
+        return _refuse('tournament')
+    session = owner.broadcast_sessions.filter(pk=session_id).first()
+    if session is None:
+        return _err('No such broadcast.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+
+    if inputs.read_bool(request.data, 'clear'):
+        session.on_air_station, session.on_air_match = None, None
+    elif 'station' in request.data:
+        found, _moved = station_lookup.resolve(owner, inputs.read_text(request.data, 'station', max_length=60))
+        if found is None:
+            return _err('That is not one of this tournament\'s stations.', 'UNKNOWN_STATION')
+        session.on_air_station, session.on_air_match = found, None
+    elif 'match_id' in request.data:
+        match_id = inputs.read_int(request.data, 'match_id', minimum=1)
+        match = BracketMatch.objects.filter(pk=match_id, tournament=owner).first()
+        if match is None:
+            return _err('That match is not in this tournament.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+        session.on_air_station, session.on_air_match = None, match
+    else:
+        return _err('Say what is on air: a station, a match, or clear.', 'VALIDATION_ERROR')
+    session.save(update_fields=['on_air_station', 'on_air_match'])
+    from . import on_air as on_air_rules
+    return _ok({'on_air': on_air_rules.block(session, request)}, 'On air.')
+
+
+@api_view(['POST'])
 def slot(request, tournament_id, session_id, role):
     """POST /tournament/<ref>/studio/sessions/<sid>/slot/<role>/"""
     return _slot(request, find_owner('tournament', tournament_id),
@@ -764,8 +807,11 @@ def feed(request, token):
 
     from .views_overlay_feed import (BLANK_BATTLE_ROYALE, BLANK_RIVALRY,
                                      overlay_feed, run_of_show_for)
+    from . import on_air as on_air_rules
     inner = overlay_feed(raw, session.tournament.slug or session.tournament.tournament_id)
     data = (getattr(inner, 'data', {}) or {}).get('data') or {}
+    # The match on air (B7): the scorebar and the versus card read it.
+    on_air_data = on_air_rules.block(session, request)
 
     # The run of show, asked for again with the organiser's own access. The
     # public feed above withholds a sheet that is not published, and a private
@@ -802,7 +848,10 @@ def feed(request, token):
         'battle_royale': data.get('battle_royale') or dict(BLANK_BATTLE_ROYALE),
         'run_of_show': run_of_show,
         'assets': assets,
-        'version': '%s|%s|%s|%s' % (_version(session, elements),
-                                    data.get('version', ''), len(assets),
-                                    run_stamp),
+        # The match the broadcast has on air (B7). The scorebar and the versus
+        # card draw from this, so the score on air is the match's own.
+        'on_air': on_air_data,
+        'version': '%s|%s|%s|%s|%s' % (_version(session, elements),
+                                       data.get('version', ''), len(assets),
+                                       run_stamp, on_air_rules.stamp(on_air_data)),
     }), 'Studio feed')
