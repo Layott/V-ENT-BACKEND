@@ -72,7 +72,16 @@ def get_or_create_user_wallet(user):
     wallet = UserWallet.objects.filter(user=user).first()
     if wallet is not None:
         return wallet
-    return create_user_wallet(user)
+    # Two requests on a first screen (the home page asks for the balance and
+    # the history at once) both found no wallet and both made one; the second
+    # broke the one-wallet-per-person rule and answered 500 (venue copy walk,
+    # 4 December 2026). Whoever loses the race reads the winner's wallet.
+    from django.db import IntegrityError, transaction
+    try:
+        with transaction.atomic():
+            return create_user_wallet(user)
+    except IntegrityError:
+        return UserWallet.objects.get(user=user)
 
 
 def send_email(to_address, subject, html_body):

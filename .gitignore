@@ -61,6 +61,9 @@ Thumbs.db
 # Local backups
 backups/
 local-dev.sqlite3
+# A venue PC (deploy/venue): its database and the secrets made on it.
+venue.sqlite3
+venue-secrets.txt
 
 # The scraper runs on a desktop and brings Playwright with it. The browser
 # profile holds the Cloudflare clearance cookie for whoever solved it, so it is
