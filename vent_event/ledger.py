@@ -223,8 +223,16 @@ def fee_on(amount_vc, rate=None):
     return int(Decimal(str(amount_vc)) * Decimal(str(rate)) / Decimal('100'))
 
 
-def quote(tier, quantity, event=None, buyer=None, channel='wallet', promo=None):
+def quote(tier, quantity, event=None, buyer=None, channel='wallet', promo=None, rate=None):
     """What the buyer is asked for and what each party is owed, before any sale.
+
+    An event priced in another currency (vent_event/money.py, inbox 642) is
+    quoted in that currency first, discounts and promo included, and converted
+    ONCE at `rate` (naira per unit) into the naira every line below works in.
+    `rate` is the rate a charge was already made at when one was; without it,
+    today's Flutterwave rate. The `*_local` keys are the same figures in the
+    event's own currency, which is what a GBP buyer is charged: for a naira
+    event they equal the naira ones.
 
     The screen showing a price and the code charging one read this same
     function, so the two cannot drift. That is not a hypothetical: the listing
@@ -242,25 +250,55 @@ def quote(tier, quantity, event=None, buyer=None, channel='wallet', promo=None):
     can actually be charged to them.
     """
     event = event or tier.event
-    list_ngn = tier.price_for(quantity)
+    from . import money as _money
+    currency = _money.currency_of(event)
+    foreign = currency != _money.NGN
+    list_price = tier.price_for(quantity)
+    # A free ticket needs no rate, so a gateway that cannot be asked never
+    # stops a free ticket being given away.
+    if foreign and rate is not None:
+        per_unit = Decimal(str(rate))
+    elif foreign and not Decimal(str(list_price or 0)) > 0:
+        per_unit = Decimal('1')
+    else:
+        per_unit = _money.rate(currency)
 
     # A membership discount from whoever runs this event. Read on this request,
     # so a lapsed member is quoted the full price now rather than at the next
     # deploy - which is the whole of gate C1.
     from vent_billing import entitlements as _ent
     member_pct = _ent.ticket_discount_pct(buyer, event) if buyer is not None else 0
-    unit_ngn = _ent.discounted(list_ngn, member_pct) if member_pct else list_ngn
 
     from .views_tickets import _ngn_to_coins
-    # A promo code, on the unit price after the member discount, the same
-    # way that discount lands: in naira, then the whole-coin floor. The
-    # organiser's side of promos existed for a fortnight before any
-    # purchase read one (18 September 2026).
-    before_promo_vc = _ngn_to_coins(unit_ngn)
-    promo_off_ngn = _ngn(0)
-    if promo is not None:
-        promo_off_ngn = _ngn(promo.discount_for(unit_ngn, 1))
-        unit_ngn = max(_ngn(unit_ngn) - promo_off_ngn, _ngn(0))
+    if foreign:
+        # In the event's own currency first, so a GBP 10 ticket with 10% off
+        # is GBP 9.00 exactly, and only then into naira.
+        list_local = _money.local(list_price, currency)
+        unit_local = _money.local(_ent.discounted(list_local, member_pct)
+                                  if member_pct else list_local, currency)
+        before_promo_ngn = _money.to_ngn(unit_local, per_unit)
+        promo_off_local = Decimal('0')
+        if promo is not None:
+            promo_off_local = _money.local(promo.discount_for(unit_local, 1), currency)
+            unit_local = max(unit_local - promo_off_local, Decimal('0'))
+        list_ngn = _money.to_ngn(list_local, per_unit)
+        unit_ngn = _money.to_ngn(unit_local, per_unit)
+        promo_off_ngn = _money.to_ngn(promo_off_local, per_unit)
+        before_promo_vc = _ngn_to_coins(before_promo_ngn)
+    else:
+        list_ngn = list_price
+        unit_ngn = _ent.discounted(list_ngn, member_pct) if member_pct else list_ngn
+        # A promo code, on the unit price after the member discount, the same
+        # way that discount lands: in naira, then the whole-coin floor. The
+        # organiser's side of promos existed for a fortnight before any
+        # purchase read one (18 September 2026).
+        before_promo_vc = _ngn_to_coins(unit_ngn)
+        promo_off_ngn = _ngn(0)
+        if promo is not None:
+            promo_off_ngn = _ngn(promo.discount_for(unit_ngn, 1))
+            unit_ngn = max(_ngn(unit_ngn) - promo_off_ngn, _ngn(0))
+        list_local = _ngn(list_ngn)
+        unit_local = _ngn(unit_ngn)
     unit_vc = _ngn_to_coins(unit_ngn)
     # The whole-coin floor favours the buyer, as every fraction on the
     # platform does, but it cannot give the ticket away: a 10% code on a
@@ -279,7 +317,21 @@ def quote(tier, quantity, event=None, buyer=None, channel='wallet', promo=None):
     buyer_fee_ngn, seller_fee_ngn, buyer_fee_vc = split_fee(fee_ngn, bearer == 'buyer', channel)
     organiser_ngn = tickets_ngn - seller_fee_ngn
 
+    # The same purchase in the event's own currency: what a card is charged
+    # for a GBP event. The buyer's share of the fee is rounded UP to the
+    # currency's step, so the charge never falls short of the naira it covers.
+    tickets_local = unit_local * quantity
+    buyer_fee_local = (_money.from_ngn(buyer_fee_ngn, per_unit, currency) if foreign
+                       else _ngn(buyer_fee_ngn))
+
     return {
+        'currency': currency,
+        'rate': per_unit,
+        'list_unit_local': list_local,
+        'unit_local': unit_local,
+        'tickets_local': tickets_local,
+        'buyer_fee_local': buyer_fee_local,
+        'total_local': tickets_local + buyer_fee_local,
         'unit_vc': unit_vc,
         'unit_ngn': unit_ngn,
         'quantity': quantity,
@@ -308,6 +360,7 @@ def quote(tier, quantity, event=None, buyer=None, channel='wallet', promo=None):
         'member_saving_vc': (list_unit_vc - before_promo_vc) * quantity,
         'promo_code': promo.code if promo is not None else '',
         'promo_saving_ngn': promo_off_ngn * quantity,
+        'promo_saving_local': (promo_off_local if foreign else _ngn(promo_off_ngn)) * quantity,
         'promo_saving_vc': (before_promo_vc - unit_vc) * quantity,
     }
 

@@ -298,8 +298,12 @@ def event_money(request, event_id):
     by_tier = []
     for tier in event.ticket_tiers.all():
         rows = tickets.filter(tier=tier, status__in=('valid', 'checked_in'))
+        from . import money as _money
+        as_ngn = _money.tier_ngn(event, tier.price)
         by_tier.append(dict(totals(rows), id=tier.id, name=tier.name,
-                            price_ngn=float(tier.price)))
+                            currency=event.currency or 'NGN',
+                            price_local=float(tier.price),
+                            price_ngn=float(as_ngn) if as_ngn is not None else None))
 
     return _ok({
         'taken': taken,

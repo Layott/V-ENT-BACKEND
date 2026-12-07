@@ -29,9 +29,10 @@ class Event(models.Model):
     category = models.CharField(max_length=20, null=True, blank=True)  # esports | anime | concert | convention | other
     desc = models.TextField(null=True, blank=True)  # Description of the event
     entry_fee = models.DecimalField(max_digits=10, decimal_places=2, default=0, null=True, blank=True)  # Entry fee
-    # Which currency the organiser typed the prices in. Everything is still
-    # settled in naira; this says what the numbers on the form meant, so a
-    # reader elsewhere can be shown the same price in their own money.
+    # The currency the ticket prices are SET and CHARGED in (inbox 642, 7 Dec
+    # 2026). NGN: naira, whole coins, wallet or card, as always. Anything else
+    # is one the Flutterwave account can charge, the tier prices are in it, and
+    # the buyer pays exactly that by card. vent_event/money.py owns the rules.
     currency = models.CharField(max_length=3, default='NGN')
 
     # Canonical event schedule (the FE sends a single start/end datetime).
@@ -458,7 +459,7 @@ class TicketTier(models.Model):
     id = models.AutoField(primary_key=True)
     event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="ticket_tiers")
     name = models.CharField(max_length=60)  # e.g. General Admission, VIP, Backstage
-    price = models.DecimalField(max_digits=10, decimal_places=2, default=0)  # Price in NGN
+    price = models.DecimalField(max_digits=10, decimal_places=2, default=0)  # In event.currency (naira unless set)
     quantity = models.PositiveIntegerField(default=0)  # Total tickets in this tier
     sold = models.PositiveIntegerField(default=0)  # Tickets sold (Phase 2 ticketing increments this)
     perks = models.CharField(max_length=255, blank=True, default='')  # Comma / bullet separated perks
@@ -874,6 +875,11 @@ class Ticket(models.Model):
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='valid')
     price_vc = models.PositiveIntegerField(default=0)
     price_ngn = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # What this ticket cost in the currency the event is priced in, and which
+    # one (inbox 642). A GBP 10 ticket keeps GBP 10.00 here and its naira value
+    # above, so paying the organiser in pounds later reads pounds.
+    price_currency = models.CharField(max_length=3, default='NGN')
+    price_local = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     # Who this ticket admits - the buyer may be booking for other people, and
     # the door needs a name to check against.
     attendee_name = models.CharField(max_length=120, blank=True, default='')

@@ -77,7 +77,7 @@ def _read_perks(data):
     return inputs.read_text(data, 'perks', max_length=inputs.LONGEST_TEXT)[:255]
 
 
-def _read_price(raw, current=None):
+def _read_price(raw, current=None, currency='NGN'):
     if raw in (None, ''):
         return current, None
     try:
@@ -91,13 +91,15 @@ def _read_price(raw, current=None):
     if price < 0:
         return None, _err('A price cannot be negative.', 'INVALID_NUMBER',
                           field='price')
-    # Whole coins only. See vent_event/pricing.py for the money that was
-    # being lost before this line existed.
-    from .pricing import refuse_if_not_whole
-    refused = refuse_if_not_whole(price, field='price')
+    # The rule for the event's currency (vent_event/money.py, inbox 642):
+    # whole coins in naira (see vent_event/pricing.py for the money lost
+    # before that line existed), the currency's own step and the gateway's
+    # minimum in anything else.
+    from . import money as _money
+    refused = _money.refuse_price(currency, price, field='price')
     if refused is not None:
         return None, refused
-    return price, None
+    return _money.local(price, currency), None
 
 
 def _read_quantity(raw, current=None):
@@ -229,7 +231,7 @@ def create_tier(request, event_id):
         return _err('This event already has a ticket type with that name.',
                     'TIER_EXISTS', status.HTTP_409_CONFLICT, field='name')
 
-    price, err = _read_price(request.data.get('price'), Decimal('0'))
+    price, err = _read_price(request.data.get('price'), Decimal('0'), currency=event.currency)
     if err:
         return err
     quantity, err = _read_quantity(request.data.get('quantity'), 0)
@@ -302,7 +304,7 @@ def update_tier(request, event_id, tier_id):
         updated.append('name')
 
     if 'price' in request.data:
-        price, err = _read_price(request.data.get('price'))
+        price, err = _read_price(request.data.get('price'), currency=event.currency)
         if err:
             return err
         # Changing a price does not change what anybody already paid. Their
@@ -401,7 +403,7 @@ def update_tier(request, event_id, tier_id):
         if raw in (None, ''):
             tier.early_bird_price = None
         else:
-            price, err = _read_price(raw)
+            price, err = _read_price(raw, currency=event.currency)
             if err:
                 return err
             tier.early_bird_price = price
@@ -419,7 +421,7 @@ def update_tier(request, event_id, tier_id):
         if raw in (None, ''):
             tier.group_price = None
         else:
-            price, err = _read_price(raw)
+            price, err = _read_price(raw, currency=event.currency)
             if err:
                 return err
             tier.group_price = price
