@@ -33,7 +33,7 @@ from . import views_tiers
 from . import views_site
 from . import views_limits
 from . import views_short_links
-from .views import create_event, get_all_events, view_event, edit_event
+from .views import create_event, get_all_events, view_event, edit_event, price_currencies
 from .views_tickets import (
     ticket_types, ticket_quote, buy_ticket, my_tickets, check_in_ticket,
     event_attendees,
@@ -62,6 +62,9 @@ from .views_linking import (
 
 urlpatterns = [
     path("create-event/", create_event, name="create_event"),
+    # Which currencies an event's ticket prices may be set in (inbox 642).
+    # A literal segment, so it sits above every <event_id> pattern.
+    path("price-currencies/", price_currencies, name="price_currencies"),
     path("get-all-events/", get_all_events, name="get_all_events"),
     path("view-event/<str:event_id>/", view_event, name="view_event"),
     path("edit-event/<str:event_id>/", edit_event, name="edit_event"),

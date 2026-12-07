@@ -162,6 +162,17 @@ def quote(amount_ngn, currency):
     }
 
 
+def pinned(currency, amount, per_unit, amount_ngn):
+    """A quote for a price that is already IN `currency` (an event priced in
+    pounds, inbox 642): the amount is the organiser's price, not a conversion
+    of naira, so the buyer is charged exactly what the page said. Signed the
+    same way as `quote`, so `terms` and `redeem` take it unchanged."""
+    currency = str(currency or 'NGN').upper()
+    body = {'c': currency, 'a': str(Decimal(str(amount))), 'r': str(Decimal(str(per_unit))),
+            'n': str(Decimal(str(amount_ngn)))}
+    return signing.dumps(body, salt=QUOTE_SALT, compress=True)
+
+
 def redeem(token, currency, amount_ngn):
     """The quote a checkout was handed, checked: ours, unexpired, for this
     currency and this naira price. Returns (amount, rate) as Decimals."""
