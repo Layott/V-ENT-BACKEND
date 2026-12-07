@@ -93,7 +93,7 @@ class PromoRedeemTests(TestCase):
     def test_the_quote_says_why_a_code_did_not_take(self):
         q = self.quote(tier_id=self.ga.id, quantity=1, promo='NOPE')
         self.assertEqual(q['promo'], {'code': '', 'applied': False, 'error': 'PROMO_UNKNOWN',
-                                      'saving_ngn': 0.0, 'saving_vc': 0})
+                                      'saving_ngn': 0.0, 'saving_vc': 0, 'saving_local': 0.0})
         self.assertEqual(q['unit_vc'], 3)
         self.ten_off.tier = self.vip
         self.ten_off.save(update_fields=['tier'])
