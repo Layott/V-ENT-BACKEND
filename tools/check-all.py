@@ -501,6 +501,12 @@ CATCHERS = [
      'the console tabs and the shared strip carry the same ids',
      FRONTEND, ['node', 'scripts/check-event-tabs.mjs'], True),
 
+    # Inbox 665 (CEO, 12 Nov and 11 Dec 2026): everything the create wizard
+    # sends can be changed again on the edit page.
+    ('wizard editable',
+     'every field the create wizard sends can be edited after creation',
+     FRONTEND, ['node', 'scripts/check-wizard-editable.mjs'], True),
+
     ('hover lift',
      'nothing rises, scales or glows on hover',
      FRONTEND, ['node', 'scripts/check-hover-lift.mjs'], True),

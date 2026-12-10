@@ -2826,6 +2826,11 @@ def _edit_tournament(request, tournament_id):
             usernames = _parse_sponsor_list(request.data, 'sponsor_usernames')
             logos = request.FILES.getlist('sponsor_logos')
 
+            # A sponsor the organiser kept arrives with its id and no new logo;
+            # it keeps the logo it has. Only ids of THIS tournament's sponsors
+            # count, so an id of somebody else's sponsor cannot borrow a logo.
+            kept_ids = _parse_sponsor_list(request.data, 'sponsor_ids')
+            existing = {str(s.sponsor_id): s for s in tournament.sponsors.all()}
             tournament.sponsors.clear()
             for index, raw_name in enumerate(names):
                 name = raw_name.strip() if isinstance(raw_name, str) else raw_name
@@ -2839,7 +2844,13 @@ def _edit_tournament(request, tournament_id):
                 if logo is not None and not getattr(logo, 'size', 0):
                     logo = None
 
-                sponsor = Sponsors.objects.create(name=name, logo=logo)
+                kept = existing.get(str(kept_ids[index])) if index < len(kept_ids) else None
+                if kept is not None and logo is None:
+                    sponsor = kept
+                    sponsor.name = name
+                    sponsor.save(update_fields=['name'])
+                else:
+                    sponsor = Sponsors.objects.create(name=name, logo=logo)
                 if username and s_type in ('user', 'team', 'org'):
                     model = {'user': Users, 'team': Teams, 'org': Organization}[s_type]
                     field = {'user': 'username', 'team': 'team_name',
@@ -2879,6 +2890,16 @@ def _edit_tournament(request, tournament_id):
         if request.FILES.get('tournament_banner'):
             tournament.tournament_banner = request.FILES['tournament_banner']
             updated_fields.append('tournament_banner')
+        # Taking a picture or the rules file off again. A file field cannot be
+        # cleared by sending nothing (absent means unchanged), so the wizard's
+        # "remove" is an explicit flag. A new upload in the same request wins.
+        for flag, column in (('clear_rules_document', 'rules_document'),
+                             ('clear_tournament_logo', 'tournament_logo'),
+                             ('clear_tournament_banner', 'tournament_banner')):
+            if inputs.read_bool(request.data, flag) and not request.FILES.get(column):
+                setattr(tournament, column, None)
+                if column not in updated_fields:
+                    updated_fields.append(column)
         # A new rules document replaces the old one. Rulesets get amended
         # mid-season, and an entrant arguing a call needs the version that was
         # published, so the file is replaced rather than versioned here and the
