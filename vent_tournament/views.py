@@ -2280,6 +2280,42 @@ def update_bracket(request, tournament_id):
         return server_error(e)
 
 
+def organizer_rows(tournaments, now=None):
+    """The rows of a list of tournaments somebody runs, drafts included.
+
+    One shape for every list of that kind: My tournaments, and an
+    organisation's console (inbox 643, 10 December 2026). It is the public card
+    plus what only the people running it need: how many have entered, open
+    disputes, where it is in its life, and who made it, because an organisation
+    with several managers asks "whose is this" before anything else.
+    """
+    now = now or timezone.now()
+    tournaments = list(tournaments)
+    confirmed_counts, prize_pools = _card_lookups(tournaments)
+    data = []
+    for t in tournaments:
+        # Same card contract as the public listing so /tournaments/my-tournaments
+        # renders real names/games/prizes instead of "Untitled Tournament".
+        row = serialize_tournament_card(
+            t,
+            confirmed_count=confirmed_counts.get(t.tournament_id, 0),
+            prize_pool=prize_pools.get(t.tournament_id, 0),
+        )
+        row.update({
+            'registrations': t.registrations.count() if not t.is_draft else 0,
+            'open_disputes': t.disputes.filter(status='open').count() if not t.is_draft else 0,
+            'computed_status': (
+                'draft' if t.is_draft else
+                'upcoming' if t.start_date_and_time > now else
+                'live' if t.end_date_and_time >= now else
+                'ended'
+            ),
+            'created_by': t.tournament_creator.username if t.tournament_creator_id else None,
+        })
+        data.append(row)
+    return data
+
+
 @api_view(['GET'])
 def get_organizer_tournaments(request):
     """GET /tournament/get-organizer-tournaments/ - organizer's published + draft tournaments."""
@@ -2299,33 +2335,10 @@ def get_organizer_tournaments(request):
         tournaments = (
             Tournament.objects
             .filter(tournament_creator=user)
-            .select_related('tournament_game')
+            .select_related('tournament_game', 'tournament_creator')
             .order_by('-start_date_and_time')
         )
-
-        now = timezone.now()
-        tournaments = list(tournaments)
-        confirmed_counts, prize_pools = _card_lookups(tournaments)
-        data = []
-        for t in tournaments:
-            # Same card contract as the public listing so /tournaments/my-tournaments
-            # renders real names/games/prizes instead of "Untitled Tournament".
-            row = serialize_tournament_card(
-                t,
-                confirmed_count=confirmed_counts.get(t.tournament_id, 0),
-                prize_pool=prize_pools.get(t.tournament_id, 0),
-            )
-            row.update({
-                'registrations': t.registrations.count() if not t.is_draft else 0,
-                'open_disputes': t.disputes.filter(status='open').count() if not t.is_draft else 0,
-                'computed_status': (
-                    'draft' if t.is_draft else
-                    'upcoming' if t.start_date_and_time > now else
-                    'live' if t.end_date_and_time >= now else
-                    'ended'
-                ),
-            })
-            data.append(row)
+        data = organizer_rows(tournaments)
 
         return Response({'status': 'success', 'data': data}, status=status.HTTP_200_OK)
 
