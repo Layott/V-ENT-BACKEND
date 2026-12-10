@@ -83,6 +83,11 @@ DEFAULTS = {
     # many minutes, as if the other side had agreed (P4b). 0 is off: the
     # opponent confirms, or the organiser records it.
     'auto_confirm_minutes': 0,
+    # The same timer counted in halves, for football (inbox 652, CEO 10
+    # December 2026: "it should be per half anytime its football game"). 0 is
+    # not counted in halves; 1 is one half, 2 a whole match. How long a half
+    # is comes from the "Half length" game setting; see auto_confirm_window.
+    'auto_confirm_halves': 0,
     'rules_acknowledgement': True,
 }
 
@@ -93,7 +98,7 @@ BOOLEANS = {
 }
 
 #: Integers whose 0 means "off", so 0 is kept and not clamped up to the floor.
-OFF_AT_ZERO = {'auto_confirm_minutes'}
+OFF_AT_ZERO = {'auto_confirm_minutes', 'auto_confirm_halves'}
 
 INTEGERS = {
     'min_age': (0, 99),
@@ -109,6 +114,7 @@ INTEGERS = {
     # (inbox 652, CEO 10 December 2026). One minute is the floor, because at
     # a venue the next match is waiting on the station.
     'auto_confirm_minutes': (1, 1440),
+    'auto_confirm_halves': (1, 4),
     'streak_target': (0, 20),
     'legs': (0, 2),
 }
@@ -228,6 +234,29 @@ def check_in_state(tournament, now):
         'forfeit_without_check_in': options['forfeit_without_check_in'],
         'refund_no_shows': options['refund_no_shows'],
     }
+
+
+def auto_confirm_window(match):
+    """How many minutes a reported score on this match waits for the other
+    side before it stands on its own, or 0 for never. The one answer the timer
+    and the bracket's history both read (P4b, inbox 652).
+
+    Counted in halves (football), it is that many halves of this match's half
+    length, read through the game settings so a stage or round played with
+    longer halves waits longer. With no half length written there is nothing
+    to count, so nothing is confirmed on its own; the settings screen says so.
+    Halves count only on a football game: a tournament moved to another game
+    falls back to its minutes rather than keeping a timer it cannot show.
+    """
+    from vent_auth.game_modes import is_football
+    options = clean(getattr(match.tournament, 'options', None))
+    halves = options['auto_confirm_halves']
+    game = getattr(match.tournament, 'tournament_game', None)
+    if halves and is_football(getattr(game, 'game_title', '')):
+        from . import game_settings
+        half = game_settings.half_minutes(match)
+        return halves * half if half else 0
+    return options['auto_confirm_minutes']
 
 
 def entry_refusal(tournament, user):

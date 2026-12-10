@@ -18,6 +18,7 @@ from rest_framework import status
 
 from .models import Users, UserProfile, Teams, Organization, FavoriteGames
 from . import ranking_core
+from . import game_modes
 from . import regions
 from vent_auth.errors import server_error
 from vent_auth import fuzzy
@@ -257,6 +258,9 @@ def games_list(request):
             'game_title': g.game_title,
             'description': g.description,
             'is_active': g.is_active,
+            # Football games offer an auto-confirm counted in halves
+            # (inbox 652); the screens ask here rather than guess from a title.
+            'football': game_modes.is_football(g.game_title),
             'logo': request.build_absolute_uri(g.logo.url) if g.logo else None,
             # The editions of an annual title, newest first. Empty for a game
             # that does not have editions, which is most of them.
