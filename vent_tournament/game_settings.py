@@ -11,6 +11,8 @@ its round, then its stage, then the tournament. The list of settings is the
 tournament's; a stage, round or match only changes the value of one that is on
 the list, so a name never reads two ways.
 """
+import re
+
 MAX_SETTINGS = 30
 MAX_LABEL = 40
 MAX_VALUE = 80
@@ -111,6 +113,49 @@ def stage_values(stage, *, everyone=True):
 
     return {'all': keep(store.get('all')),
             'rounds': {n: keep(v) for n, v in (store.get('rounds') or {}).items()}}
+
+
+# ---------------------------------------------------------------------------
+# How long a half is (inbox 652). The organiser already writes it here as a
+# game setting ("Half length", "6 minutes"), so the auto-confirm counted in
+# halves reads it from here rather than asking for it a second time. These
+# two functions are the one reader; the screens are told the number.
+# ---------------------------------------------------------------------------
+
+_LENGTH_WORDS = ('length', 'minute', 'minutes', 'min', 'mins', 'duration')
+
+
+def is_half_length(label):
+    """A setting naming how long a half is: "Half length", "Minutes per half",
+    "Half length (mins)". "Half time" is the break, not the length, so a half
+    word alone is not enough."""
+    words = [w for w in re.split(r'[^a-z]+', str(label or '').lower()) if w]
+    return 'half' in words and any(w in words for w in _LENGTH_WORDS)
+
+
+def minutes_in(value):
+    """The whole minutes written in a value ("6", "6 minutes", "6 min"), or
+    None when there is no sensible number (a half is 1 to 90 minutes)."""
+    found = re.search(r'\d+', str(value or ''))
+    number = int(found.group()) if found else 0
+    return number if 1 <= number <= 90 else None
+
+
+def half_minutes(match):
+    """How long a half is for this match, read through the same order every
+    setting is (match, round, stage, tournament), or None."""
+    for setting in for_match(match, everyone=False):
+        if is_half_length(setting['label']):
+            return minutes_in(setting['value'])
+    return None
+
+
+def half_minutes_of(tournament):
+    """The tournament's own half length (no stage or match override), or None."""
+    for setting in tournament.game_settings or []:
+        if is_half_length(setting.get('label')):
+            return minutes_in(setting.get('value'))
+    return None
 
 
 def for_tournament(tournament, *, everyone=True):

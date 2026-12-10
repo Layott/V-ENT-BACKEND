@@ -1371,7 +1371,8 @@ def settle_auto_confirm(match, now=None):
     now = now or timezone.now()
     if match.status != 'pending_opponent_confirm':
         return False
-    minutes = tournament_options.clean(match.tournament.options)['auto_confirm_minutes']
+    # Minutes, or halves of this match's half length (inbox 652).
+    minutes = tournament_options.auto_confirm_window(match)
     if not minutes:
         return False
     with transaction.atomic():

@@ -306,11 +306,16 @@ def confirm_report(match, submission, *, confirmed_by=None, automatic=False):
         if automatic:
             from . import options as tournament_options
             from .models import BracketEdit
-            minutes = tournament_options.clean(locked.tournament.options)['auto_confirm_minutes']
+            # The window this match actually waited, in minutes, and the
+            # halves it was counted in when it was (inbox 652).
+            minutes = tournament_options.auto_confirm_window(locked)
+            halves = tournament_options.clean(locked.tournament.options)['auto_confirm_halves']
+            detail = {'match': locked.id, 'submission': submission.id, 'minutes': minutes}
+            if halves:
+                detail['halves'] = halves
             BracketEdit.objects.create(
                 tournament=locked.tournament, stage=locked.stage if locked.stage_id else None,
-                user=None, kind='auto_confirm',
-                detail={'match': locked.id, 'submission': submission.id, 'minutes': minutes})
+                user=None, kind='auto_confirm', detail=detail)
     return locked, decision
 
 

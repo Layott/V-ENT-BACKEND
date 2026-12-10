@@ -61,6 +61,20 @@ ROUNDS_TO = ['First to 4 rounds', 'First to 5 rounds', 'First to 7 rounds']
 #: Two legs and an aggregate, which is how V-ENT already runs EA FC ties.
 FOOTBALL = ['Single match', 'Two legs, aggregate', 'Bo3']
 
+#: Words in a game's title that make it football. The one rule: the stats
+#: board (goals, clean sheets), the games list the screens read and the
+#: auto-confirm counted in halves (inbox 652) all ask is_football().
+FOOTBALL_WORDS = ('fc', 'fifa', 'efootball', 'pes', 'football', 'soccer')
+
+
+def is_football(game_title):
+    """Whether a game, by its title, is football (EA FC, FC Mobile, eFootball,
+    FIFA, PES). Matched on whole words, so "FC" in "EA FC 25" counts and the
+    letters inside another word do not."""
+    title = str(game_title or '').lower()
+    words = title.replace('-', ' ').replace(':', ' ').split()
+    return any(word in words for word in FOOTBALL_WORDS) or 'football' in title or 'fifa' in title
+
 
 def _mode(mode_id, label, sizes, formats, blurb='', asks=None):
     """One way a game is played.

@@ -1933,6 +1933,12 @@ def view_tournament(request, tournament_id):
         from .access import may as may_do
         data["game_settings"] = game_settings_rules.for_tournament(
             tournament, everyone=not (viewer and may_do(viewer, tournament, 'structure')))
+        # How long a half is, read from those settings, and whether the game is
+        # football: the settings screen offers the auto-confirm counted in
+        # halves and says how many minutes that is (inbox 652).
+        from vent_auth.game_modes import is_football
+        data["half_minutes"] = game_settings_rules.half_minutes_of(tournament)
+        data["football"] = is_football(getattr(tournament.tournament_game, 'game_title', ''))
 
         # Whether this viewer already holds a place, so the page can stop
         # offering a Register button the API would refuse.

@@ -38,7 +38,6 @@ from . import metrics as catalogue
 
 COUNTED = ('completed', 'walkover_p1', 'walkover_p2')
 TOP = 5
-FOOTBALL = ('fc', 'fifa', 'efootball', 'pes', 'football', 'soccer')
 
 
 def _rate_minimum(played_counts):
@@ -65,10 +64,11 @@ def _outcome(m):
 
 
 def _is_football(tournament):
+    # The rule lives with the game catalogue, so the board and every screen
+    # that asks "is this football" answer the same way (inbox 652).
+    from vent_auth.game_modes import is_football
     game = getattr(tournament, 'tournament_game', None)
-    title = (getattr(game, 'game_title', '') or '').lower()
-    words = title.replace('-', ' ').split()
-    return any(word in words for word in FOOTBALL) or 'football' in title or 'fifa' in title
+    return is_football(getattr(game, 'game_title', ''))
 
 
 def _matches(tournament):
