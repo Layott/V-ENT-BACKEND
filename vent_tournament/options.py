@@ -105,7 +105,10 @@ INTEGERS = {
     'best_of_final': (1, 9),
     'match_interval_minutes': (5, 600),
     'dispute_window_minutes': (30, 2880),
-    'auto_confirm_minutes': (5, 1440),
+    # Any whole number of minutes up to a day: the presets plus a custom time
+    # (inbox 652, CEO 10 December 2026). One minute is the floor, because at
+    # a venue the next match is waiting on the station.
+    'auto_confirm_minutes': (1, 1440),
     'streak_target': (0, 20),
     'legs': (0, 2),
 }

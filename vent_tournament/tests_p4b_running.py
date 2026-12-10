@@ -31,9 +31,13 @@ class AutoConfirmOptionTests(TestCase):
         clean = tournament_options.clean
         self.assertEqual(clean({})['auto_confirm_minutes'], 0)
         self.assertEqual(clean({'auto_confirm_minutes': 0})['auto_confirm_minutes'], 0)
-        self.assertEqual(clean({'auto_confirm_minutes': 2})['auto_confirm_minutes'], 5)
+        # A custom time is kept as typed (inbox 652): 2 stays 2.
+        self.assertEqual(clean({'auto_confirm_minutes': 1})['auto_confirm_minutes'], 1)
+        self.assertEqual(clean({'auto_confirm_minutes': 2})['auto_confirm_minutes'], 2)
+        self.assertEqual(clean({'auto_confirm_minutes': 7})['auto_confirm_minutes'], 7)
         self.assertEqual(clean({'auto_confirm_minutes': 90})['auto_confirm_minutes'], 90)
         self.assertEqual(clean({'auto_confirm_minutes': 99999})['auto_confirm_minutes'], 1440)
+        self.assertEqual(clean({'auto_confirm_minutes': -3})['auto_confirm_minutes'], 0)
 
 
 class AutoConfirmTests(TestCase):
@@ -70,6 +74,14 @@ class AutoConfirmTests(TestCase):
         self.assertIsNone(edit.user_id)
         self.assertEqual(edit.detail['match'], m.id)
         self.assertEqual(edit.detail['minutes'], 30)
+
+    def test_a_custom_time_is_the_timer(self):
+        # Inbox 652: a custom 7 minutes confirms at 7, not at a preset's 15.
+        t, stage, m, at = self.reported(7)
+        self.assertEqual(stage_engine.sweep_auto_confirms(t, now=at + timedelta(minutes=6)), 0)
+        self.assertEqual(stage_engine.sweep_auto_confirms(t, now=at + timedelta(minutes=8)), 1)
+        m.refresh_from_db()
+        self.assertEqual(m.status, 'completed')
 
     def test_not_before_the_window_ends(self):
         t, stage, m, at = self.reported(30)
