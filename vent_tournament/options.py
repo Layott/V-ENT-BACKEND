@@ -245,10 +245,14 @@ def auto_confirm_window(match):
     length, read through the game settings so a stage or round played with
     longer halves waits longer. With no half length written there is nothing
     to count, so nothing is confirmed on its own; the settings screen says so.
+    Halves count only on a football game: a tournament moved to another game
+    falls back to its minutes rather than keeping a timer it cannot show.
     """
+    from vent_auth.game_modes import is_football
     options = clean(getattr(match.tournament, 'options', None))
     halves = options['auto_confirm_halves']
-    if halves:
+    game = getattr(match.tournament, 'tournament_game', None)
+    if halves and is_football(getattr(game, 'game_title', '')):
         from . import game_settings
         half = game_settings.half_minutes(match)
         return halves * half if half else 0

@@ -73,11 +73,12 @@ class HalvesOptionTests(TestCase):
 
 
 class HalvesTimerTests(TestCase):
-    def reported(self, halves, settings=HALF, minutes=0):
+    def reported(self, halves, settings=HALF, minutes=0, game='EA FC 26 Probe'):
         t, creator, regs = field(4)
         t.options = tournament_options.clean({'auto_confirm_halves': halves, 'auto_confirm_minutes': minutes})
         t.game_settings = settings
-        t.save(update_fields=['options', 'game_settings'])
+        t.tournament_game = Games.objects.get_or_create(game_title=game)[0]
+        t.save(update_fields=['options', 'game_settings', 'tournament_game'])
         stage = add_stage(t, 0, 'single_elimination')
         draw(stage, creator)
         m = stage.matches.filter(round_number=1, participant_2__isnull=False).first()
@@ -117,6 +118,11 @@ class HalvesTimerTests(TestCase):
         t, stage, m, at = self.reported(1, settings=[], minutes=15)
         self.assertEqual(tournament_options.auto_confirm_window(m), 0)
         self.assertEqual(stage_engine.sweep_auto_confirms(t, now=at + timedelta(days=1)), 0)
+
+    def test_halves_count_only_on_a_football_game(self):
+        # Moved to another game, the tournament uses its minutes.
+        t, stage, m, at = self.reported(1, minutes=15, game='Free Fire Probe')
+        self.assertEqual(tournament_options.auto_confirm_window(m), 15)
 
     def test_minutes_when_not_counted_in_halves(self):
         t, stage, m, at = self.reported(0, minutes=15)
