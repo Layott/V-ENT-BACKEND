@@ -696,8 +696,47 @@ def org_linkable_teams(request):
     return _ok({'teams': rows, 'count': len(rows)}, 'Linkable teams retrieved.')
 
 
+def _console_view(request):
+    """Whether the organisation's console is asking (`?view=manage`) rather
+    than its public profile."""
+    return (request.query_params.get('view') or '').strip().lower() == 'manage'
+
+
 @api_view(['GET'])
 def org_tournaments(request, org_id):
+    """The tournaments this organisation runs.
+
+    Two readers, one list. The public profile gets what is published. The
+    console (`?view=manage`) gets everything, drafts included, and only for
+    somebody who runs the organisation's tournaments: its owner, an admin, or a
+    manager given the tournaments area. CEO, 10 December 2026, inbox 643, on
+    the console: "there should be a way to view tournaments and/or events we
+    create". It listed members, teams and money, and not one thing the
+    organisation runs.
+    """
+    from vent_tournament.models import Tournament
+
+    if _console_view(request):
+        from .views_orgs_manage import _require
+        org, _me, err = _require(request, org_id, area=OrgMember.SCOPE_TOURNAMENTS)
+        if err:
+            return err
+        from vent_tournament.access import may_manage
+        from vent_tournament.views import organizer_rows
+
+        tournaments = list(
+            Tournament.objects.filter(tournament_organization=org)
+            .select_related('tournament_game', 'tournament_creator')
+            .order_by('-start_date_and_time', '-tournament_id'))
+        user = _optional_user(request)
+        rows = organizer_rows(tournaments)
+        for row, t in zip(rows, tournaments):
+            # Whether the console's Manage button opens for this person, asked
+            # of the rule every tournament door asks, so the list never offers
+            # a console that then refuses them.
+            row['can_manage'] = may_manage(user, t)
+        return _ok({'tournaments': rows, 'count': len(rows)}, 'Tournaments retrieved.')
+
     org = _org_by_ref(org_id)
     if org is None:
         return _error('Organization not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
@@ -705,15 +744,9 @@ def org_tournaments(request, org_id):
     from vent_tournament.views import serialize_tournament_card, _card_lookups
 
     tournaments = list(
-        org.tournament_set.filter(is_draft=False).select_related('tournament_game')
-        if hasattr(org, 'tournament_set') else []
-    )
-    if not tournaments:
-        from vent_tournament.models import Tournament
-        tournaments = list(
-            Tournament.objects.filter(tournament_organization=org, is_draft=False)
-            .select_related('tournament_game')
-        )
+        Tournament.objects.filter(tournament_organization=org, is_draft=False)
+        .select_related('tournament_game')
+        .order_by('-start_date_and_time', '-tournament_id'))
     counts, prizes = _card_lookups(tournaments)
     rows = [
         serialize_tournament_card(t, counts.get(t.tournament_id, 0), prizes.get(t.tournament_id, 0))
@@ -729,14 +762,36 @@ def org_events(request, org_id):
     This answered an empty list with a comment saying events were not org-owned.
     The foreign key had been there since the series work; only the endpoint was
     still written as though it had not.
+
+    The public profile is a listing, so an unlisted event stays off it, as it
+    does off /events, the sitemap and the follow feed (it showed here until 10
+    December 2026). The console (`?view=manage`, inbox 643) gets every event the
+    organisation holds, retired and unlisted ones included, for somebody who
+    runs its events.
     """
+    if _console_view(request):
+        from .views_orgs_manage import _require
+        org, _me, err = _require(request, org_id, area=OrgMember.SCOPE_EVENTS)
+        if err:
+            return err
+        from django.db.models import Q
+        from vent_event.permissions import may_run_event
+        from vent_event.views_promos import run_queryset, run_rows
+
+        user = _optional_user(request)
+        events = list(run_queryset(Q(organization=org)))
+        rows = run_rows(events, user)
+        for row, e in zip(rows, events):
+            row['can_manage'] = may_run_event(user, e)
+        return _ok({'events': rows, 'count': len(rows)}, 'Events retrieved.')
+
     org = _org_by_ref(org_id)
     if org is None:
         return _error('Organization not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
 
     from vent_event.serializers import serialize_event_card
 
-    rows = (org.events.filter(is_active=True)
+    rows = (org.events.filter(is_active=True, is_listed=True)
             .select_related('game')
             .prefetch_related('ticket_tiers')
             .order_by('-start_date'))

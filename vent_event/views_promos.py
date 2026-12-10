@@ -606,7 +606,7 @@ def my_events(request):
     included on purpose: this is the only screen that can show them, and an
     event nobody can find again is an event nobody can fix.
     """
-    from django.db.models import Count, Q
+    from django.db.models import Q
 
     user, auth_error = actor_from_request(request)
     if auth_error is not None:
@@ -635,19 +635,38 @@ def my_events(request):
     org_ids += list(Organization.objects.filter(org_owner=user)
                     .values_list('org_id', flat=True))
 
-    events = (Event.objects
-              .filter(Q(creator=user)
-                      | Q(event_id__in=managed_ids)
-                      | Q(organization_id__in=org_ids))
-              .select_related('game', 'series', 'organization')
-              # Live tickets only. A transferred or refunded row is not a sale,
-              # and the number here read 42 while the console read 41.
-              .annotate(tickets_sold=Count(
-                  'tickets', distinct=True,
-                  filter=Q(tickets__status__in=['valid', 'checked_in'])))
-              .order_by('-start_date', '-event_id')
-              .distinct())
+    events = run_queryset(Q(creator=user)
+                          | Q(event_id__in=managed_ids)
+                          | Q(organization_id__in=org_ids))
+    rows = run_rows(events, user, managed_role)
 
+    return _ok({'results': rows, 'count': len(rows)})
+
+
+def run_queryset(where):
+    """Events matching `where`, read the way every "events somebody runs" list
+    reads them. Retired and unlisted rows are kept: those lists are the only
+    screens that can show them."""
+    from django.db.models import Count, Q
+
+    return (Event.objects
+            .filter(where)
+            .select_related('game', 'series', 'organization', 'creator')
+            # Live tickets only. A transferred or refunded row is not a sale,
+            # and the number here read 42 while the console read 41.
+            .annotate(tickets_sold=Count(
+                'tickets', distinct=True,
+                filter=Q(tickets__status__in=['valid', 'checked_in'])))
+            .order_by('-start_date', '-event_id')
+            .distinct())
+
+
+def run_rows(events, user, managed_role=None):
+    """The rows of a list of events somebody runs: My events, and an
+    organisation's console (inbox 643, 10 December 2026). One shape for both."""
+    if managed_role is None:
+        managed_role = dict(
+            EventManager.objects.filter(user=user).values_list('event_id', 'role'))
     rows = []
     for e in events:
         rows.append({
@@ -666,11 +685,13 @@ def my_events(request):
             'is_listed': e.is_listed,
             'banner': e.banner.url if e.banner else (e.banner_url or None),
             'organization': e.organization.org_name if e.organization_id else None,
+            # Who made it: an organisation with several managers asks that
+            # before anything else.
+            'created_by': e.creator.username if e.creator_id else None,
             # What this person may do with it, so the screen does not have to
             # guess and then be refused.
             'is_owner': e.creator_id == user.user_id,
             'role': ('owner' if e.creator_id == user.user_id
                      else managed_role.get(e.event_id, 'org')),
         })
-
-    return _ok({'results': rows, 'count': len(rows)})
+    return rows
