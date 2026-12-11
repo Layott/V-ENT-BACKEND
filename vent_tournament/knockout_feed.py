@@ -55,11 +55,24 @@ def brief(m, request):
 
 def _main_matches(tournament):
     """The knockout's own matches: the winners' side of its last stage, or the
-    whole tournament when it has no stages."""
+    whole tournament when it has no stages.
+
+    A staged tournament reads its LAST stage only, even while that stage has
+    no matches yet. It used to fall back to every match in the tournament, so
+    during a group stage the bracket graphic drew the group rounds as
+    quarter-finals, semi-finals and a final, and the champion graphic named
+    whoever won a group's last round (inbox 680, found on the Challengers Cup
+    rehearsal, 11 December 2026). A last stage that is a table (league, round
+    robin, Swiss) has no knockout to draw at all. Matches carrying no stage
+    (a tournament run before stages existed) still read as one bracket.
+    """
     rows = BracketMatch.objects.filter(tournament=tournament).select_related(
         'participant_1', 'participant_2', 'winner')
     stage = tournament.stages.order_by('-order', '-id').first() if hasattr(tournament, 'stages') else None
-    if stage is not None and rows.filter(stage=stage).exists():
+    if stage is not None and rows.filter(stage__isnull=False).exists():
+        from .stage_settings import is_table
+        if is_table(stage.format):
+            return []
         rows = rows.filter(stage=stage)
     if rows.filter(bracket_side='winners').exists():
         rows = rows.filter(bracket_side='winners')
