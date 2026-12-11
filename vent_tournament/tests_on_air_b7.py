@@ -12,7 +12,8 @@ What would hurt, in order:
 """
 import itertools
 
-from django.test import TestCase
+from django.core.cache import cache
+from django.test import RequestFactory, TestCase
 from rest_framework.test import APIClient
 
 from .models import BracketMatch, TournamentStaff, TournamentStation
@@ -118,3 +119,36 @@ class OneScorePathTests(TestCase):
         detail = client_for(self.org).get('/tournament/%s/studio/sessions/%s/' % (
             self.ref, self.session['id'])).json()['data']['session']
         self.assertEqual(detail['on_air_setting'], {'station': 'station-1', 'match_id': None})
+
+
+class PublicFeedOnAirQueryTests(TestCase):
+    """The public overlay feed is polled by every overlay on the page every few
+    seconds, so its on-air block must not cost a query per station."""
+
+    def setUp(self):
+        cache.clear()
+        self.org = person()
+        self.t = make_tournament(self.org)
+        for i in range(1, 9):
+            TournamentStation.objects.create(tournament=self.t, name='Station %d' % i,
+                                             slug='station-%d' % i, position=i)
+        a, b = person(), person()
+        # Only the last station has a match waiting: the worst case for a scan.
+        m = match(self.t, a, b, number=1)
+        m.station = 'Station 8'
+        m.save(update_fields=['station'])
+        self.request = RequestFactory().get('/')
+
+    def test_eight_stations_cost_a_fixed_number_of_queries_and_are_reused(self):
+        from . import on_air
+        # 11 in all: 5 to find the match (session, stations, one scan of their open
+        # matches, highest round, the one waiting behind) and 6 for the two sides'
+        # names and pictures. Before the scan was folded it was 27: two queries per
+        # station on top of the same 11.
+        with self.assertNumQueries(11):
+            found = on_air.for_tournament(self.t, self.request)
+        self.assertEqual(found['station'], 'Station 8')
+        self.assertIsNotNone(found['match'])
+        with self.assertNumQueries(0):  # the second poll inside two seconds
+            again = on_air.for_tournament(self.t, self.request)
+        self.assertEqual(again, found)

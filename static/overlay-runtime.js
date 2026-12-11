@@ -578,11 +578,28 @@
     }
   }
 
+  /* What an element held before any wiring touched it, kept the first time it
+     is wired so that unwiring it in the studio's preview puts it back. */
+  function keepOriginal(el) {
+    if (el.__ventOrig) return;
+    el.__ventOrig = { html: el.innerHTML, style: el.getAttribute('style'), src: el.getAttribute('src') };
+  }
+  function restoreOriginal(selector) {
+    var el = document.querySelector(selector);
+    if (!el || !el.__ventOrig) return;
+    var o = el.__ventOrig;
+    el.innerHTML = o.html;
+    if (o.style === null) el.removeAttribute('style'); else el.setAttribute('style', o.style);
+    if (o.src === null) el.removeAttribute('src'); else el.setAttribute('src', o.src);
+    el.__ventBindTemplate = null;
+  }
+
   function applyBindings(data) {
     var signature = [];
     BINDINGS.forEach(function (b) {
       var el = document.querySelector(b.selector);
       if (!el) return;
+      keepOriginal(el);
       if (b.delay_ms) el.style.animationDelay = b.delay_ms + 'ms';
       if (b.kind === 'repeat') {
         var rows = read(b.field, null, data);
@@ -654,8 +671,13 @@
      a page open as a browser source in OBS is the top window and ignores it. */
   if (window.parent && window.parent !== window) {
     window.addEventListener('message', function (event) {
+      /* Only the page that framed us may rewire us. */
+      if (event.source !== window.parent) return;
       var msg = event.data;
       if (!msg || msg.type !== 'vent-bindings' || !Array.isArray(msg.bindings)) return;
+      var stillWired = {};
+      msg.bindings.forEach(function (b) { stillWired[b.selector] = true; });
+      BINDINGS.forEach(function (b) { if (!stillWired[b.selector]) restoreOriginal(b.selector); });
       BINDINGS = msg.bindings;
       lastSignature = null;
       if (lastData) applyBindings(lastData);

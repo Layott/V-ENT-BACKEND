@@ -46,14 +46,21 @@ def _side(registration, score, penalties, request):
     return dict(identity, score=score, penalties=penalties, decided=True)
 
 
-def _round_label(match):
-    from .knockout_feed import _round_label as label
-    last = (BracketMatch.objects.filter(tournament_id=match.tournament_id)
+def _last_round(tournament_id):
+    return (BracketMatch.objects.filter(tournament_id=tournament_id)
             .order_by('-round_number').values_list('round_number', flat=True).first())
+
+
+def _round_label(match, last=None):
+    """`last` is the tournament's highest round, looked up once per feed
+    build by the caller; asked for here only when nobody passed it."""
+    from .knockout_feed import _round_label as label
+    if last is None:
+        last = _last_round(match.tournament_id)
     return label(match.round_number, last or match.round_number)
 
 
-def _next_after(match, request):
+def _next_after(match, request, last=None):
     """The match waiting behind this one at its station, as the up next card
     draws it, or None."""
     if match is None or not match.station:
@@ -67,10 +74,16 @@ def _next_after(match, request):
     nxt = waiting[0]
     return {
         'match_id': nxt.id,
-        'round_label': _round_label(nxt),
+        'round_label': _round_label(nxt, last),
         'home': _side(nxt.participant_1, nxt.score_p1, nxt.penalties_p1, request),
         'away': _side(nxt.participant_2, nxt.score_p2, nxt.penalties_p2, request),
     }
+
+
+#: How long one tournament's on-air block is reused. The public feed is polled
+#: by every overlay on the page every few seconds; the block does not need to
+#: be rebuilt for each of them.
+FEED_CACHE_SECONDS = 2
 
 
 def for_tournament(tournament, request):
@@ -80,7 +93,20 @@ def for_tournament(tournament, request):
 
     The newest live broadcast of the tournament decides what is on air; with
     none, the first station that has a match being played, else the first
-    with one waiting. Inside a broadcast the studio feed replaces this."""
+    with one waiting. Inside a broadcast the studio feed replaces this.
+
+    Built from one query for the stations, one for their open matches and one
+    for the highest round, and reused for FEED_CACHE_SECONDS."""
+    from django.core.cache import cache
+    key = 'on_air:%s:%s' % (tournament.pk, request.build_absolute_uri('/') if request is not None else '')
+    found = cache.get(key)
+    if found is None:
+        found = _build_for_tournament(tournament, request)
+        cache.set(key, found, FEED_CACHE_SECONDS)
+    return found
+
+
+def _build_for_tournament(tournament, request):
     from .models import BroadcastSession, TournamentStation
     session = (BroadcastSession.objects.filter(tournament=tournament, status='live')
                .order_by('-id').first())
@@ -88,16 +114,18 @@ def for_tournament(tournament, request):
         found = block(session, request)
         if found.get('match') is not None:
             return found
-    for station in TournamentStation.objects.filter(tournament=tournament).order_by('position', 'id'):
-        here = BracketMatch.objects.filter(tournament=tournament, station=station.name)
-        playing = here.filter(status='in_progress').order_by(*BracketMatch.SCHEDULE_ORDER).first()
-        if playing is not None:
-            return _describe(station.name, playing, request)
-    for station in TournamentStation.objects.filter(tournament=tournament).order_by('position', 'id'):
-        here = BracketMatch.objects.filter(tournament=tournament, station=station.name)
-        waiting = here.filter(status='scheduled').order_by(*BracketMatch.SCHEDULE_ORDER).first()
-        if waiting is not None:
-            return _describe(station.name, waiting, request)
+    names = list(TournamentStation.objects.filter(tournament=tournament)
+                 .order_by('position', 'id').values_list('name', flat=True))
+    if not names:
+        return {'station': '', 'match': None, 'next': None}
+    open_matches = list(BracketMatch.objects.filter(
+        tournament=tournament, station__in=names, status__in=('in_progress', 'scheduled'))
+        .order_by(*BracketMatch.SCHEDULE_ORDER))
+    for wanted in ('in_progress', 'scheduled'):
+        for name in names:
+            for m in open_matches:
+                if m.station == name and m.status == wanted:
+                    return _describe(name, m, request, last=_last_round(tournament.pk))
     return {'station': '', 'match': None, 'next': None}
 
 
@@ -114,13 +142,15 @@ def block(session, request):
                      match, request)
 
 
-def _describe(station, match, request):
+def _describe(station, match, request, last=None):
+    if last is None:
+        last = _last_round(match.tournament_id)
     return {
         'station': station,
-        'next': _next_after(match, request),
+        'next': _next_after(match, request, last),
         'match': {
             'match_id': match.id,
-            'round_label': _round_label(match),
+            'round_label': _round_label(match, last),
             'round_number': match.round_number,
             'match_number': match.match_number,
             'status': match.status,

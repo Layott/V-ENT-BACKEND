@@ -7,6 +7,7 @@ goes, control the animation". What would hurt on the day:
 * first place's name landing in the MVP's box (a field that is not the one chosen);
 * a stranger replaying or hiding a design on air.
 """
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.utils import timezone
@@ -32,6 +33,7 @@ LEADERBOARD = """<!doctype html><html><head><style>.row{animation:in .4s}</style
 
 class DesignBindingTests(TestCase):
     def setUp(self):
+        cache.clear()  # the public feed reuses its on-air block for two seconds
         self.client = APIClient()
         game = Games.objects.get_or_create(game_title='Design Probe')[0]
         self.organiser = a_user('db_org')
