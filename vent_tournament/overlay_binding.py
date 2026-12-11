@@ -46,7 +46,20 @@ _ATTR = re.compile(
     re.I)
 
 #: An overlay that drives itself: it defines the function the runtime calls.
-_BUILD = re.compile(r'window\.build\s*=|function\s+build\s*\(', re.I)
+_BUILD = re.compile(
+    r'''window\s*(?:\.\s*build|\[\s*['"]build['"]\s*\])\s*='''
+    r'''|function\s+build\s*\('''
+    r'''|\bbuild\s*=\s*(?:async\s*)?(?:function\b|\()''', re.I)
+
+#: An overlay that reads what the runtime publishes: `window.VENT` (also
+#: matches `window.VENTOverlay`), a bare `VENT.` read, or the bracket spelling.
+_READS = re.compile(
+    r'''window\s*\.\s*VENT|window\s*\[\s*['"]VENT|\bVENT\s*\.''')
+
+
+def is_scripted(text):
+    """Whether the file drives itself through the runtime's scripted route."""
+    return bool(_BUILD.search(text) or _READS.search(text))
 
 #: Things that must not be in a file served from our own domain.
 _DANGER = [
@@ -81,7 +94,7 @@ def inspect(markup):
     text = markup if isinstance(markup, str) else markup.decode('utf-8', 'replace')
 
     fields = sorted({m.group(1).strip() for m in _ATTR.finditer(text)})
-    scripted = bool(_BUILD.search(text)) or 'window.VENT' in text
+    scripted = is_scripted(text)
 
     if fields:
         binding = MARKED

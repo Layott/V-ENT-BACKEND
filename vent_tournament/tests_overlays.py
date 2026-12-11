@@ -179,6 +179,20 @@ class OverlayUploadTests(TestCase):
         self.assertEqual(res.data['data']['overlay']['binding'], 'none')
         self.assertTrue(res.data['data']['warnings'])
 
+    def test_a_scripted_file_is_not_told_it_will_never_update(self):
+        res = self._upload(SCRIPTED, 'champion.html')
+        text = ' '.join(res.data['data']['warnings'])
+        self.assertNotIn('never', text)
+        self.assertEqual(res.data['data']['overlay']['notes'], [])
+
+    def test_notes_travel_with_each_overlay_in_the_listing(self):
+        self._upload(SCRIPTED, 'a.html')
+        self._upload(PLAIN, 'b.html')
+        rows = self.client.get("/tournament/%s/overlays/" % self._key()).data['data']['overlays']
+        by_name = {r['name']: [n['code'] for n in r['notes']] for r in rows}
+        self.assertEqual(by_name['a.html'], [])
+        self.assertEqual(by_name['b.html'], ['not_driven'])
+
     def test_a_scripted_file_is_recognised(self):
         res = self._upload(SCRIPTED, 'champion.html')
         self.assertEqual(res.data['data']['overlay']['binding'], 'scripted')
