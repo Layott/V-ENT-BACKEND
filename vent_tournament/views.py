@@ -2373,6 +2373,54 @@ def get_organizer_tournaments(request):
         return server_error(e)
 
 
+@api_view(['GET'])
+def get_helping_tournaments(request):
+    """GET /tournament/get-helping-tournaments/ - tournaments this person helps run.
+
+    Inbox 684 and 685 (11 December 2026): My tournaments listed only what the
+    viewer created, so a helper with a TournamentStaff row had no way in but a
+    pasted link. The rows are the organiser's own shape (`organizer_rows`) plus
+    `role` ('staff') and the `permissions` the person holds there. Identity is
+    the session token and nothing else; a tournament appears only through the
+    viewer's own staff row, never one they made themselves (that list is
+    `get_organizer_tournaments`, unchanged), and never a draft.
+    """
+    session_token = request.headers.get('Authorization')
+    if not session_token or not session_token.startswith('Bearer '):
+        return Response({ 'code': 'AUTHORIZATION_HEADER_REQUIRED','status': 'error', 'message': 'Authorization header is required'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    login_session_token = session_token.split(' ', 1)[1]
+
+    try:
+        user = Users.objects.filter(login_session_token=login_session_token).first()
+        if user is None:
+            return Response({ 'code': 'INVALID_EXPIRED_SESSION_TOKEN','status': 'error', 'message': 'Invalid or expired session token'}, status=status.HTTP_401_UNAUTHORIZED)
+        if user.login_session_created_at is None or timezone.now() - user.login_session_created_at > timedelta(minutes=session_timeout_minutes()):
+            return Response({ 'code': 'SESSION_TOKEN_EXPIRED','status': 'error', 'message': 'Session token has expired'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        from .models import TournamentStaff
+        held = {
+            row.tournament_id: row.permissions
+            for row in TournamentStaff.objects.filter(user=user)
+        }
+        tournaments = (
+            Tournament.objects
+            .filter(tournament_id__in=list(held), is_draft=False)
+            .exclude(tournament_creator=user)
+            .select_related('tournament_game', 'tournament_creator')
+            .order_by('-start_date_and_time')
+        )
+        data = organizer_rows(tournaments)
+        for row in data:
+            row['role'] = 'staff'
+            row['permissions'] = list(held.get(row.get('tournament_id') or row.get('id')) or [])
+
+        return Response({'status': 'success', 'data': data}, status=status.HTTP_200_OK)
+
+    except Exception as e:
+        return server_error(e)
+
+
 @api_view(['DELETE'])
 def delete_draft(request, tournament_id):
     """DELETE /tournament/delete-draft/{id}/ - delete a draft tournament."""
