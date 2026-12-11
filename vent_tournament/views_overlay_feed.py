@@ -212,9 +212,17 @@ def load_picture_book(user_ids, request):
     if request is not None:
         # One book per request: every later caller (side_identity in the
         # knockout feed, the group tables) finds it here instead of asking the
-        # database again for each person.
+        # database again for each person. A later, smaller load is MERGED in:
+        # replacing the shared book with a one-person book made every caller
+        # after it miss and query again (11 December 2026).
         try:
-            request._vent_picture_book = book
+            shared = getattr(request, '_vent_picture_book', None)
+            if shared is not None and shared is not book:
+                shared['gallery'].update(gallery)
+                shared['profile'].update(profile)
+                shared['ids'] |= ids
+            else:
+                request._vent_picture_book = book
         except Exception:
             pass
     return book

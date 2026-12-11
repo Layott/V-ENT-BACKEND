@@ -229,6 +229,9 @@ class EditEverythingTests(TestCase):
             'approve_registrations', 'score_confirmation_mode',
             # Who bears the platform fee on an entry (13 September 2026).
             'fee_bearer',
+            # The organiser's welcome to a confirmed entrant (inbox 663),
+            # edited on the same endpoint with its own length cap.
+            'welcome_message',
         }
 
         columns = {f.name for f in Tournament._meta.get_fields()

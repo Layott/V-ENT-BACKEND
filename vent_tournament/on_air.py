@@ -142,9 +142,23 @@ def block(session, request):
                      match, request)
 
 
+def _preload_pictures(request, *registrations):
+    """Both sides' pictures in one read, before each side asks for its own."""
+    regs = [r for r in registrations if r is not None]
+    if request is None or not regs:
+        return
+    from .views_overlay_feed import load_picture_book, picture_user_ids
+    ids = set(picture_user_ids(regs))
+    shared = getattr(request, '_vent_picture_book', None)
+    if not ids or (shared is not None and ids <= shared['ids']):
+        return
+    load_picture_book(ids, request)
+
+
 def _describe(station, match, request, last=None):
     if last is None:
         last = _last_round(match.tournament_id)
+    _preload_pictures(request, match.participant_1, match.participant_2)
     return {
         'station': station,
         'next': _next_after(match, request, last),
