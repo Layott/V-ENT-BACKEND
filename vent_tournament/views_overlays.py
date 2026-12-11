@@ -110,8 +110,27 @@ def overlay_path(overlay):
 
 
 def file_notes(overlay):
-    """The audit of one stored file, as `{code, level, text}` rows."""
+    """The audit of one stored file, as `{code, level, text}` rows.
+
+    Reading a file of up to 8 MB and running the audit over it for every card on
+    every listing is real cost, so the answer is cached on what identifies the
+    bytes: the stored name (opaque, new for every upload), its size and its
+    modified time. A changed file has a different key, so it gets fresh notes.
+    """
+    from django.core.cache import cache
     from . import overlay_audit
+    key = None
+    try:
+        storage = overlay.file.storage
+        name = overlay.file.name
+        key = 'overlay-notes:v1:%s:%s:%s:%s:%s' % (
+            name, storage.size(name), storage.get_modified_time(name).timestamp(),
+            int(bool(overlay.event_id)), int(bool(overlay.bindings)))
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+    except Exception:                                       # noqa: BLE001
+        key = None
     try:
         markup = _markup(overlay)
     except Exception:                                       # noqa: BLE001
@@ -121,6 +140,8 @@ def file_notes(overlay):
     if overlay.bindings:
         # Wired in the studio: it follows the tournament whatever the file says.
         found = [n for n in found if n['code'] != 'not_driven']
+    if key:
+        cache.set(key, found, 24 * 3600)
     return found
 
 

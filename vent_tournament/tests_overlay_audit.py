@@ -197,6 +197,12 @@ class ScriptedFilesAreDrivenTests(TestCase):
         self.assertNotIn('not_driven', codes(
             '<script>window["build"] = function(){};</script>'))
 
+    def test_destructuring_vent_off_window_means_driven(self):
+        self.assertNotIn('not_driven', codes(
+            '<script>const { VENT } = window; x(VENT);</script>'))
+        self.assertNotIn('not_driven', codes(
+            '<script>const { teams, VENT: v } = window;</script>'))
+
     def test_a_static_file_still_gets_the_warning(self):
         found = overlay_audit.review(STATIC, KNOWN)
         self.assertEqual([n['code'] for n in found], ['not_driven'])

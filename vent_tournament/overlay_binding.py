@@ -54,7 +54,8 @@ _BUILD = re.compile(
 #: An overlay that reads what the runtime publishes: `window.VENT` (also
 #: matches `window.VENTOverlay`), a bare `VENT.` read, or the bracket spelling.
 _READS = re.compile(
-    r'''window\s*\.\s*VENT|window\s*\[\s*['"]VENT|\bVENT\s*\.''')
+    r'''window\s*\.\s*VENT|window\s*\[\s*['"]VENT|\bVENT\s*\.'''
+    r'''|\{[^}]*\bVENT\b[^}]*\}\s*=\s*(?:window|globalThis|self)\b''')
 
 
 def is_scripted(text):

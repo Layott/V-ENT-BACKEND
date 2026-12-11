@@ -193,6 +193,17 @@ class OverlayUploadTests(TestCase):
         self.assertEqual(by_name['a.html'], [])
         self.assertEqual(by_name['b.html'], ['not_driven'])
 
+    def test_notes_are_cached_per_file_and_not_reread(self):
+        from unittest import mock
+        from vent_tournament import views_overlays
+        self._upload(PLAIN, 'c.html')
+        url = '/tournament/%s/overlays/' % self._key()
+        self.client.get(url)
+        with mock.patch.object(views_overlays, '_markup',
+                               side_effect=AssertionError('reread')):
+            rows = self.client.get(url).data['data']['overlays']
+        self.assertEqual([n['code'] for n in rows[0]['notes']], ['not_driven'])
+
     def test_a_scripted_file_is_recognised(self):
         res = self._upload(SCRIPTED, 'champion.html')
         self.assertEqual(res.data['data']['overlay']['binding'], 'scripted')
