@@ -133,6 +133,8 @@ urlpatterns = [
          name="tournament_run_sheet_items"),
     path("<str:tournament_id>/run-of-show/items/<int:item_id>/",
          views_runsheet.tournament_item_detail, name="tournament_run_sheet_item"),
+    path("<str:tournament_id>/studio/player-picture/", views_assets.player_picture,
+         name="studio_player_picture"),
     path("<str:tournament_id>/studio/assets/", views_assets.assets,
          name="studio_assets"),
     path("<str:tournament_id>/studio/assets/<int:asset_id>/",

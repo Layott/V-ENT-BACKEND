@@ -175,7 +175,8 @@ def player_pictures(owner, kind, request):
     rows = (StudioAsset.objects
             .filter(**{field: owner}, kind='image')
             .exclude(player__isnull=True)
-            .select_related('player'))
+            .select_related('player')
+            .order_by('-created_at', '-id'))
     for row in rows:
         out.setdefault(row.player.username.lower(), []).append(_url(request, row.file))
     return out
