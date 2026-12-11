@@ -46,6 +46,89 @@ def _side(registration, score, penalties, request):
     return dict(identity, score=score, penalties=penalties, decided=True)
 
 
+def _last_round(tournament_id):
+    return (BracketMatch.objects.filter(tournament_id=tournament_id)
+            .order_by('-round_number').values_list('round_number', flat=True).first())
+
+
+def _round_label(match, last=None):
+    """`last` is the tournament's highest round, looked up once per feed
+    build by the caller; asked for here only when nobody passed it."""
+    from .knockout_feed import _round_label as label
+    if last is None:
+        last = _last_round(match.tournament_id)
+    return label(match.round_number, last or match.round_number)
+
+
+def _next_after(match, request, last=None):
+    """The match waiting behind this one at its station, as the up next card
+    draws it, or None."""
+    if match is None or not match.station:
+        return None
+    waiting = list(BracketMatch.objects.filter(
+        tournament_id=match.tournament_id, station=match.station, status='scheduled')
+        .exclude(pk=match.pk).order_by(*BracketMatch.SCHEDULE_ORDER))
+    waiting.sort(key=lambda m: 0 if (m.participant_1_id and m.participant_2_id) else 1)
+    if not waiting:
+        return None
+    nxt = waiting[0]
+    return {
+        'match_id': nxt.id,
+        'round_label': _round_label(nxt, last),
+        'home': _side(nxt.participant_1, nxt.score_p1, nxt.penalties_p1, request),
+        'away': _side(nxt.participant_2, nxt.score_p2, nxt.penalties_p2, request),
+    }
+
+
+#: How long one tournament's on-air block is reused. The public feed is polled
+#: by every overlay on the page every few seconds; the block does not need to
+#: be rebuilt for each of them.
+FEED_CACHE_SECONDS = 2
+
+
+def for_tournament(tournament, request):
+    """What the public overlay feed carries under `on_air`, when the page was
+    opened with no broadcast beside it (inbox 670: a design wired to the match
+    on air showed nothing, because only the studio feed had this block).
+
+    The newest live broadcast of the tournament decides what is on air; with
+    none, the first station that has a match being played, else the first
+    with one waiting. Inside a broadcast the studio feed replaces this.
+
+    Built from one query for the stations, one for their open matches and one
+    for the highest round, and reused for FEED_CACHE_SECONDS."""
+    from django.core.cache import cache
+    key = 'on_air:%s:%s' % (tournament.pk, request.build_absolute_uri('/') if request is not None else '')
+    found = cache.get(key)
+    if found is None:
+        found = _build_for_tournament(tournament, request)
+        cache.set(key, found, FEED_CACHE_SECONDS)
+    return found
+
+
+def _build_for_tournament(tournament, request):
+    from .models import BroadcastSession, TournamentStation
+    session = (BroadcastSession.objects.filter(tournament=tournament, status='live')
+               .order_by('-id').first())
+    if session is not None:
+        found = block(session, request)
+        if found.get('match') is not None:
+            return found
+    names = list(TournamentStation.objects.filter(tournament=tournament)
+                 .order_by('position', 'id').values_list('name', flat=True))
+    if not names:
+        return {'station': '', 'match': None, 'next': None}
+    open_matches = list(BracketMatch.objects.filter(
+        tournament=tournament, station__in=names, status__in=('in_progress', 'scheduled'))
+        .order_by(*BracketMatch.SCHEDULE_ORDER))
+    for wanted in ('in_progress', 'scheduled'):
+        for name in names:
+            for m in open_matches:
+                if m.station == name and m.status == wanted:
+                    return _describe(name, m, request, last=_last_round(tournament.pk))
+    return {'station': '', 'match': None, 'next': None}
+
+
 def block(session, request):
     """What the feed carries under `on_air`. None when nothing is on air."""
     match = resolve(session)
@@ -53,11 +136,21 @@ def block(session, request):
         return {
             'station': session.on_air_station.name if session.on_air_station_id else '',
             'match': None,
+            'next': None,
         }
+    return _describe(session.on_air_station.name if session.on_air_station_id else (match.station or ''),
+                     match, request)
+
+
+def _describe(station, match, request, last=None):
+    if last is None:
+        last = _last_round(match.tournament_id)
     return {
-        'station': session.on_air_station.name if session.on_air_station_id else (match.station or ''),
+        'station': station,
+        'next': _next_after(match, request, last),
         'match': {
             'match_id': match.id,
+            'round_label': _round_label(match, last),
             'round_number': match.round_number,
             'match_number': match.match_number,
             'status': match.status,
@@ -77,5 +170,7 @@ def stamp(data):
     if not data or not data.get('match'):
         return 'none:%s' % ((data or {}).get('station') or '')
     m = data['match']
-    return '%s:%s:%s-%s:%s-%s' % (m['match_id'], m['status'], m['home']['score'], m['away']['score'],
-                                  m['home']['penalties'], m['away']['penalties'])
+    nxt = data.get('next') or {}
+    return '%s:%s:%s-%s:%s-%s:%s' % (m['match_id'], m['status'], m['home']['score'], m['away']['score'],
+                                     m['home']['penalties'], m['away']['penalties'],
+                                     nxt.get('match_id') or '')

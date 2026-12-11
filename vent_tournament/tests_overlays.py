@@ -161,15 +161,19 @@ class OverlayUploadTests(TestCase):
 
     def test_rotating_changes_the_url_and_kills_the_old_one(self):
         first = self._upload().data['data']['overlay']
+        old_token = TournamentOverlay.objects.get(pk=first['id']).token
         self._as(self.organiser)
         rotated = self.client.post(
             '/tournament/%s/overlays/%d/rotate/' % (self._key(), first['id']))
         self.assertEqual(rotated.status_code, 200, rotated.data)
-        self.assertNotEqual(rotated.data['data']['overlay']['url'], first['url'])
+        # The short address is permanent by design (inbox 679): rotating no
+        # longer changes the URL the organiser pastes, it only retires the
+        # old token address.
+        self.assertEqual(rotated.data['data']['overlay']['url'], first['url'])
 
         self.client.credentials()
-        dead = self.client.get(first['url'].split('testserver', 1)[-1])
-        self.assertEqual(dead.status_code, 404)
+        self.assertEqual(self.client.get(first['url'].split('testserver', 1)[-1]).status_code, 200)
+        self.assertEqual(self.client.get('/overlay/%s/' % old_token).status_code, 404)
 
     # ------------------------------------------------------- what was uploaded
 
