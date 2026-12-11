@@ -197,9 +197,20 @@ def invitations(request, tournament_id):
         return _ok({'invitations': [serialize(i) for i in rows],
                     'count': rows.count()})
 
-    username = str(request.data.get('username') or '').strip()
-    team_ref = str(request.data.get('team') or '').strip()
-    email = str(request.data.get('email') or '').strip().lower()
+    if 'emails' in request.data:
+        return _invite_many(request, user, tournament)
+
+    return _invite_one(
+        user, tournament,
+        str(request.data.get('username') or '').strip(),
+        str(request.data.get('team') or '').strip(),
+        str(request.data.get('email') or '').strip().lower(),
+        str(request.data.get('message') or '').strip()[:280])
+
+
+def _invite_one(user, tournament, username, team_ref, email, note):
+    """Ask one player, team or address. The single path, and the bulk path's
+    only way in, so the rules cannot drift apart. Answers a Response."""
     given = [bool(username), bool(team_ref), bool(email)]
     if sum(given) != 1:
         return _error('Name a player, a team, or an email address.',
@@ -256,21 +267,82 @@ def invitations(request, tournament_id):
         # recipient's list does not fill up with the same tournament.
         existing.status = TournamentInvitation.PENDING
         existing.answered_at = None
-        existing.message = str(request.data.get('message') or '').strip()[:280]
+        existing.message = note
         existing.save(update_fields=['status', 'answered_at', 'message'])
         _tell_them(existing, tournament)
-        return _ok({'invitation': serialize(existing)}, 'Asked again.')
+        return _ok({'invitation': serialize(existing), 'reopened': True},
+                   'Asked again.')
 
     invitation = TournamentInvitation.objects.create(
         tournament=tournament, user=invited_user, team=invited_team,
         email=email,
-        message=str(request.data.get('message') or '').strip()[:280],
+        message=note,
         invited_by=user)
     _tell_them(invitation, tournament)
     return Response({'status': 'success',
                      'data': {'invitation': serialize(invitation)},
                      'message': 'Invitation sent.'},
                     status=status.HTTP_201_CREATED)
+
+
+BULK_LIMIT = 100
+
+
+def _invite_many(request, user, tournament):
+    """Ask a pasted list of addresses (CEO, 10 December 2026, inbox 657:
+    "SHOULD BE A WAY TO SEND MAILS IN BULK").
+
+    Every address goes through `_invite_one`, so the validation, the "already
+    a member" routing, the reminder and the email are the single path's own.
+    The permission check already ran once, for the request.
+    """
+    raw = request.data.get('emails')
+    if isinstance(raw, str):
+        import re
+        raw = [p for p in re.split(r'[\s,;]+', raw) if p]
+    if not isinstance(raw, (list, tuple)):
+        return _error('Send a list of email addresses.', 'VALIDATION_ERROR')
+
+    seen = set()
+    addresses = []
+    for item in raw:
+        address = str(item or '').strip().lower()
+        if address and address not in seen:
+            seen.add(address)
+            addresses.append(address)
+    if not addresses:
+        return _error('Send a list of email addresses.', 'VALIDATION_ERROR')
+    if len(addresses) > BULK_LIMIT:
+        return _error('Send at most %d addresses at a time.' % BULK_LIMIT,
+                      'BULK_TOO_MANY', extra={'limit': BULK_LIMIT,
+                                              'received': len(addresses)})
+
+    note = str(request.data.get('message') or '').strip()[:280]
+    results = []
+    counts = {'invited': 0, 'reminded': 0, 'reopened': 0, 'refused': 0}
+    for address in addresses:
+        response = _invite_one(user, tournament, '', '', address, note)
+        data = response.data.get('data') or {}
+        if response.status_code >= 400:
+            kind = 'refused'
+            entry = {'email': address, 'result': kind,
+                     'code': response.data.get('code'),
+                     'message': response.data.get('message')}
+        else:
+            if data.get('reminded'):
+                kind = 'reminded'
+            elif data.get('reopened'):
+                kind = 'reopened'
+            else:
+                kind = 'invited'
+            entry = {'email': address, 'result': kind,
+                     'invitation': data.get('invitation')}
+        counts[kind] += 1
+        results.append(entry)
+    counts['total'] = len(addresses)
+    return _ok({'results': results, 'counts': counts},
+               '%d of %d sent.' % (counts['invited'] + counts['reopened'],
+                                   len(addresses)))
 
 
 @api_view(['DELETE'])
