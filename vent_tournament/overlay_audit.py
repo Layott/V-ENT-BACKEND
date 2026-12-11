@@ -17,7 +17,7 @@ Each check below is something that has no error message of its own:
   a missing design image  a blank rectangle, or a broken glyph
   an opaque background    BLACKS OUT THE STREAM, which is the worst of them
   the wrong stage size    the graphic sits in a corner, or is cut off
-  an endless loop         a six hour broadcast with something breathing on it
+  an endless loop         only a NOTE: the owner wants graphics that keep moving
   no marks at all         a file that will never change (already covered)
 
 They are WARNINGS rather than refusals, deliberately. An organiser knows things
@@ -81,20 +81,36 @@ def _transparent(value):
     return bool(alpha)
 
 
-def problems(markup):
-    """Everything worth telling the uploader, as sentences they can act on."""
+WARNING = 'warning'
+NOTE = 'note'
+
+
+def _note(code, level, text):
+    """One finding. The code is what a screen translates; the text is English."""
+    return {'code': code, 'level': level, 'text': text}
+
+
+def notes(markup):
+    """Everything worth telling the uploader, each as `{code, level, text}`.
+
+    `level` is `warning` for something that will go wrong on air and `note` for
+    something merely worth knowing. An animation that never stops is a note: the
+    owner's rule for stream graphics (CEO, 10 December 2026) is "there must be
+    like continous animations for all elements ... a set of aniamtions that keep
+    happening", so telling an organiser to remove it was the wrong way round.
+    """
     text = markup if isinstance(markup, str) else markup.decode('utf-8', 'replace')
     found = []
 
     # 1. Fonts that will not arrive.
     for src in FONT_SRC.findall(text):
         if _is_local(src):
-            found.append(
+            found.append(_note('font_missing', WARNING,
                 'This file loads a font from "%s", which will not be there '
                 'once it is uploaded, and a missing font is replaced silently: '
                 'the overlay goes on air in the wrong typeface. Paste the font '
                 'into the file as a data URI, or upload it to the studio and '
-                'use the name you gave it as the font family.' % src[:80])
+                'use the name you gave it as the font family.' % src[:80]))
 
     # 2. Design pictures that will not arrive. A marked image is fine: the
     #    runtime replaces its src, so its placeholder never has to resolve.
@@ -109,39 +125,69 @@ def problems(markup):
         if marked and re.search(
                 r'<img[^>]*?%s[^>]*?data-vent-src' % re.escape(src), text, re.I):
             continue
-        found.append(
+        found.append(_note('picture_missing', WARNING,
             'This file loads a picture from "%s". There is no folder beside an '
             'uploaded overlay, so that will be missing on air. Put it in the '
             'file as a data URI, upload it to the studio, or mark it with '
-            'data-vent-src so the tournament supplies it.' % src[:80])
+            'data-vent-src so the tournament supplies it.' % src[:80]))
 
     # 3. An opaque background. The worst of them: it does not look broken, it
     #    looks like the stream has gone black.
     for value in BODY_BACKGROUND.findall(text):
         if not _transparent(value):
-            found.append(
+            found.append(_note('background_opaque', WARNING,
                 'The page background is set to "%s". An overlay is composited '
                 'over video, so anything but transparent covers the stream. '
                 'Remove it, or set it on an inner element instead.'
-                % value.strip()[:60])
+                % value.strip()[:60]))
             break
 
     # 4. A stage that is not the size of a browser source.
     sizes = {int(n) for n in STAGE_SIZE.findall(text)}
     if sizes and not (sizes & {1920, 1080}):
-        found.append(
+        found.append(_note('stage_size', WARNING,
             'Nothing in this file is 1920 or 1080 pixels. A browser source is '
             '1920x1080, so a stage drawn at another size will sit in a corner '
             'or be cut off. If your stream is vertical this is fine, and you '
-            'can ignore it.')
+            'can ignore it.'))
 
-    # 5. Something that never stops. Worth saying, not worth refusing: a ticker
-    #    that scrolls for ever is a real design.
+    # 5. Something that never stops. Informational only: a looping graphic is
+    #    the design, not a fault.
     if ENDLESS.search(text):
-        found.append(
-            'Something in this file animates for ever. On a six hour broadcast '
-            'that is a graphic that never settles, and it costs a browser '
-            'source real work the whole time. Fine for a ticker; worth a look '
-            'for anything else.')
+        found.append(_note('loops_forever', NOTE,
+            'Something in this file loops continuously. That suits a graphic '
+            'that stays on air, and the preview replays it too.'))
 
+    return found
+
+
+def problems(markup):
+    """The warnings only, as sentences. A note is not a problem."""
+    return [n['text'] for n in notes(markup) if n['level'] == WARNING]
+
+
+def review(markup, known_fields):
+    """Every note for one file: what it binds to, risky code and the audit.
+
+    Computed from the file itself, so the answer belongs to that file and
+    changes when the file does. `known_fields` is what the runtime can fill for
+    this kind of owner.
+    """
+    from . import overlay_binding
+
+    binding, fields, warned = overlay_binding.inspect(markup)
+    found = []
+    for position, sentence in enumerate(warned):
+        # `inspect` leads with the not-driven sentence when there is one. A file
+        # that defines `window.build` or reads `window.VENT` is driven, so it
+        # never gets that sentence at all.
+        code = 'not_driven' if (binding == overlay_binding.NONE and position == 0) \
+            else 'risky_code'
+        found.append(_note(code, WARNING, sentence))
+    unknown = overlay_binding.unknown_fields(fields, set(known_fields))
+    if unknown:
+        found.append(_note('unknown_names', WARNING,
+            'These names are not ones the overlay runtime knows how to fill, '
+            'so they will stay empty: %s' % ', '.join(unknown)))
+    found.extend(notes(markup))
     return found

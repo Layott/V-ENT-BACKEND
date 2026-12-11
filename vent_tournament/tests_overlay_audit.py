@@ -117,10 +117,13 @@ class StageSizeTests(TestCase):
 class AnimationTests(TestCase):
     """The CEO's own point: some files arrive animated and some are still."""
 
-    def test_something_that_animates_for_ever_is_mentioned(self):
-        found = only('.dot{animation:pulse 2s infinite;width:1920px;}')
-        self.assertEqual(len(found), 1)
-        self.assertIn('animates for ever', found[0])
+    def test_something_that_animates_for_ever_is_a_note_not_a_warning(self):
+        markup = '.dot{animation:pulse 2s infinite;width:1920px;}'
+        self.assertEqual(only(markup), [])
+        found = overlay_audit.notes(markup)
+        self.assertEqual([(n['code'], n['level']) for n in found],
+                         [('loops_forever', 'note')])
+        self.assertNotIn('worth a look', found[0]['text'])
 
     def test_a_one_shot_animation_is_exactly_what_an_animated_overlay_is(self):
         """An animated file is the normal case, not a problem to be warned at."""
@@ -130,9 +133,10 @@ class AnimationTests(TestCase):
     def test_a_still_file_is_equally_fine(self):
         self.assertEqual(only('<div class="card" style="width:1920px">x</div>'), [])
 
-    def test_the_endless_warning_says_a_ticker_is_legitimate(self):
-        found = only('.ticker{animation:scroll 20s linear infinite;width:1920px;}')
-        self.assertIn('Fine for a ticker', found[0])
+    def test_the_loop_note_never_tells_anybody_to_remove_it(self):
+        found = overlay_audit.notes(
+            '.ticker{animation:scroll 20s linear infinite;width:1920px;}')
+        self.assertNotIn('remove', found[0]['text'].lower())
 
 
 class TogetherTests(TestCase):
@@ -164,5 +168,60 @@ class ItReachesTheUploaderTests(TestCase):
         import inspect
         from vent_tournament import views_overlays
         source = inspect.getsource(views_overlays._create_overlay)
-        self.assertIn('overlay_audit.problems', source)
-        self.assertIn('warnings.extend', source)
+        self.assertIn('overlay_audit.review', source)
+        self.assertIn('WARNING', source)
+
+
+SCRIPTED = ('<html><head><script>window.build = function (data) {'
+            ' document.title = window.VENT.tournament.title; };</script></head>'
+            '<body><div id="x"></div></body></html>')
+STATIC = '<html><body><h1>Hello</h1></body></html>'
+KNOWN = ['team.name']
+
+
+def codes(markup):
+    return [n['code'] for n in overlay_audit.review(markup, KNOWN)]
+
+
+class ScriptedFilesAreDrivenTests(TestCase):
+    """A file on the scripted route updates, so it is never told it will not."""
+
+    def test_window_build_and_window_vent_means_driven(self):
+        self.assertNotIn('not_driven', codes(SCRIPTED))
+
+    def test_reading_window_vent_alone_means_driven(self):
+        self.assertNotIn('not_driven', codes(
+            '<script>setInterval(function(){x(window.VENT)},1000)</script>'))
+
+    def test_bracket_spelling_of_build_means_driven(self):
+        self.assertNotIn('not_driven', codes(
+            '<script>window["build"] = function(){};</script>'))
+
+    def test_destructuring_vent_off_window_means_driven(self):
+        self.assertNotIn('not_driven', codes(
+            '<script>const { VENT } = window; x(VENT);</script>'))
+        self.assertNotIn('not_driven', codes(
+            '<script>const { teams, VENT: v } = window;</script>'))
+
+    def test_a_static_file_still_gets_the_warning(self):
+        found = overlay_audit.review(STATIC, KNOWN)
+        self.assertEqual([n['code'] for n in found], ['not_driven'])
+        self.assertEqual(found[0]['level'], 'warning')
+        self.assertIn('never change', found[0]['text'])
+
+    def test_a_marked_file_is_driven(self):
+        self.assertEqual(codes('<div data-vent="team.name">x</div>'), [])
+
+
+class NotesBelongToTheFileTests(TestCase):
+    def test_each_file_gets_its_own_review(self):
+        self.assertNotEqual(codes(STATIC), codes(SCRIPTED))
+
+    def test_a_replaced_file_s_review_replaces_the_old_one(self):
+        """The review is worked out from the file itself, so a new file has no
+        memory of the old file's notes."""
+        self.assertIn('not_driven', codes(STATIC))
+        self.assertNotIn('not_driven', codes(SCRIPTED))
+
+    def test_unknown_names_are_reported_with_a_code(self):
+        self.assertIn('unknown_names', codes('<div data-vent="team.nope">x</div>'))

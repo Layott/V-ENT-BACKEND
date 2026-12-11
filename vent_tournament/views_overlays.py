@@ -109,6 +109,42 @@ def overlay_path(overlay):
     return '/overlay/%s/%s/%s/' % (owner_slug, overlay_label(overlay), overlay.token)
 
 
+def file_notes(overlay):
+    """The audit of one stored file, as `{code, level, text}` rows.
+
+    Reading a file of up to 8 MB and running the audit over it for every card on
+    every listing is real cost, so the answer is cached on what identifies the
+    bytes: the stored name (opaque, new for every upload), its size and its
+    modified time. A changed file has a different key, so it gets fresh notes.
+    """
+    from django.core.cache import cache
+    from . import overlay_audit
+    key = None
+    try:
+        storage = overlay.file.storage
+        name = overlay.file.name
+        key = 'overlay-notes:v1:%s:%s:%s:%s:%s' % (
+            name, storage.size(name), storage.get_modified_time(name).timestamp(),
+            int(bool(overlay.event_id)), int(bool(overlay.bindings)))
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+    except Exception:                                       # noqa: BLE001
+        key = None
+    try:
+        markup = _markup(overlay)
+    except Exception:                                       # noqa: BLE001
+        return []
+    known = BINDINGS_FOR_EVENT if overlay.event_id else BINDINGS_FOR_TOURNAMENT
+    found = overlay_audit.review(markup, known)
+    if overlay.bindings:
+        # Wired in the studio: it follows the tournament whatever the file says.
+        found = [n for n in found if n['code'] != 'not_driven']
+    if key:
+        cache.set(key, found, 24 * 3600)
+    return found
+
+
 def serialize(overlay, request):
     # The whole reason the feature exists: a URL somebody can paste.
     url = request.build_absolute_uri(overlay_path(overlay))
@@ -125,6 +161,9 @@ def serialize(overlay, request):
         # its designer marked, whatever the upload found in it.
         'binding': ('marked' if overlay.bindings and overlay.binding == 'none' else overlay.binding),
         'bound_fields': overlay.bound_fields,
+        # What is worth knowing about THIS file, worked out from the file, so a
+        # replaced file's notes replace the old ones and each card shows its own.
+        'notes': file_notes(overlay),
         'bound_to_kind': 'event' if overlay.event_id else 'tournament',
         'bound_to': (
             getattr(owner, 'name', None)
@@ -964,27 +1003,15 @@ def _create_overlay(request, tournament=None, event=None, user=None):
     markup = upload.read().decode('utf-8', 'replace')
     upload.seek(0)
 
-    binding, fields, warnings = overlay_binding.inspect(markup)
-
-    # Told at upload rather than discovered on air, which is the only moment
-    # it is cheap to fix.
-    known = set(BINDINGS_FOR_EVENT if event is not None else BINDINGS_FOR_TOURNAMENT)
-    unknown = overlay_binding.unknown_fields(fields, known)
-    if unknown:
-        warnings.append(
-            'These names are not ones the overlay runtime knows how to fill, '
-            'so they will stay empty: %s' % ', '.join(unknown))
-    # Everything a file can get wrong that nothing errors on: a font or a
-    # picture that will not arrive, a background that blacks out the stream, a
-    # stage that is not the size of a browser source, something that animates
-    # for ever. See overlay_audit.
+    binding, fields, _ = overlay_binding.inspect(markup)
+    known = BINDINGS_FOR_EVENT if event is not None else BINDINGS_FOR_TOURNAMENT
+    # Told at upload rather than discovered on air, which is the only moment it
+    # is cheap to fix. One review covers everything a file can get wrong that
+    # nothing errors on (see overlay_audit); the same rows are sent again with
+    # every listing, per file, so they stay on the card they belong to.
     from . import overlay_audit
-    warnings.extend(overlay_audit.problems(markup))
-
-    if not fields:
-        warnings.append(
-            'Nothing in this file carries a data-vent attribute, so it will '
-            'show exactly what you drew and never update.')
+    warnings = [n['text'] for n in overlay_audit.review(markup, known)
+                if n['level'] == overlay_audit.WARNING]
 
     overlay = TournamentOverlay.objects.create(
         tournament=tournament, event=event,
