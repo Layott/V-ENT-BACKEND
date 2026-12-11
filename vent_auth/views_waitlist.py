@@ -201,10 +201,8 @@ def waitlist_claim(request):
         reservation.save(update_fields=['claimed_at', 'claimed_user', 'claim_token'])
 
     # Outside the transaction: a mail relay hiccup must not undo a claim.
-    try:
-        emails.send_welcome(user.email, name=user.full_name or user.username)
-    except Exception:
-        logger.exception('welcome email failed for claimed reservation %s', reservation.pk)
+    from .welcome_new_account import welcome_new_account
+    welcome_new_account(user)
 
     logger.info('waitlist reservation %s claimed by user %s', reservation.pk, user.pk)
 
