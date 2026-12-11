@@ -46,6 +46,61 @@ def _side(registration, score, penalties, request):
     return dict(identity, score=score, penalties=penalties, decided=True)
 
 
+def _round_label(match):
+    from .knockout_feed import _round_label as label
+    last = (BracketMatch.objects.filter(tournament_id=match.tournament_id)
+            .order_by('-round_number').values_list('round_number', flat=True).first())
+    return label(match.round_number, last or match.round_number)
+
+
+def _next_after(match, request):
+    """The match waiting behind this one at its station, as the up next card
+    draws it, or None."""
+    if match is None or not match.station:
+        return None
+    waiting = list(BracketMatch.objects.filter(
+        tournament_id=match.tournament_id, station=match.station, status='scheduled')
+        .exclude(pk=match.pk).order_by(*BracketMatch.SCHEDULE_ORDER))
+    waiting.sort(key=lambda m: 0 if (m.participant_1_id and m.participant_2_id) else 1)
+    if not waiting:
+        return None
+    nxt = waiting[0]
+    return {
+        'match_id': nxt.id,
+        'round_label': _round_label(nxt),
+        'home': _side(nxt.participant_1, nxt.score_p1, nxt.penalties_p1, request),
+        'away': _side(nxt.participant_2, nxt.score_p2, nxt.penalties_p2, request),
+    }
+
+
+def for_tournament(tournament, request):
+    """What the public overlay feed carries under `on_air`, when the page was
+    opened with no broadcast beside it (inbox 670: a design wired to the match
+    on air showed nothing, because only the studio feed had this block).
+
+    The newest live broadcast of the tournament decides what is on air; with
+    none, the first station that has a match being played, else the first
+    with one waiting. Inside a broadcast the studio feed replaces this."""
+    from .models import BroadcastSession, TournamentStation
+    session = (BroadcastSession.objects.filter(tournament=tournament, status='live')
+               .order_by('-id').first())
+    if session is not None:
+        found = block(session, request)
+        if found.get('match') is not None:
+            return found
+    for station in TournamentStation.objects.filter(tournament=tournament).order_by('position', 'id'):
+        here = BracketMatch.objects.filter(tournament=tournament, station=station.name)
+        playing = here.filter(status='in_progress').order_by(*BracketMatch.SCHEDULE_ORDER).first()
+        if playing is not None:
+            return _describe(station.name, playing, request)
+    for station in TournamentStation.objects.filter(tournament=tournament).order_by('position', 'id'):
+        here = BracketMatch.objects.filter(tournament=tournament, station=station.name)
+        waiting = here.filter(status='scheduled').order_by(*BracketMatch.SCHEDULE_ORDER).first()
+        if waiting is not None:
+            return _describe(station.name, waiting, request)
+    return {'station': '', 'match': None, 'next': None}
+
+
 def block(session, request):
     """What the feed carries under `on_air`. None when nothing is on air."""
     match = resolve(session)
@@ -53,11 +108,19 @@ def block(session, request):
         return {
             'station': session.on_air_station.name if session.on_air_station_id else '',
             'match': None,
+            'next': None,
         }
+    return _describe(session.on_air_station.name if session.on_air_station_id else (match.station or ''),
+                     match, request)
+
+
+def _describe(station, match, request):
     return {
-        'station': session.on_air_station.name if session.on_air_station_id else (match.station or ''),
+        'station': station,
+        'next': _next_after(match, request),
         'match': {
             'match_id': match.id,
+            'round_label': _round_label(match),
             'round_number': match.round_number,
             'match_number': match.match_number,
             'status': match.status,
@@ -77,5 +140,7 @@ def stamp(data):
     if not data or not data.get('match'):
         return 'none:%s' % ((data or {}).get('station') or '')
     m = data['match']
-    return '%s:%s:%s-%s:%s-%s' % (m['match_id'], m['status'], m['home']['score'], m['away']['score'],
-                                  m['home']['penalties'], m['away']['penalties'])
+    nxt = data.get('next') or {}
+    return '%s:%s:%s-%s:%s-%s:%s' % (m['match_id'], m['status'], m['home']['score'], m['away']['score'],
+                                     m['home']['penalties'], m['away']['penalties'],
+                                     nxt.get('match_id') or '')

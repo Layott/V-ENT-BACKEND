@@ -1034,6 +1034,19 @@ def live_matches_for(tournament, limit=LIVE_ROWS):
     return out
 
 
+def _prize_pool_label(tournament):
+    """The prize pool as a graphic prints it, or ''."""
+    from .money import amount_label
+    rows = list(tournament.prize_distributions.all()) if tournament.pk else []
+    code = (tournament.prize_currency or 'VC').upper()
+    typed = [r.amount_original for r in rows
+             if r.amount_original is not None and (r.currency or 'VC').upper() == code]
+    if typed and code != 'VC':
+        return amount_label(sum(typed), code)
+    coins = sum((r.prize or 0) for r in rows)
+    return amount_label(coins, 'VC') if coins else ''
+
+
 @api_view(['GET'])
 def overlay_feed(request, tournament_id):
     from . import match_shape
@@ -1136,7 +1149,9 @@ def overlay_feed(request, tournament_id):
     battle_royale, br_stamp = battle_royale_for(tournament, logos)
 
     from . import knockout_feed
+    from . import on_air as on_air_rules
     knockout = knockout_feed.block(tournament, request)
+    on_air_data = on_air_rules.for_tournament(tournament, request)
 
     # The bracket drawn from its seats, and the one list of what happened
     # (P1e). Both are public facts; the list never says who recorded a result.
@@ -1150,6 +1165,10 @@ def overlay_feed(request, tournament_id):
             'slug': tournament.slug,
             'game': getattr(tournament.tournament_game, 'game_title', ''),
             'logo': _url(request, tournament.tournament_logo),
+            'banner': _url(request, tournament.tournament_banner),
+            # The prize as the organiser announced it ("₦500,000"), for a
+            # design wired to the prize pool.
+            'prize_pool': _prize_pool_label(tournament),
             'starts_at': tournament.start_date_and_time,
             # Where it is being played. Under the same name the event feed
             # already answers to, so a graphic that draws a venue does not have
@@ -1187,6 +1206,9 @@ def overlay_feed(request, tournament_id):
         # halves, today's results, places with prizes and who goes through,
         # the champion and the MVP. See knockout_feed.py.
         'knockout': knockout,
+        # The match on air, and the one behind it, for a design wired to the
+        # score and the players (inbox 670). A broadcast's own feed replaces it.
+        'on_air': on_air_data,
         # What happened, newest first: results (and whether each still
         # stands), stages started and finished, places sent, the winner.
         'happenings': happened,
@@ -1230,7 +1252,8 @@ def overlay_feed(request, tournament_id):
             rivalry_stamp,
             run_stamp) + ('-' + br_stamp if br_stamp else '')
         + '-%s-%s' % (_bracket_stamp(bracket), happenings.stamp(tournament))
-        + '-' + knockout_feed.stamp(knockout),
+        + '-' + knockout_feed.stamp(knockout)
+        + '-' + on_air_rules.stamp(on_air_data),
     }, 'message': ''})
 
 
