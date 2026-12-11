@@ -62,6 +62,43 @@ def registration_closed(tournament, now=None):
     return None
 
 
+def holds_invitation(user, tournament, team_id=None):
+    """True when `user` holds a live invitation to this tournament: pending or
+    accepted, addressed to them, to their email, or to a team they own (the
+    one named by `team_id` when the door gives one)."""
+    if user is None:
+        return False
+    from .models import TournamentInvitation
+    who = Q(user_id=user.user_id)
+    email = (getattr(user, 'email', '') or '').strip()
+    if email:
+        who |= Q(email__iexact=email, user__isnull=True)
+    teams = Q(team__team_owner_id=user.user_id)
+    if team_id:
+        teams &= Q(team_id=team_id)
+    return TournamentInvitation.objects.filter(
+        tournament=tournament,
+        status__in=(TournamentInvitation.PENDING, TournamentInvitation.ACCEPTED),
+    ).filter(who | teams).exists()
+
+
+def registration_closed_for(tournament, user, now=None, team_id=None):
+    """`registration_closed`, for one viewer. A person holding an invitation
+    (pending or accepted) may still register after the close DATE, until the
+    tournament starts. A status the organiser or the draw set (closed, live,
+    over) and the opening date are unchanged. Every door and the viewer's
+    `register` action ask this, so they cannot disagree (inbox 671)."""
+    why = registration_closed(tournament, now)
+    if why != 'REGISTRATION_CLOSED':
+        return why
+    start = tournament.start_date_and_time
+    if start is not None and _now(now) >= start:
+        return why
+    if holds_invitation(user, tournament, team_id):
+        return None
+    return why
+
+
 def _capacity_left(tournament):
     capacity = tournament.max_number_of_teams or tournament.player_size or 0
     if not capacity:
@@ -103,7 +140,7 @@ def _row(action, deadline=None, opens_at=None, match=None, registration=None,
 
 def _register(user, tournament, now):
     from .access import plays_in, role_of
-    if registration_closed(tournament, now) or not _capacity_left(tournament):
+    if registration_closed_for(tournament, user, now) or not _capacity_left(tournament):
         return []
     if user is not None and (role_of(user, tournament) in ('organiser', 'admin')
                              or plays_in(user, tournament)):

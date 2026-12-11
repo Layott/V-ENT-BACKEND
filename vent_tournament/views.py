@@ -402,7 +402,9 @@ def join_tournament(request):
         # The close date was on every screen and enforced by nothing: "closes
         # Friday" took entries on Saturday. next_actions reads the same rule,
         # so the button and this door cannot disagree.
-        if next_actions.registration_closed(tournament) == 'REGISTRATION_CLOSED':
+        # A person holding an invitation may still enter until it starts.
+        if next_actions.registration_closed_for(
+                tournament, user, team_id=team_id) == 'REGISTRATION_CLOSED':
             return Response({'status': 'error', 'code': 'REGISTRATION_CLOSED',
                              'message': 'Registration has closed for this tournament',
                              'data': {'closes_at': tournament.registration_closes_at}},
