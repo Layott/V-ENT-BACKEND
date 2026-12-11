@@ -341,5 +341,12 @@ def registrations(request, tournament_id):
     with transaction.atomic():
         rows.update(status=new_status)
 
+    # The welcome goes to each entrant the moment they are let in (inbox 663).
+    # Once per registration, so accepting somebody twice sends nothing more.
+    if new_status == 'confirmed':
+        from .welcome import welcome_registration
+        for registration in rows.select_related('tournament', 'user', 'team__team_owner'):
+            welcome_registration(registration)
+
     return _ok({'updated': rows.count(), 'status': new_status},
                'Accepted.' if decision == 'accept' else 'Declined.')

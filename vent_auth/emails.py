@@ -796,6 +796,29 @@ def send_tournament_announcement(to_address, *, tournament, subject, body):
     )
 
 
+def send_tournament_welcome(user, tournament, *, message):
+    """The welcome an entrant gets when their place is confirmed (inbox 663).
+
+    `message` is the organiser's own words or the default sentence, decided
+    once in vent_tournament/welcome.py. Plain, no tracking.
+    """
+    subject = 'Welcome to %s' % tournament.tournament_title
+    return _send(
+        user.email,
+        subject,
+        'tournament_welcome.html',
+        {
+            'subject': subject,
+            'name': _first_name(user),
+            'body': message,
+            'tournament': tournament.tournament_title,
+            'preheader': (message or '')[:120],
+            'tournament_url': '%s/tournaments/%s' % (
+                APP_URL, tournament.slug or tournament.tournament_id),
+        },
+    )
+
+
 def send_discord_reconnect(user, typed_handle, intro, body):
     """Ask somebody to reconnect a Discord handle that was typed in by hand.
 

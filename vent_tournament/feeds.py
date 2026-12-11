@@ -302,6 +302,8 @@ def qualify(line, rows):
                 reg.save(update_fields=['qualified_via', 'source_place', 'decline_until'])
             _tell(reg, line, place, until)
             _reward(line, reg)
+            from .welcome import welcome_registration
+            welcome_registration(reg)
             out.append(dict(row, registration_id=reg.id, reused=reused))
             continue
         source_reg = TournamentRegistration.objects.select_related('user', 'team').get(
@@ -318,6 +320,8 @@ def qualify(line, rows):
             reg.save(update_fields=['qualified_via', 'source_place', 'decline_until'])
         _tell(reg, line, place, until)
         _reward(line, reg)
+        from .welcome import welcome_registration
+        welcome_registration(reg)
         out.append(dict(row, registration_id=reg.id, source_registration_id=source_reg.id,
                         reused=reused))
     return out
