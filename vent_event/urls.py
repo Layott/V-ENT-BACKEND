@@ -52,7 +52,7 @@ from .views_vendors import (
 )
 from .views_promos import (
     event_referrals, event_referral_detail, event_promos, event_promo_detail,
-    event_managers, event_manager_detail, my_events,
+    event_managers, event_manager_detail, my_events, event_access,
 )
 from .views_linking import (
     event_tournaments, linkable_tournaments, link_tournament, unlink_tournament,
@@ -321,6 +321,9 @@ urlpatterns = [
     path("<str:event_id>/promos/", event_promos, name="event_promos"),
     path("<str:event_id>/promos/<int:promo_id>/", event_promo_detail, name="event_promo_detail"),
     path("<str:event_id>/managers/", event_managers, name="event_managers"),
+    # What the viewer may do here (inbox 692): 200 to everybody, flags false
+    # for a stranger, so the event page shows a helper their way in.
+    path("<str:event_id>/access/", event_access, name="event_access"),
     path("<str:event_id>/managers/<int:manager_id>/", event_manager_detail, name="event_manager_detail"),
 
     # Who reached the payment page and never paid, and the one reminder

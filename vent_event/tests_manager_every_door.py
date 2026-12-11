@@ -118,6 +118,7 @@ PUBLIC = {
     '<str:event_id>/managers/',           # answers 200 with can_add false
     '<str:event_id>/announcements/',      # what was sent is public information
     '<str:event_id>/games/',              # party games: reading is public (inbox 434)
+    '<str:event_id>/access/',             # every flag false for a stranger (inbox 692)
 }
 
 ADMITTED = (200, 201, 204, 400, 404, 405, 409, 415, 422)
