@@ -1195,13 +1195,20 @@ def head_to_head_for(tournament, groups):
         if r is None:
             return {'registration_id': registration_id, 'group': None, 'group_name': None,
                     'place': None, 'record': None, 'logo': '', 'picture': None, 'name': '', 'tag': ''}
+        # The GROUP STAGE record, never a league or player record. `won`,
+        # `drawn`, `lost` are the same numbers as `wins`, `draws`, `losses`,
+        # under the names the overlays read. `group_record` is the same dict.
+        rec = {k: r[k] for k in (
+            'played', 'wins', 'draws', 'losses', 'goals_for', 'goals_against',
+            'goal_difference', 'points', 'qualifying')}
+        rec.update({'won': r['wins'], 'drawn': r['draws'], 'lost': r['losses'],
+                    'group': r['group'], 'group_number': r['group'], 'place': r['place']})
         return {
             'registration_id': registration_id, 'name': r['name'], 'tag': r['tag'],
             'handle': r['handle'], 'logo': r['logo'], 'picture': r['picture'],
-            'group': r['group'], 'group_name': r['group_name'], 'place': r['place'],
-            'record': {k: r[k] for k in (
-                'played', 'wins', 'draws', 'losses', 'goals_for', 'goals_against',
-                'goal_difference', 'points', 'qualifying')},
+            'group': r['group'], 'group_number': r['group'],
+            'group_name': r['group_name'], 'place': r['place'],
+            'record': rec, 'group_record': rec,
         }
 
     out = []
@@ -1213,6 +1220,7 @@ def head_to_head_for(tournament, groups):
                                       ).order_by('round_number', 'match_number'):
             earlier = met.get(frozenset((m.participant_1_id, m.participant_2_id)))
             out.append({
+                'match_id': m.id,
                 'match': {'match_id': m.id, 'stage_id': stage.id, 'stage': stage.label,
                           'round_number': m.round_number, 'match_number': m.match_number,
                           'bracket_side': m.bracket_side, 'status': m.status},

@@ -93,6 +93,7 @@ class HeadToHeadTests(TestCase):
                   for g in data['groups'][0]['groups'] for r in g['rows']}
         for entry in h2h:
             self.assertEqual(entry['match']['stage'], 'Knockout')
+            self.assertEqual(entry['match_id'], entry['match']['match_id'])
             for side in entry['sides']:
                 group, row = by_reg[side['registration_id']]
                 self.assertEqual(side['group'], group)
@@ -100,6 +101,14 @@ class HeadToHeadTests(TestCase):
                 self.assertEqual(side['record']['points'], row['points'])
                 self.assertEqual(side['record']['goal_difference'], row['goal_difference'])
                 self.assertEqual(side['record']['played'], 3)
+                # The names the overlays read, from the group stage (not zeros).
+                for rec in (side['record'], side['group_record']):
+                    self.assertEqual((rec['won'], rec['drawn'], rec['lost']),
+                                     (row['wins'], row['draws'], row['losses']))
+                    self.assertEqual((rec['goals_for'], rec['goals_against']),
+                                     (row['goals_for'], row['goals_against']))
+                    self.assertEqual((rec['group_number'], rec['place']), (group, row['position']))
+                self.assertEqual(side['group_number'], group)
                 self.assertIn('logo', side)
             # The cross keeps group-mates apart in round one, so nobody met.
             a, b = (s['registration_id'] for s in entry['sides'])
