@@ -322,6 +322,9 @@ def squad_enter(request, tournament_id, squad_id):
     if not made and registration.status != 'confirmed':
         registration.status = 'confirmed'
         registration.save(update_fields=['status'])
+    # A squad has no account of its own, so this is a no-op unless it has one.
+    from .welcome import welcome_registration
+    welcome_registration(registration)
     return _ok({'squad': serialize_squad(squad, request), 'added': made},
                'In the tournament.' if made else 'Already in the tournament.')
 
@@ -389,6 +392,10 @@ def entrants(request, tournament_id):
         if not made and registration.status != 'confirmed':
             registration.status = 'confirmed'
             registration.save(update_fields=['status'])
+
+    # Welcome them, once, whether they were just added or just confirmed.
+    from .welcome import welcome_registration
+    welcome_registration(registration)
 
     # Already in is not an error. An organiser pasting a list twice should be
     # told what is true, not shown a red box.

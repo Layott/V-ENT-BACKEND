@@ -120,6 +120,25 @@ class JoinWelcomeTests(TestCase):
         self.assertEqual(res.status_code, 201, res.content)
         self.assertTrue(TournamentRegistration.objects.filter(user=self.player).exists())
 
+    def test_a_failed_send_is_tried_again_at_the_next_confirmation(self):
+        from unittest import mock
+        with mock.patch('vent_auth.emails._send', side_effect=RuntimeError('smtp down')):
+            self.join()
+        reg = TournamentRegistration.objects.get(user=self.player)
+        self.assertIsNone(reg.welcomed_at)
+        from .welcome import welcome_registration
+        self.assertTrue(welcome_registration(reg))
+        self.assertEqual(len(self.welcome_mail()), 1)
+
+    def test_an_organiser_direct_add_welcomes_the_player_once(self):
+        url = '/tournament/%s/entrants/' % self.t.tournament_id
+        for _ in range(2):
+            res = self.client.post(url, data={'username': self.player.username},
+                                   content_type='application/json', **self.owner_auth)
+            self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual(self.welcomes(self.player).count(), 1)
+        self.assertEqual(len(self.welcome_mail()), 1)
+
     # ---------------------------------------------------------- the edit
 
     def edit(self, body, auth):

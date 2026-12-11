@@ -86,4 +86,12 @@ def welcome_registration(registration):
     except Exception:                                           # noqa: BLE001
         logger.exception('join welcome failed for registration %s',
                          getattr(registration, 'pk', None))
+        # Give the claim back, so a failed send can be tried again at the next
+        # confirmation instead of being lost for good.
+        try:
+            from .models import TournamentRegistration
+            TournamentRegistration.objects.filter(
+                pk=registration.pk).update(welcomed_at=None)
+        except Exception:                                       # noqa: BLE001
+            logger.exception('could not release the welcome claim')
         return False
