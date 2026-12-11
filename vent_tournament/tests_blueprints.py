@@ -523,3 +523,17 @@ class RepeatFromTournamentTests(TestCase):
         res = client_for(self.other).delete(self.at(token))
         self.assertEqual(res.status_code, 404)
         self.assertEqual(TournamentBlueprint.objects.get(token=token).every, 'week')
+
+
+class SwitchOnFromNoScheduleTests(RepeatFromTournamentTests):
+    def test_none_blueprint_switched_to_a_pattern_starts_after_the_tournament(self):
+        bp = a_blueprint(self.owner, self.t, every='none', first_start=None)
+        res = client_for(self.owner).patch(
+            '/tournament/blueprints/%s/' % bp.token,
+            {'every': 'week', 'after_tournament': True}, format='json')
+        self.assertEqual(res.status_code, 200, res.content[:300])
+        row = res.json()['data']['blueprint']
+        self.assertEqual(when_of(row['first_start']), self.t.start_date_and_time + timedelta(days=7))
+        res = client_for(self.owner).patch('/tournament/blueprints/%s/' % bp.token,
+                                           {'every': 'month'}, format='json')
+        self.assertEqual(res.status_code, 200)

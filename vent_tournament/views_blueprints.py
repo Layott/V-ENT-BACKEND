@@ -225,6 +225,13 @@ def blueprint_detail(request, blueprint_ref):
         values['tournament'] = source
     every = values.get('every', bp.every)
     first_start = values['first_start'] if 'first_start' in values else bp.first_start
+    if (first_start is None and every != 'none' and bp.tournament_id
+            and inputs.read_bool(request.data, 'after_tournament')):
+        # Switching a blueprint that had no schedule onto a real pattern, from
+        # Manage: begin one step after the tournament, as the create door does.
+        first_start = blueprints.first_after_source(
+            bp.tournament, every, values.get('timezone', bp.timezone))
+        values['first_start'] = first_start
     problem = _schedule_problem(every, first_start, changed_start='first_start' in values)
     if problem:
         return problem

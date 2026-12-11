@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('vent_tournament', '0091_join_welcome'),
+        ('vent_tournament', '0092_overlay_short_name'),
     ]
 
     operations = [
