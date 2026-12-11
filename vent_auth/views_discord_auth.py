@@ -257,5 +257,8 @@ def discord_signin_callback(request):
         logger.exception('discord signup failed')
         return _finish('failed')
 
+    from .welcome_new_account import welcome_new_account
+    welcome_new_account(user)
+
     return _finish('created', _sign_in(user, request, created=True),
                    user.username)

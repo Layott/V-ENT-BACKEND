@@ -23,6 +23,7 @@ from . import bot_check
 from .models import Users, UserProfile, UserWallet, VerificationToken, WaitlistReservation
 from .serializers import UserSerializer
 from . import emails
+from .welcome_new_account import welcome_new_account
 from .views_helpers import (
     normalize_username,
     username_problem,
@@ -170,6 +171,7 @@ def signup(request):
             claim_pending(user)
         except Exception:
             pass
+        welcome_new_account(user)
         return Response({"status": "success", "message": "Account created successfully (email verification bypassed in debug mode)"}, status=status.HTTP_200_OK)
 
     try:
@@ -247,6 +249,7 @@ def verify_token_3(request, *args, **kwargs):
                 if not UserWallet.objects.filter(user=user).exists():
                     create_user_wallet(user=user)
 
+                welcome_new_account(user)
                 return Response({"status": "success", "message": "Verification successful! Your account is now activated."}, status=status.HTTP_200_OK)
         else:
             return Response({ 'code': 'INVALID_EXPIRED_TOKEN',"status": "error", "message": "Invalid or expired token."}, status=status.HTTP_400_BAD_REQUEST)
@@ -698,7 +701,7 @@ def save_username(request):
     # The old welcome mail pointed its header and footer images at
     # vermillionent.pythonanywhere.com, a host that no longer exists, so every
     # new user's first email arrived with two broken images in it.
-    if emails.send_welcome(email.strip().lower(), name=username):
+    if welcome_new_account(user, email_to=email.strip().lower(), name=username):
         return Response({"status": "success", "message": "Username saved successfully"}, status=status.HTTP_200_OK)
     else:
         return Response({ 'code': 'FAILED_SEND_WELCOME_EMAIL',"status": "error", "message": "Failed to send welcome email"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

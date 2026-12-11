@@ -14,6 +14,7 @@ from dj_rest_auth.registration.views import SocialLoginView
 
 from .geo import record_login, refresh_daily_location
 from . import emails
+from .welcome_new_account import welcome_new_account
 from .models import Users, UserProfile, UserWallet
 from .views_helpers import (
     generate_session_token,
@@ -196,6 +197,7 @@ def social_auth(request):
         user.save(update_fields=['login_session_token', 'login_session_created_at'])
 
         refresh_daily_location(user, request)
+        welcome_new_account(user)
 
         return Response({
             "status": "success",
