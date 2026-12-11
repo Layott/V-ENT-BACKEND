@@ -611,6 +611,17 @@ CATCHERS = [
      'nothing polls the API with no backoff',
      FRONTEND, ['node', 'scripts/check-pollers.mjs'], True),
 
+    # A DateField hands onChange { target: { value } }; a caller that stores the
+    # argument as the value broke the Cup's edit page (inbox 675, the second
+    # time). Inbox 696.
+    ('datefield',
+     'every DateField caller reads e.target.value',
+     FRONTEND, ['node', 'scripts/check-datefield.mjs'], True),
+
+    ('datefield self-test',
+     'the DateField check catches the 675 shape and passes the right ones',
+     FRONTEND, ['node', 'scripts/check-datefield.mjs', '--self-test'], True),
+
     ('quiet refresh',
      'no quiet refresh wipes a refusal off the screen',
      FRONTEND, ['node', 'scripts/check-quiet-refresh.mjs'], True),

@@ -663,8 +663,11 @@ class CircuitLineTests(TestCase):
         self.assertTrue(all(m.status == 'confirmed' and m.entry_fee_paid and m.decline_until for m in made))
         self.assertEqual({r['registration_id'] for r in line.sent}, {m.id for m in made})
         self.assertIsNotNone(line.fired_at)
-        note = Notification.objects.filter(user=self.players[0]).latest('pk')
-        self.assertIn('Naija FC Season 1', note.body)
+        # Since the join welcome (BE #360, 11 December 2026) a confirmed place
+        # also says "You are in", after this notice: look for the line's own
+        # notice among the player's, not at the newest one.
+        bodies = list(Notification.objects.filter(user=self.players[0]).values_list('body', flat=True))
+        self.assertEqual(sum('Naija FC Season 1' in b for b in bodies), 1, bodies)
 
     def test_refused_by_name(self):
         from vent_tournament import feeds
