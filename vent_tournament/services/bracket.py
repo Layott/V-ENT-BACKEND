@@ -465,6 +465,21 @@ def _seed_slots(ordered, bracket_size):
     return [padded[pos - 1] for pos in positions]
 
 
+# The knockouts whose first round is `_seed_slots` of the order they are
+# drawn in: single elimination (every place too) and double elimination.
+SEEDED_KNOCKOUTS = ('single_elimination', 'double_elimination')
+
+
+def first_round_pairs(ordered):
+    """Round one of a knockout drawn from `ordered` (best seed first), seated
+    exactly as the generators seat it: [[a, b], ...] in bracket order, None
+    where a side gets a bye. The one place a screen learns who would meet
+    whom before anything is drawn (inbox 705, placing by hand)."""
+    ordered = list(ordered)
+    slots = _seed_slots(ordered, next_power_of_2(len(ordered)))
+    return [[slots[2 * m], slots[2 * m + 1]] for m in range(len(slots) // 2)]
+
+
 def _threshold(settings, bracket_size):
     """The stage's threshold, refused when the bracket is too small for it.
 

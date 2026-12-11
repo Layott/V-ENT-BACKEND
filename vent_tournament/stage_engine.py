@@ -138,6 +138,63 @@ def entrants_and_lower(stage, seed_strategy='registration', manual_order=None):
     return ordered, lower
 
 
+def first_round_preview(stage):
+    """Who would meet whom in round one of `stage`, a knockout not drawn yet,
+    from what the lines into it would send now (inbox 705: the organiser
+    places them by hand, and sees the pairs before sending). Read the same
+    way the fed half of `entrants_and_lower` reads it (lines in order, the
+    lower side apart, anybody seeded straight in at the front) and seated by
+    `bracket.first_round_pairs`, the generators' own seating, so the pairs
+    shown are the pairs drawn.
+
+    [[{registration_id, name} or None, ...], ...] in bracket order, None for a
+    bye; or None where nothing honest can be shown: not a seeded knockout,
+    drawn already (or drawn early, its seats waiting), placed at random, or
+    fed by a link whose people are not known yet."""
+    from . import feeds, progressions
+    from .models import TournamentRegistration
+    from .services import bracket
+    if stage is None or stage.drawn_at is not None or stage.matches.exists():
+        return None
+    if stage.format not in bracket.SEEDED_KNOCKOUTS or (stage.placement or 'cross') == 'random':
+        return None
+    feeding = progressions.incoming(stage)
+    if not feeding:
+        return None
+    carried, names = [], {}
+    for line in feeding:
+        if line.side == 'losers':
+            continue
+        if line.fired_at is not None:
+            rows = line.sent or []
+        elif feeds.is_feed(line) or line.source is None or line.source.drawn_at is None:
+            # A feed registers its qualifiers here only as it sends, and a
+            # stage not drawn has nobody to send.
+            return None
+        else:
+            rows = progressions.sending(line)
+        for row in rows:
+            if row.get('registration_id'):
+                rid = int(row['registration_id'])
+                carried.append(rid)
+                names.setdefault(rid, row.get('name') or '')
+    direct = [int(i) for i in (stage.direct_entrants or [])]
+    regs = {r.id: r for r in TournamentRegistration.objects.filter(
+        id__in=carried + direct).select_related('user', 'team')}
+    ordered = [i for i in carried if i in regs]
+    if direct:
+        front = [i for i in direct if i in regs and regs[i].status == 'confirmed']
+        ordered = front + [i for i in ordered if i not in set(direct)]
+    if len(ordered) < 2:
+        return None
+
+    def side(rid):
+        if rid is None:
+            return None
+        return {'registration_id': rid, 'name': names.get(rid) or _name(regs[rid])}
+    return [[side(a), side(b)] for a, b in bracket.first_round_pairs(ordered)]
+
+
 # ---------------------------------------------------------------------------
 # Drawing
 # ---------------------------------------------------------------------------
