@@ -2086,6 +2086,11 @@ class TournamentOverlay(models.Model):
     # because this column appeared.
     options = models.JSONField(default=dict, blank=True)
 
+    # The permanent short address: /overlay/<owner-slug>/<short_name>/ (inbox
+    # 679). Set once when the overlay is created and never recomputed, so the
+    # URL in an OBS scene never changes. Unique among its owner's overlays.
+    short_name = models.CharField(max_length=64, blank=True, default='', db_index=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     created_by = models.ForeignKey(
@@ -2110,6 +2115,17 @@ class TournamentOverlay(models.Model):
             if kwargs.get('update_fields') is not None:
                 kwargs['update_fields'] = list(
                     set(kwargs['update_fields']) | {'token'})
+        if not self.short_name:
+            from .overlay_names import pick
+            siblings = TournamentOverlay.objects.filter(
+                tournament_id=self.tournament_id, event_id=self.event_id)
+            if self.pk:
+                siblings = siblings.exclude(pk=self.pk)
+            self.short_name = pick(
+                self.name, siblings.values_list('short_name', flat=True))
+            if kwargs.get('update_fields') is not None:
+                kwargs['update_fields'] = list(
+                    set(kwargs['update_fields']) | {'short_name'})
         super().save(*args, **kwargs)
 
 

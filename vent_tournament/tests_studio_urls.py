@@ -233,8 +233,9 @@ class UploadedOverlayAddressTests(TestCase):
 
     def test_the_address_carries_the_tournament_and_the_overlay_name(self):
         url = self.url_of()
-        self.assertIn('/overlay/%s/score-bar/%s/'
-                      % (self.tournament.slug, self.overlay.token), url)
+        # The short permanent address (inbox 679): no token in it.
+        self.assertIn('/overlay/%s/score-bar/' % self.tournament.slug, url)
+        self.assertNotIn(self.overlay.token, url)
         # The extension is an artefact of how the file arrived, not a name.
         self.assertNotIn('.html', url)
 
@@ -262,15 +263,18 @@ class UploadedOverlayAddressTests(TestCase):
                               % self.tournament.slug)
         self.assertEqual(res.status_code, 404)
 
-    def test_the_address_follows_a_rename(self):
+    def test_the_address_never_changes_on_a_rename(self):
+        # CEO, inbox 679: the URL in an OBS scene never changes.
         self.overlay.name = 'Lower third.html'
         self.overlay.save()
-        self.assertIn('/lower-third/', self.url_of())
+        self.assertIn('/score-bar/', self.url_of())
+        self.assertNotIn('/lower-third/', self.url_of())
 
     def test_a_name_that_slugifies_to_nothing_still_makes_an_address(self):
         self.overlay.name = '...html'
         self.overlay.save()
         url = self.url_of()
         self.assertIn('/overlay/', url)
-        self.assertIn(self.overlay.token, url)
         self.assertNotIn('//overlay', url.replace('https://', ''))
+        from vent_tournament.overlay_names import pick
+        self.assertEqual(pick('!!!.html', []), 'overlay')
