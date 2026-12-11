@@ -182,6 +182,85 @@ def player_pictures(owner, kind, request):
     return out
 
 
+def load_picture_book(user_ids, request):
+    """Every picture source for these people, read in two queries.
+
+    `gallery`: {user pk: [url, ...]} the player's RELEASED esports pictures,
+    newest first. A row counts only through `UserGallery.is_released` (kind
+    esports AND a released_at): an esports row with no released_at was never
+    released and is never used. `profile`: {user pk: url} their profile picture.
+    """
+    from vent_auth.models import UserGallery, UserProfile
+
+    ids = {i for i in user_ids if i}
+    gallery, profile = {}, {}
+    if not ids:
+        return {'gallery': gallery, 'profile': profile, 'ids': ids}
+    rows = (UserGallery.objects
+            .filter(user_id__in=ids, kind=UserGallery.KIND_ESPORTS, released_at__isnull=False)
+            .exclude(image='').order_by('-date_added', '-id'))
+    for row in rows:
+        if row.is_released:
+            url = _url(request, row.image)
+            if url:
+                gallery.setdefault(row.user_id, []).append(url)
+    for row in UserProfile.objects.filter(user_id__in=ids).only('user_id', 'profile_picture'):
+        url = _url(request, row.profile_picture)
+        if url:
+            profile[row.user_id] = url
+    book = {'gallery': gallery, 'profile': profile, 'ids': ids}
+    if request is not None:
+        # One book per request: every later caller (side_identity in the
+        # knockout feed, the group tables) finds it here instead of asking the
+        # database again for each person.
+        try:
+            request._vent_picture_book = book
+        except Exception:
+            pass
+    return book
+
+
+def player_picture_urls(user, studio_shots, request, book=None):
+    """The ordered pictures of one player: the one place the order is decided.
+
+    1. the studio's own pictures of them for this tournament, newest first (an
+       explicit choice by whoever runs it);
+    2. their released esports gallery pictures, newest first (the player's own
+       picture for organisers to use, CEO inbox 662);
+    3. their profile picture.
+    Absolute URLs. `studio_shots` is the list `player_pictures` holds for them.
+    """
+    if book is None:
+        shared = getattr(request, '_vent_picture_book', None)
+        book = (shared if shared is not None and user.pk in shared['ids']
+                else load_picture_book([user.pk], request))
+    out = list(studio_shots or [])
+    out += [u for u in book['gallery'].get(user.pk, []) if u not in out]
+    profile = book['profile'].get(user.pk)
+    if profile and profile not in out:
+        out.append(profile)
+    return out
+
+
+def picture_user_ids(registrations):
+    """The pk of every person these registrations put on the field."""
+    from vent_auth.models import TeamMembers
+    from .models import SquadMember
+    ids, team_ids, squad_ids = set(), set(), set()
+    for reg in registrations:
+        if reg.squad_id:
+            squad_ids.add(reg.squad_id)
+        elif reg.team_id:
+            team_ids.add(reg.team_id)
+        elif reg.user_id:
+            ids.add(reg.user_id)
+    if team_ids:
+        ids.update(TeamMembers.objects.filter(team_id__in=team_ids).values_list('user_id', flat=True))
+    if squad_ids:
+        ids.update(SquadMember.objects.filter(squad_id__in=squad_ids).values_list('user_id', flat=True))
+    return ids
+
+
 def lineups_for(tournament):
     """Every EAFC lineup submitted for this tournament, by player.
 
@@ -232,7 +311,7 @@ def player_records(tournament):
     return out
 
 
-def _players_of(registration, request, extra=None, records=None):
+def _players_of(registration, request, extra=None, records=None, book=None):
     """The people a registration puts on the field.
 
     `extra` is the studio's own pictures of them, keyed by username, so a
@@ -253,16 +332,12 @@ def _players_of(registration, request, extra=None, records=None):
             user = member.user
             if user is None:
                 continue
-            profile = getattr(user, 'userprofile_set', None)
-            picture = None
-            if profile is not None:
-                first = profile.first()
-                picture = getattr(first, 'profile_picture', None) if first else None
-            shots = extra.get((user.username or '').lower(), [])
+            shots = player_picture_urls(user, extra.get((user.username or '').lower(), []),
+                                        request, book)
             out.append({
                 'ign': user.username,
                 'id': str(user.user_id),
-                'img': _url(request, picture) or (shots[0] if shots else None),
+                'img': shots[0] if shots else None,
                 'pictures': shots,
                 'record': records.get((user.username or '').lower())
                           or {'played': 0, 'won': 0, 'drawn': 0, 'lost': 0, 'goals_for': 0, 'goals_against': 0},
@@ -287,18 +362,14 @@ def _players_of(registration, request, extra=None, records=None):
             user = row.user
             if user is None:
                 continue
-            profile = getattr(user, 'userprofile_set', None)
-            picture = None
-            if profile is not None:
-                first = profile.first()
-                picture = getattr(first, 'profile_picture', None) if first else None
-            shots = extra.get((user.username or '').lower(), [])
+            shots = player_picture_urls(user, extra.get((user.username or '').lower(), []),
+                                        request, book)
             out.append({
                 'ign': user.username,
                 'id': str(user.user_id),
                 # The profile picture, or the studio's own if the player
                 # never uploaded one.
-                'img': _url(request, picture) or (shots[0] if shots else None),
+                'img': shots[0] if shots else None,
                 'pictures': shots,
                 # A club's player represents that club. Carried on every player
                 # row and not only on a squad's, because a name that is present
@@ -314,11 +385,13 @@ def _players_of(registration, request, extra=None, records=None):
 
     if registration.user_id:
         user = registration.user
+        pics = player_picture_urls(user, extra.get((user.username or '').lower(), []),
+                                   request, book)
         return [{
             'ign': user.username,
             'id': str(user.user_id),
-            'img': '',
-            'pictures': [],
+            'img': (pics[0] if pics else ''),
+            'pictures': pics,
             # Entering alone, so they represent nobody but themselves.
             'record': records.get((user.username or '').lower())
                       or {'played': 0, 'won': 0, 'drawn': 0, 'lost': 0, 'goals_for': 0, 'goals_against': 0},
@@ -359,13 +432,13 @@ def side_identity(registration, request):
         # A player's own photo (B7): a one-on-one knockout's versus card and
         # scorebar show the two people playing. The profile picture the person
         # set, never a guessed address; none set reads as no picture.
-        from vent_auth.models import UserProfile
-        profile = UserProfile.objects.filter(user_id=user.pk).only('profile_picture').first()
-        picture = profile.profile_picture if profile is not None else None
+        # Through the one picture helper: a released esports picture, then
+        # the profile picture (CEO inbox 662).
+        pics = player_picture_urls(user, [], request)
         return {
             'tag': (user.username or '')[:6].upper(),
             'name': user.full_name or user.username,
-            'logo': _url(request, picture) if picture else '',
+            'logo': pics[0] if pics else '',
         }
     return None
 
@@ -949,7 +1022,7 @@ def battle_royale_for(tournament, logos):
     return {'enabled': True, 'stage': stage.label, 'rows': rows}, stamp
 
 
-def bracket_for(tournament):
+def bracket_for(tournament, request=None, shots=None, book=None):
     """Every drawn stage's matches, as the public bracket describes them (P1e).
 
     CEO, 16 October 2026: "i aprove the design". Section 14b: "Brackets on
@@ -976,7 +1049,33 @@ def bracket_for(tournament):
         if found:
             out.append({'stage_id': s.id, 'label': s.label, 'format': s.format,
                         'status': s.status, 'rounds': found})
+    _attach_pictures(tournament, out, request, shots, book)
+    # The match for third carries no marker of its own in the bracket rows (it
+    # is a winners-side match in the final's round that is not the final), so a
+    # graphic could not title it. Both its seats are fed by semi-final losers.
+    for stage in out:
+        for rnd in stage['rounds']:
+            for m in rnd['matches']:
+                kinds = [x['kind'] for x in m.get('slots') or []]
+                m['is_third_place'] = bool(
+                    not m['is_final'] and len(kinds) == 2 and set(kinds) == {'loser'})
     return out
+
+
+def _attach_pictures(tournament, bracket, request, shots=None, book=None):
+    """A `picture` on every bracket entrant, from the same `side_identity`
+    the teams list uses, so a name never shows without its image. Absolute
+    URL, or None when the side has none. Needs the request for absolute URLs;
+    without one (a caller with no request) pictures are None."""
+    entrants = [m[k] for stage in bracket for rnd in stage['rounds']
+                for m in rnd['matches'] for k in ('participant_1', 'participant_2', 'winner')
+                if m.get(k)]
+    regs = {r.id: r for r in TournamentRegistration.objects
+            .filter(id__in={e['registration_id'] for e in entrants})
+            .select_related('team', 'user', 'squad')}
+    for e in entrants:
+        e['picture'] = (side_picture(regs.get(e['registration_id']), request, shots, book)
+                        if request else None)
 
 
 def _bracket_stamp(bracket):
@@ -990,6 +1089,196 @@ def _bracket_stamp(bracket):
                 parts.append('%s:%s:%s:%s:%s:%s' % (
                     m['match_id'], m['status'], (m['participant_1'] or {}).get('registration_id'),
                     (m['participant_2'] or {}).get('registration_id'), m['score_p1'], m['score_p2']))
+    return _digest('|'.join(parts)) if parts else ''
+
+
+def side_picture(registration, request, shots=None, book=None):
+    """The one picture a graphic draws beside a name, or None.
+
+    A person entering alone: the first of `player_picture_urls` (studio, then
+    released esports, then profile). A team or squad: its logo. Absolute URL, built by the same
+    helpers as the rest of the feed.
+    """
+    if registration is None:
+        return None
+    if registration.user_id and not registration.team_id and not registration.squad_id:
+        pics = player_picture_urls(
+            registration.user, (shots or {}).get((registration.user.username or '').lower(), []),
+            request, book)
+        return pics[0] if pics else None
+    identity = side_identity(registration, request)
+    return (identity or {}).get('logo') or None
+
+
+def _group_name(number):
+    """"Group A" for group 1, as the bracket page and the console name it."""
+    return 'Group %s' % (chr(64 + number) if 1 <= number <= 26 else number)
+
+
+def groups_for(tournament, request, shots=None, book=None):
+    """Every drawn group stage's tables, for the group table graphic.
+
+    The rows come from `stage_engine.standings`, the one ranking function the
+    partner API and the site read, and are never re-sorted here, so a graphic
+    cannot show a different order from the page. A stage counts as a group
+    stage when its rows carry a group number (a plain league has none).
+    `qualifying` is the top `advances` places of each group, the stage's own
+    "through per group" setting, so the graphic can mark who is going through
+    without knowing the rule. Always a list, empty when there is no group stage.
+    """
+    from . import stage_engine
+
+    out = []
+    for stage in tournament.stages.order_by('order', 'id'):
+        if stage.drawn_at is None:
+            continue
+        rows = [r for r in stage_engine.standings(stage) if r.get('group')]
+        if not rows:
+            continue
+        regs = {r.id: r for r in TournamentRegistration.objects
+                .filter(id__in=[r['registration_id'] for r in rows])
+                .select_related('team', 'user', 'squad')}
+        through = stage.advances or 0
+        by_group = {}
+        for row in rows:
+            by_group.setdefault(row['group'], []).append(row)
+        tables = []
+        for number in sorted(by_group):
+            table = []
+            for position, row in enumerate(by_group[number], start=1):
+                identity = side_identity(regs.get(row['registration_id']), request) or {}
+                table.append({
+                    'place': position,
+                    'won': row['wins'],
+                    'drawn': row['draws'],
+                    'lost': row['losses'],
+                    'qualified': position <= through,
+                    'position': position,
+                    'registration_id': row['registration_id'],
+                    'tag': identity.get('tag', ''),
+                    'name': row['name'],
+                    'handle': row['handle'],
+                    'logo': identity.get('logo', ''),
+                    'picture': side_picture(regs.get(row['registration_id']), request, shots, book),
+                    'seed': row['seed'],
+                    'played': row['played'],
+                    'wins': row['wins'],
+                    'draws': row['draws'],
+                    'losses': row['losses'],
+                    'goals_for': row['goals_for'],
+                    'goals_against': row['goals_against'],
+                    'goal_difference': row['goal_difference'],
+                    'points': row['points'],
+                    'qualifying': position <= through,
+                })
+            tables.append({'group_number': number, 'name': _group_name(number), 'rows': table})
+        out.append({'stage_id': stage.id, 'label': stage.label, 'format': stage.format,
+                    'status': stage.status, 'through_per_group': through, 'groups': tables})
+    return out
+
+
+def flat_groups(group_stages):
+    """`groups` in the feed: one object per group, across every group stage,
+    `{group_number, name, stage_id, rows}` (what the group table overlays read).
+    The per-stage blocks stay available as `group_stages`."""
+    return [{'group_number': g['group_number'], 'name': g['name'],
+             'stage_id': block['stage_id'], 'rows': g['rows']}
+            for block in group_stages for g in block['groups']]
+
+
+def head_to_head_for(tournament, groups):
+    """For each knockout match with both sides known, each side's group stage
+    record and the result where the two already met in a group.
+
+    The records are the rows `groups_for` built (passed in, never recomputed),
+    so a head to head graphic and a group table cannot disagree. Only a
+    stage outside the group stages counts as a knockout; a match with an empty
+    seat is left out until both sides exist. Empty before the knockout is drawn.
+    """
+    from .models import BracketMatch
+
+    record = {}
+    group_stage_ids = set()
+    for block in groups:
+        group_stage_ids.add(block['stage_id'])
+        for g in block['groups']:
+            for r in g['rows']:
+                record[r['registration_id']] = dict(
+                    r, group=g['group_number'], group_name=g['name'], place=r['position'])
+    if not record:
+        return []
+
+    met = {}
+    for m in BracketMatch.objects.filter(
+            stage_id__in=group_stage_ids, group_number__isnull=False,
+            status__in=('completed', 'walkover_p1', 'walkover_p2'),
+            participant_1__isnull=False, participant_2__isnull=False):
+        met[frozenset((m.participant_1_id, m.participant_2_id))] = m
+
+    def side(registration_id):
+        r = record.get(registration_id)
+        if r is None:
+            return {'registration_id': registration_id, 'group': None, 'group_name': None,
+                    'place': None, 'record': None, 'logo': '', 'picture': None, 'name': '', 'tag': ''}
+        # The GROUP STAGE record, never a league or player record. `won`,
+        # `drawn`, `lost` are the same numbers as `wins`, `draws`, `losses`,
+        # under the names the overlays read. `group_record` is the same dict.
+        rec = {k: r[k] for k in (
+            'played', 'wins', 'draws', 'losses', 'goals_for', 'goals_against',
+            'goal_difference', 'points', 'qualifying', 'qualified')}
+        rec.update({'won': r['wins'], 'drawn': r['draws'], 'lost': r['losses'],
+                    'group': r['group'], 'group_number': r['group'], 'place': r['place']})
+        return {
+            'registration_id': registration_id, 'name': r['name'], 'tag': r['tag'],
+            'handle': r['handle'], 'logo': r['logo'], 'picture': r['picture'],
+            'group': r['group'], 'group_number': r['group'],
+            'group_name': r['group_name'], 'place': r['place'],
+            'record': rec, 'group_record': rec,
+        }
+
+    out = []
+    knockouts = [s for s in tournament.stages.order_by('order', 'id')
+                 if s.drawn_at and s.id not in group_stage_ids]
+    for stage in knockouts:
+        for m in stage.matches.filter(participant_1__isnull=False,
+                                      participant_2__isnull=False
+                                      ).order_by('round_number', 'match_number'):
+            earlier = met.get(frozenset((m.participant_1_id, m.participant_2_id)))
+            sides = [side(m.participant_1_id), side(m.participant_2_id)]
+            met_row = None
+            if earlier is not None:
+                score = {earlier.participant_1_id: earlier.score_p1,
+                         earlier.participant_2_id: earlier.score_p2}
+                met_row = {'stage': _group_name(earlier.group_number).upper(),
+                           'home': {'name': sides[0]['name'], 'score': score[m.participant_1_id]},
+                           'away': {'name': sides[1]['name'], 'score': score[m.participant_2_id]}}
+            out.append({
+                'home': sides[0], 'away': sides[1], 'met': met_row,
+                'match_id': m.id,
+                'match': {'match_id': m.id, 'stage_id': stage.id, 'stage': stage.label,
+                          'round_number': m.round_number, 'match_number': m.match_number,
+                          'bracket_side': m.bracket_side, 'status': m.status},
+                'sides': sides,
+                'met_in_group': None if earlier is None else {
+                    'group': earlier.group_number, 'group_name': _group_name(earlier.group_number),
+                    'participant_1_registration_id': earlier.participant_1_id,
+                    'participant_2_registration_id': earlier.participant_2_id,
+                    'score_p1': earlier.score_p1, 'score_p2': earlier.score_p2,
+                    'winner_registration_id': earlier.winner_id,
+                },
+            })
+    return out
+
+
+def _groups_stamp(groups):
+    """Moves when any table cell, order or qualifying flag moves."""
+    parts = []
+    for stage in groups:
+        for g in stage['groups']:
+            for r in g['rows']:
+                parts.append('%s:%s:%s:%s:%s:%s:%s' % (
+                    g['group_number'], r['position'], r['registration_id'], r['played'],
+                    r['points'], r['goal_difference'], r['goals_for']))
     return _digest('|'.join(parts)) if parts else ''
 
 
@@ -1076,6 +1365,7 @@ def overlay_feed(request, tournament_id):
                      .filter(Q(status='confirmed') | Q(status='pending'))
                      .select_related('team', 'user', 'squad'))
 
+    book = load_picture_book(picture_user_ids(registrations), request)
     table = _standings(tournament)
 
     teams = []
@@ -1091,9 +1381,10 @@ def overlay_feed(request, tournament_id):
             # `tag` is what an overlay is pointed at with `?t=`, so it has to be
             # short, stable and unique inside one tournament.
             'tag': identity['tag'],
+            'registration_id': registration.id,
             'name': identity['name'],
             'logo': identity['logo'],
-            'players': _players_of(registration, request, extra_shots, records),
+            'players': _players_of(registration, request, extra_shots, records, book),
             'played': stats.get('played', 0),
             'won': stats.get('won', 0),
             'lost': stats.get('lost', 0),
@@ -1157,8 +1448,10 @@ def overlay_feed(request, tournament_id):
     # The bracket drawn from its seats, and the one list of what happened
     # (P1e). Both are public facts; the list never says who recorded a result.
     from . import happenings
-    bracket = bracket_for(tournament)
+    bracket = bracket_for(tournament, request, extra_shots, book)
     happened = happenings.rows(tournament)
+    groups = groups_for(tournament, request, extra_shots, book)
+    head_to_head = head_to_head_for(tournament, groups)
 
     return Response({'status': 'success', 'data': {
         'tournament': {
@@ -1203,6 +1496,13 @@ def overlay_feed(request, tournament_id):
         # Every drawn stage, as the bracket page draws it, with each seat's
         # source for the placeholder (P1e).
         'bracket': bracket,
+        # Every group, one object each, in table order with who goes through;
+        # `[]` when there is no group stage. `group_stages` is the same by stage.
+        'groups': flat_groups(groups),
+        'group_stages': groups,
+        # Each knockout match's two sides with their group record and the
+        # group result between them; `[]` until the knockout is drawn.
+        'head_to_head': head_to_head,
         # A knockout's own block (B8): stations now and next, the rounds with
         # halves, today's results, places with prizes and who goes through,
         # the champion and the MVP. See knockout_feed.py.
@@ -1253,6 +1553,8 @@ def overlay_feed(request, tournament_id):
             rivalry_stamp,
             run_stamp) + ('-' + br_stamp if br_stamp else '')
         + '-%s-%s' % (_bracket_stamp(bracket), happenings.stamp(tournament))
+        + '-' + _groups_stamp(groups)
+        + '-' + _digest('|'.join('%s:%s:%s' % (h['match']['match_id'], h['sides'][0]['registration_id'], h['sides'][1]['registration_id']) for h in head_to_head))
         + '-' + knockout_feed.stamp(knockout)
         + '-' + on_air_rules.stamp(on_air_data),
     }, 'message': ''})

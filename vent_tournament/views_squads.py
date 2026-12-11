@@ -115,19 +115,15 @@ def home_of(user):
 
 
 def serialize_member(member, request=None):
-    from .views_overlay_feed import _url
+    from .views_overlay_feed import player_picture_urls
 
-    picture = None
-    profile = getattr(member.user, 'userprofile_set', None)
-    if profile is not None:
-        first = profile.first()
-        picture = getattr(first, 'profile_picture', None) if first else None
+    pics = player_picture_urls(member.user, [], request) if request is not None else []
 
     return {
         'username': member.user.username,
         'full_name': member.user.full_name or '',
         'is_captain': member.is_captain,
-        'img': _url(request, picture) if request is not None else None,
+        'img': (pics[0] if pics else None) if request is not None else None,
         # The whole point of the feature: they are in this squad AND they still
         # play for somebody.
         'represents': member.represents_name or (
