@@ -1,4 +1,5 @@
 from django.db import models
+from vent_auth.deletion import CASCADE_IN_ORDER
 from django.utils import timezone
 from vent_auth.models import Users, Games, Teams, Organization
 from vent_auth.softdelete import DeletedManager, LiveManager
@@ -1562,9 +1563,9 @@ class Progression(models.Model):
     # Where the places come from: a stage, or a circuit's ranking (P5c, design
     # section 13: "top 8 of the season ranking go to the finals"). Exactly one
     # is set; every reader of a line's source asks `is_circuit_line` first.
-    source = models.ForeignKey(TournamentStage, on_delete=models.CASCADE, related_name='outgoing',
+    source = models.ForeignKey(TournamentStage, on_delete=CASCADE_IN_ORDER, related_name='outgoing',
                                null=True, blank=True)
-    source_circuit = models.ForeignKey('vent_circuits.Circuit', on_delete=models.CASCADE,
+    source_circuit = models.ForeignKey('vent_circuits.Circuit', on_delete=CASCADE_IN_ORDER,
                                        related_name='lines', null=True, blank=True)
     target = models.ForeignKey(TournamentStage, on_delete=models.CASCADE, related_name='incoming')
     # Null is every group (or the whole field when the stage has none).
