@@ -3013,6 +3013,12 @@ def _edit_tournament(request, tournament_id):
 
     except Http404:
         return Response({ 'code': 'NOT_FOUND','status': 'error', 'message': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
+    except inputs.BadInput as e:
+        # A value that cannot be read (a date sent as something other than
+        # text) is the sender's mistake: a coded 400, never a 500. The
+        # Challengers Cup registration close went in as an object and the
+        # organiser saw the save fail with no reason (inbox 675).
+        return bad_input(e)
     except Exception as e:
         return server_error(e)
 
