@@ -330,9 +330,17 @@ class OneJudgeOfWhatIsKnownTests(TestCase):
         import inspect as _inspect
         from vent_tournament import views_overlays
 
+        from vent_tournament import overlay_audit
+
+        # Since the upload notes were gathered into one review (overlay_audit),
+        # the upload path asks the review and the review asks unknown_fields.
+        # Either step answering from its own list is the fault this guards.
         source = _inspect.getsource(views_overlays._create_overlay)
-        self.assertIn('overlay_binding.unknown_fields(', source)
+        self.assertIn('overlay_audit.review(', source)
         self.assertNotIn('[f for f in fields if f not in known]', source)
+        review = _inspect.getsource(overlay_audit.review)
+        self.assertIn('overlay_binding.unknown_fields(', review)
+        self.assertNotIn('not in known', review)
 
 
 class RuntimeReachesAnOverlayAlreadyOpenTests(TestCase):

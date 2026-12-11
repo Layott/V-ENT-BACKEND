@@ -16,6 +16,7 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path, include
+from django.views.generic.base import RedirectView
 
 from vent_partners import urls as partner_urls
 from vent_tournament import views_overlays as overlay_views
@@ -26,6 +27,11 @@ from django.conf import settings
 from django.conf.urls.static import static
 
 urlpatterns = [
+    # Browsers and OBS ask every origin for /favicon.ico, and the overlays are
+    # served from this one, so it was a 404 in every log (inbox 697, 11 December
+    # 2026). The site's own icon answers for it.
+    path("favicon.ico", RedirectView.as_view(
+        url=settings.FRONTEND_URL.rstrip('/') + '/favicon.ico', permanent=True)),
     # The URL an organiser pastes into OBS or vMix. Root-mounted and short,
     # because it is typed into a machine at a venue, and public by token,
     # because a browser source cannot sign in.
