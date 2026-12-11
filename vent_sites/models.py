@@ -21,6 +21,7 @@ frame policy, one count, one console panel (one model per thing).
 import secrets
 
 from django.db import models
+from vent_auth.deletion import CASCADE_IN_ORDER
 from django.db.models import Q
 
 
@@ -62,9 +63,9 @@ def _one_target():
 
 class EmbedLock(models.Model):
     site = models.ForeignKey(Site, on_delete=models.CASCADE, related_name='locks')
-    tournament = models.ForeignKey('vent_tournament.Tournament', on_delete=models.CASCADE,
+    tournament = models.ForeignKey('vent_tournament.Tournament', on_delete=CASCADE_IN_ORDER,
                                    null=True, blank=True, related_name='embed_locks')
-    event = models.ForeignKey('vent_event.Event', on_delete=models.CASCADE,
+    event = models.ForeignKey('vent_event.Event', on_delete=CASCADE_IN_ORDER,
                               null=True, blank=True, related_name='embed_locks')
     added_by = models.ForeignKey('vent_auth.Users', on_delete=models.SET_NULL,
                                  null=True, blank=True, related_name='+')
@@ -90,9 +91,9 @@ class CustomDomain(models.Model):
     STATES = (('pending', 'Pending'), ('active', 'Active'), ('failed', 'Failed'))
 
     site = models.ForeignKey(Site, on_delete=models.CASCADE, related_name='domains')
-    tournament = models.ForeignKey('vent_tournament.Tournament', on_delete=models.CASCADE,
+    tournament = models.ForeignKey('vent_tournament.Tournament', on_delete=CASCADE_IN_ORDER,
                                    null=True, blank=True, related_name='custom_domains')
-    event = models.ForeignKey('vent_event.Event', on_delete=models.CASCADE,
+    event = models.ForeignKey('vent_event.Event', on_delete=CASCADE_IN_ORDER,
                               null=True, blank=True, related_name='custom_domains')
     #: Lowercase, IDNA encoded (hosts.normalize); one record per name, anywhere.
     hostname = models.CharField(max_length=253, unique=True)
@@ -115,9 +116,9 @@ class CustomDomain(models.Model):
 
 
 class EmbedView(models.Model):
-    tournament = models.ForeignKey('vent_tournament.Tournament', on_delete=models.CASCADE,
+    tournament = models.ForeignKey('vent_tournament.Tournament', on_delete=CASCADE_IN_ORDER,
                                    null=True, blank=True, related_name='embed_views')
-    event = models.ForeignKey('vent_event.Event', on_delete=models.CASCADE,
+    event = models.ForeignKey('vent_event.Event', on_delete=CASCADE_IN_ORDER,
                               null=True, blank=True, related_name='embed_views')
     #: '' when the frame could not see its host (a page sending no referrer).
     host = models.CharField(max_length=253, blank=True, default='')

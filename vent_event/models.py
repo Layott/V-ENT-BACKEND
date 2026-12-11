@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from django.core.exceptions import ValidationError
 
 from django.db import models
+from vent_auth.deletion import CASCADE_IN_ORDER
 from vent_auth.models import Users, Games, Teams, Organization
 from vent_auth.softdelete import DeletedManager, LiveManager
 from django.utils import timezone
@@ -2114,11 +2115,11 @@ class ShortLink(models.Model):
     # shortening for the same reasons - read aloud on a stream, printed on a
     # flyer - so it gets the same mechanism rather than a second one that can
     # drift from it.
-    event = models.ForeignKey(Event, on_delete=models.CASCADE,
+    event = models.ForeignKey(Event, on_delete=CASCADE_IN_ORDER,
                               null=True, blank=True,
                               related_name='short_links')
     tournament = models.ForeignKey('vent_tournament.Tournament',
-                                   on_delete=models.CASCADE,
+                                   on_delete=CASCADE_IN_ORDER,
                                    null=True, blank=True,
                                    related_name='short_links')
     # A path on this site, always beginning with '/'.
