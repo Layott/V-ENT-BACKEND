@@ -23,6 +23,7 @@ from .money import CURRENCIES, from_coins, rates, to_coins
 from . import options as tournament_options
 from . import ladder, match_shape, stage_settings
 from . import next_actions
+from . import welcome
 from . import tournament_input as tin
 from django.contrib.contenttypes.models import ContentType
 from vent_auth import org_link
@@ -726,6 +727,10 @@ def join_tournament(request):
             return Response({ 'code': 'NOT_FOUND','status': 'error', 'message': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
         except Exception:
             pass
+
+        # The welcome (inbox 663): only when the place is confirmed, so an entrant
+        # waiting on organiser approval is welcomed at approval, not now.
+        welcome.welcome_registration(registration)
 
         # The registration saved as it went (inbox 436) has done its job.
         from .views_registration_draft import clear_after_registering
@@ -1868,6 +1873,7 @@ def view_tournament(request, tournament_id):
             "tournament_banner": tournament.tournament_banner.url if tournament.tournament_banner else None,
             "tournament_description": tournament.tournament_description,
             "tournament_rules": tournament.tournament_rules,
+            "welcome_message": tournament.welcome_message or "",
             "rules_document": tournament.rules_document.url if tournament.rules_document else None,
             "bracket_type": tournament.bracket_type,
             "format_label": bracket_label(tournament.bracket_type),
@@ -1954,6 +1960,17 @@ def view_tournament(request, tournament_id):
             ).exclude(status='withdrawn').exists()
         else:
             data["is_registered"] = False
+
+        # The "You're in" panel (inbox 663): the welcome, for somebody whose
+        # place is CONFIRMED. A waiting entrant is registered but not in yet.
+        data["my_welcome"] = None
+        if viewer:
+            confirmed = TournamentRegistration.objects.filter(
+                Q(tournament=tournament, status='confirmed')
+                & (Q(user=viewer) | Q(team__team_owner=viewer))
+            ).exists()
+            if confirmed:
+                data["my_welcome"] = welcome.message_for(tournament)
 
         # Whether the EAFC lineups are in use here ('off', 'open', 'closed',
         # 'not_yet'), so the page can send a registered player to build theirs.
@@ -2479,6 +2496,7 @@ def _edit_tournament(request, tournament_id):
         # Editable fields (partial update - only update what's provided)
         editable_text = [
             'tournament_title', 'tournament_description', 'tournament_rules',
+            'welcome_message',
             'tournament_location', 'virtual_link', 'tournament_visibility',
             'tournament_type', 'bracket_type', 'tournament_access',
             'entry_fee', 'entry_fee_price', 'team_size', 'player_size',
@@ -2650,6 +2668,16 @@ def _edit_tournament(request, tournament_id):
                                           game=tournament.tournament_game).first()
                 if raw else None)
             updated_fields.append('tournament_series')
+
+        # The welcome an entrant is sent on joining (inbox 663), capped so one
+        # email and one notification can carry it.
+        if len(str(request.data.get('welcome_message') or '')) > welcome.MESSAGE_MAX:
+            return Response({
+                'status': 'error',
+                'code': 'WELCOME_MESSAGE_TOO_LONG',
+                'field': 'welcome_message',
+                'message': 'The welcome message can be at most %d characters.' % welcome.MESSAGE_MAX,
+            }, status=status.HTTP_400_BAD_REQUEST)
 
         for field in editable_text:
             val = request.data.get(field)

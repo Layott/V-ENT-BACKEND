@@ -89,6 +89,10 @@ class Tournament(models.Model):
     tournament_description = models.TextField(null=True)
     tournament_rules = models.TextField(null=True, blank=True)
 
+    # What an entrant is told the moment their place is confirmed (inbox 663).
+    # Blank means the default sentence; see vent_tournament/welcome.py.
+    welcome_message = models.TextField(blank=True, default='')
+
     # The rules as a document, beside the typed version rather than instead of
     # it. CEO: "It should also allow uploading of documents, so people can
     # download the rule document also."
@@ -535,6 +539,9 @@ class TournamentRegistration(models.Model):
     # When this entrant confirmed they were actually there. Null after the
     # window closes means a no-show, which is what the forfeit reads.
     checked_in_at = models.DateTimeField(null=True, blank=True)
+    # When the welcome message went out. Claimed once, so a re-save or a second
+    # confirmation can never send it again (inbox 663).
+    welcomed_at = models.DateTimeField(null=True, blank=True)
     # Set when a no-show is forfeited, so the reason survives on the record.
     forfeited_reason = models.CharField(max_length=120, blank=True, default='')
 
