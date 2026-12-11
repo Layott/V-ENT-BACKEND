@@ -184,6 +184,12 @@ def blueprint_list(request):
         return err
     values = _read_schedule(request.data, partial=False)
     values['name'] = values['name'] or _default_name(source.tournament_title)
+    if (values['first_start'] is None and values['every'] != 'none'
+            and inputs.read_bool(request.data, 'after_tournament')):
+        # A tournament made with a repeat is the first run: the schedule
+        # begins one step after it, at the same wall clock time.
+        values['first_start'] = blueprints.first_after_source(
+            source, values['every'], values['timezone'])
     problem = _schedule_problem(values['every'], values['first_start'], changed_start=True)
     if problem:
         return problem
