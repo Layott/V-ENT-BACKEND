@@ -174,3 +174,49 @@ class EditWizardFieldsTests(TestCase):
         row = LeagueRules.objects.get(tournament=self.t)
         self.assertEqual((row.points_win, row.points_draw, row.points_loss), (4, 2, 1))
         self.assertEqual(row.tiebreakers, ['goal_difference', 'head_to_head'])
+
+    # --- review fixes
+
+    def test_a_new_logo_lands_on_its_own_sponsor_not_the_one_before(self):
+        """Sponsors [A kept, B new with a logo]: only B's logo is uploaded, so
+        position cannot say whose it is. sponsor_logo_index does."""
+        self.edit_multipart({
+            'sponsor_names': json.dumps(['Alpha']),
+            'sponsor_types': json.dumps(['']),
+            'sponsor_usernames': json.dumps(['']),
+            'sponsor_logos': [a_png()],
+        })
+        alpha = self.t.sponsors.get(name='Alpha')
+        old_logo = alpha.logo.name
+        res = self.edit_multipart({
+            'sponsor_names': json.dumps(['Alpha', 'Bravo']),
+            'sponsor_types': json.dumps(['', '']),
+            'sponsor_usernames': json.dumps(['', '']),
+            'sponsor_ids': json.dumps([str(alpha.sponsor_id), '']),
+            'sponsor_logo_index': json.dumps([1]),
+            'sponsor_logos': [a_png()],
+        })
+        self.assertEqual(res.status_code, 200, res.content[:300])
+        kept = self.t.sponsors.get(name='Alpha')
+        bravo = self.t.sponsors.get(name='Bravo')
+        self.assertEqual(kept.sponsor_id, alpha.sponsor_id)
+        self.assertEqual(kept.logo.name, old_logo)
+        self.assertTrue(bravo.logo)
+        self.assertNotEqual(bravo.logo.name, old_logo)
+
+    def test_winner_takes_all_leaves_exactly_one_row(self):
+        self.edit(prize_data=[{'position': 1, 'amount': '5000', 'currency': 'VC'},
+                              {'position': 2, 'amount': '2000', 'currency': 'VC'},
+                              {'position': 3, 'amount': '1000', 'currency': 'VC'}])
+        self.assertEqual(self.t.prize_distributions.count(), 3)
+        res = self.edit(prize_type='winner_takes_all', winner_prize='8000', prize_currency='VC')
+        self.assertEqual(res.status_code, 200, res.content[:300])
+        rows = list(self.t.prize_distributions.all())
+        self.assertEqual([r.position for r in rows], [1])
+        self.assertEqual(int(rows[0].prize), 8000)
+
+    def test_switching_to_winner_takes_all_alone_trims_the_split(self):
+        self.edit(prize_data=[{'position': 1, 'amount': '5000', 'currency': 'VC'},
+                              {'position': 2, 'amount': '2000', 'currency': 'VC'}])
+        self.edit(prize_type='winner_takes_all')
+        self.assertEqual(self.t.prize_distributions.count(), 1)

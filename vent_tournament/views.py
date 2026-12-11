@@ -2605,6 +2605,9 @@ def _edit_tournament(request, tournament_id):
                     'extras': 'Winner Takes All',
                 },
             )
+            # Winner takes all is one row. A split left from before would still
+            # be shown and paid.
+            tournament.prize_distributions.exclude(position=1).delete()
 
         # The game itself. Missing until now, so an organiser who picked the
         # wrong one in the wizard had no way to correct it and had to make the
@@ -2693,6 +2696,12 @@ def _edit_tournament(request, tournament_id):
                     }, status=status.HTTP_409_CONFLICT)
             setattr(tournament, field, val)
             updated_fields.append(field)
+
+        # Switching to winner takes all in this request, with no prize table
+        # sent, leaves only the first place: the same one-row shape.
+        if (tournament.prize_type == 'winner_takes_all' and 'prize_type' in request.data
+                and 'prize_data' not in request.data):
+            tournament.prize_distributions.exclude(position=1).delete()
 
         # A tournament that ends before it starts is the one ordering mistake
         # worth catching here, because nothing downstream can make sense of it.
@@ -2825,6 +2834,22 @@ def _edit_tournament(request, tournament_id):
             types = _parse_sponsor_list(request.data, 'sponsor_types')
             usernames = _parse_sponsor_list(request.data, 'sponsor_usernames')
             logos = request.FILES.getlist('sponsor_logos')
+            # Which sponsor each uploaded logo belongs to. A multipart parser
+            # drops a file part with no filename, so a blank slot cannot hold
+            # a sponsor's place in `sponsor_logos`; the screen names the
+            # sponsor's index for every file it really sends. Without the
+            # list the files are matched by position, as create does.
+            logo_index = _parse_sponsor_list(request.data, 'sponsor_logo_index')
+            logo_for = {}
+            if logo_index:
+                for pos, where in enumerate(logo_index):
+                    try:
+                        if pos < len(logos):
+                            logo_for[int(where)] = logos[pos]
+                    except (TypeError, ValueError):
+                        continue
+            else:
+                logo_for = {i: f for i, f in enumerate(logos)}
 
             # A sponsor the organiser kept arrives with its id and no new logo;
             # it keeps the logo it has. Only ids of THIS tournament's sponsors
@@ -2840,7 +2865,7 @@ def _edit_tournament(request, tournament_id):
                 s_type = (s_type or '').strip().lower() if isinstance(s_type, str) else ''
                 username = usernames[index] if index < len(usernames) else ''
                 username = username.strip() if isinstance(username, str) else ''
-                logo = logos[index] if index < len(logos) else None
+                logo = logo_for.get(index)
                 if logo is not None and not getattr(logo, 'size', 0):
                     logo = None
 
