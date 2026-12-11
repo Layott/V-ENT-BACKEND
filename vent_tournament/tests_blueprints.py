@@ -447,3 +447,79 @@ class ApiTests(TestCase):
 def when_of(value):
     from django.utils.dateparse import parse_datetime
     return parse_datetime(value) if value else None
+
+
+class RepeatFromTournamentTests(TestCase):
+    """A tournament made with a repeat (the wizard's choice) is one blueprint
+    through the same door, starting one step after the tournament itself."""
+
+    def setUp(self):
+        self.owner = make_user(7351)
+        self.other = make_user(7352)
+        self.t = make_tournament(self.owner)
+
+    def create(self, who=None, **body):
+        values = {'tournament': self.t.slug, 'name': 'Friday Cup', 'every': 'week',
+                  'after_tournament': True, 'timezone': 'Africa/Lagos', 'lead_days': 7}
+        values.update(body)
+        values = {k: v for k, v in values.items() if v is not None}
+        return client_for(who or self.owner).post('/tournament/blueprints/', values, format='json')
+
+    def token(self, **body):
+        res = self.create(**body)
+        self.assertEqual(res.status_code, 201, res.content[:300])
+        return res.json()['data']['blueprint']['token']
+
+    def at(self, token):
+        return '/tournament/blueprints/%s/' % token
+
+    def test_no_first_start_begins_one_step_after_the_tournament(self):
+        for every, days in (('day', 1), ('week', 7)):
+            res = self.create(every=every)
+            self.assertEqual(res.status_code, 201, res.content[:300])
+            row = res.json()['data']['blueprint']
+            self.assertEqual(row['every'], every)
+            self.assertEqual(when_of(row['first_start']), self.t.start_date_and_time + timedelta(days=days))
+            self.assertEqual(when_of(row['next_start']), self.t.start_date_and_time + timedelta(days=days))
+
+    def test_yearly_steps_a_year_and_clamps_leap_day(self):
+        bp = a_blueprint(self.owner, self.t, every='year',
+                         first_start=datetime(2028, 2, 29, 18, 0, tzinfo=LAGOS))
+        wall = [blueprints.start_of(bp, k).astimezone(LAGOS).replace(tzinfo=None) for k in range(5)]
+        self.assertEqual(wall, [datetime(2028, 2, 29, 18, 0), datetime(2029, 2, 28, 18, 0),
+                                datetime(2030, 2, 28, 18, 0), datetime(2031, 2, 28, 18, 0),
+                                datetime(2032, 2, 29, 18, 0)])
+        after = blueprints.next_after(bp, datetime(2029, 6, 1, tzinfo=LAGOS))
+        self.assertEqual(after.astimezone(LAGOS).replace(tzinfo=None), datetime(2030, 2, 28, 18, 0))
+
+    def test_yearly_through_the_door(self):
+        res = self.create(every='year', ends_after=3)
+        self.assertEqual(res.status_code, 201, res.content[:300])
+        row = res.json()['data']['blueprint']
+        self.assertEqual(row['ends_after'], 3)
+        self.assertEqual(blueprints.start_of(TournamentBlueprint.objects.get(token=row['token']), 0)
+                         .astimezone(LAGOS).month,
+                         self.t.start_date_and_time.astimezone(LAGOS).month)
+
+    def test_change_pause_and_turn_off(self):
+        token = self.token(every='week')
+        res = client_for(self.owner).patch(self.at(token), {'every': 'month'}, format='json')
+        self.assertEqual(res.status_code, 200, res.content[:300])
+        self.assertEqual(res.json()['data']['blueprint']['every'], 'month')
+        res = client_for(self.owner).patch(self.at(token), {'active': False}, format='json')
+        self.assertFalse(res.json()['data']['blueprint']['active'])
+        self.assertIsNone(res.json()['data']['blueprint']['next_start'])
+        res = client_for(self.owner).delete(self.at(token))
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(Tournament.objects.filter(pk=self.t.pk).exists())
+        self.assertEqual(TournamentBlueprint.objects.count(), 0)
+
+    def test_a_stranger_cannot_repeat_or_change_it(self):
+        res = self.create(who=self.other)
+        self.assertEqual(res.status_code, 403)
+        token = self.token(first_start=None)
+        res = client_for(self.other).patch(self.at(token), {'every': 'day'}, format='json')
+        self.assertEqual(res.status_code, 404)
+        res = client_for(self.other).delete(self.at(token))
+        self.assertEqual(res.status_code, 404)
+        self.assertEqual(TournamentBlueprint.objects.get(token=token).every, 'week')

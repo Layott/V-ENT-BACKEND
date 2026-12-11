@@ -2497,6 +2497,7 @@ class TournamentBlueprint(models.Model):
         ('week', 'Every week'),
         ('fortnight', 'Every two weeks'),
         ('month', 'Every month'),
+        ('year', 'Every year'),
     )
 
     # The address, never the primary key: bp_ and 20 hex characters.
