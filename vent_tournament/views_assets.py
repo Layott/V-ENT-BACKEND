@@ -255,6 +255,32 @@ def assets(request, tournament_id):
     return _assets(request, find_owner('tournament', tournament_id), 'tournament')
 
 
+# What the staff camera door takes: pictures a phone makes, never a gif.
+CAMERA_TYPES = {'.png': 'image', '.jpg': 'image', '.jpeg': 'image', '.webp': 'image'}
+
+
+def _in_tournament(person, tournament):
+    """Whether this person plays in, or is staff of, this tournament: entered
+    alone, a member of an entered team, or a member of an entered squad."""
+    from .access import is_staff
+    from .models import TournamentRegistration, RegisteredTeams
+    from vent_auth.models import TeamMembers
+    from .models import SquadMember
+    if is_staff(person, tournament):
+        return True
+    live = TournamentRegistration.objects.filter(tournament=tournament).exclude(
+        status__in=('withdrawn', 'declined'))
+    if live.filter(user=person).exists():
+        return True
+    team_ids = set(live.exclude(team__isnull=True).values_list('team_id', flat=True))
+    team_ids |= set(RegisteredTeams.objects.filter(tournament_id=tournament)
+                    .values_list('team_id_id', flat=True))
+    if team_ids and TeamMembers.objects.filter(team_id__in=team_ids, user=person).exists():
+        return True
+    squad_ids = live.exclude(squad__isnull=True).values_list('squad_id', flat=True)
+    return SquadMember.objects.filter(squad_id__in=list(squad_ids), user=person).exists()
+
+
 @api_view(['POST'])
 @parser_classes([MultiPartParser, FormParser, JSONParser])
 def player_picture(request, tournament_id):
@@ -277,9 +303,17 @@ def player_picture(request, tournament_id):
                     'NOT_TOURNAMENT_STAFF', status.HTTP_403_FORBIDDEN)
     if not str(request.data.get('player') or '').strip():
         return _err('Say which player this is.', 'PLAYER_REQUIRED', field='player')
+    username = str(request.data.get('player') or '').strip().lstrip('@')
+    person = Users.objects.filter(username__iexact=username).first()
+    if person is None:
+        return _err('There is no account with that username.', 'USER_NOT_FOUND',
+                    status.HTTP_404_NOT_FOUND, field='player')
+    if not _in_tournament(person, owner):
+        return _err('That player is not in this tournament.', 'PLAYER_NOT_IN_TOURNAMENT',
+                    status.HTTP_404_NOT_FOUND, field='player')
     return _create_asset(request, owner, 'tournament', user,
                          library_for(owner, 'tournament'),
-                         accepted=IMAGE_TYPES, full=False)
+                         accepted=CAMERA_TYPES, full=False)
 
 
 @api_view(['DELETE'])

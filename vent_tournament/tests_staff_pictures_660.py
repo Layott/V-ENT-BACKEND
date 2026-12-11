@@ -12,7 +12,7 @@ from django.utils import timezone
 from vent_auth.models import Games
 from django.test import TestCase
 
-from .models import StudioAsset, Tournament, TournamentStaff
+from .models import StudioAsset, Tournament, TournamentRegistration, TournamentStaff
 from .tests_access import a_user
 from .views_overlay_feed import player_pictures
 
@@ -39,6 +39,7 @@ class StaffPictureTests(TestCase):
             entry_fee='Free', entry_fee_price=0,
             min_number_of_teams=2, max_number_of_teams=32)
         TournamentStaff.objects.create(tournament=self.t, user=self.helper, permissions=['report'])
+        TournamentRegistration.objects.create(tournament=self.t, user=self.player, status='confirmed')
         self.url = '/tournament/%s/studio/player-picture/' % self.t.tournament_id
 
     def post(self, auth, data=b'', name='shot.jpg', player=None):
@@ -87,6 +88,26 @@ class StaffPictureTests(TestCase):
     def test_unknown_player_is_refused(self):
         res = self.post(self.helper_auth, name='x.png', player='nobody_here')
         self.assertEqual(res.status_code, 404)
+
+    def test_a_player_only_in_another_tournament_is_refused(self):
+        other, _ = a_user('sp_elsewhere')
+        now = timezone.now()
+        b = Tournament.objects.create(
+            tournament_title='Other Cup', tournament_game=self.t.tournament_game,
+            tournament_creator=self.organiser,
+            start_date_and_time=now + timedelta(days=5), end_date_and_time=now + timedelta(days=7),
+            bracket_type='single_elimination', is_draft=False, tournament_access='individual',
+            tournament_visibility='public', entry_fee='Free', entry_fee_price=0,
+            min_number_of_teams=2, max_number_of_teams=32)
+        TournamentRegistration.objects.create(tournament=b, user=other, status='confirmed')
+        res = self.post(self.helper_auth, name='x.png', player=other.username)
+        self.assertEqual(res.status_code, 404)
+        self.assertEqual(res.json().get('code'), 'PLAYER_NOT_IN_TOURNAMENT')
+        self.assertEqual(StudioAsset.objects.count(), 0)
+
+    def test_a_gif_is_refused(self):
+        res = self.post(self.helper_auth, name='x.gif')
+        self.assertEqual(res.status_code, 400)
 
     def test_helper_still_cannot_use_the_general_library(self):
         res = self.client.get('/tournament/%s/studio/assets/' % self.t.tournament_id, **self.helper_auth)
