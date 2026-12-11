@@ -2605,6 +2605,9 @@ def _edit_tournament(request, tournament_id):
                     'extras': 'Winner Takes All',
                 },
             )
+            # Winner takes all is one row. A split left from before would still
+            # be shown and paid.
+            tournament.prize_distributions.exclude(position=1).delete()
 
         # The game itself. Missing until now, so an organiser who picked the
         # wrong one in the wizard had no way to correct it and had to make the
@@ -2693,6 +2696,12 @@ def _edit_tournament(request, tournament_id):
                     }, status=status.HTTP_409_CONFLICT)
             setattr(tournament, field, val)
             updated_fields.append(field)
+
+        # Switching to winner takes all in this request, with no prize table
+        # sent, leaves only the first place: the same one-row shape.
+        if (tournament.prize_type == 'winner_takes_all' and 'prize_type' in request.data
+                and 'prize_data' not in request.data):
+            tournament.prize_distributions.exclude(position=1).delete()
 
         # A tournament that ends before it starts is the one ordering mistake
         # worth catching here, because nothing downstream can make sense of it.
@@ -2825,7 +2834,28 @@ def _edit_tournament(request, tournament_id):
             types = _parse_sponsor_list(request.data, 'sponsor_types')
             usernames = _parse_sponsor_list(request.data, 'sponsor_usernames')
             logos = request.FILES.getlist('sponsor_logos')
+            # Which sponsor each uploaded logo belongs to. A multipart parser
+            # drops a file part with no filename, so a blank slot cannot hold
+            # a sponsor's place in `sponsor_logos`; the screen names the
+            # sponsor's index for every file it really sends. Without the
+            # list the files are matched by position, as create does.
+            logo_index = _parse_sponsor_list(request.data, 'sponsor_logo_index')
+            logo_for = {}
+            if logo_index:
+                for pos, where in enumerate(logo_index):
+                    try:
+                        if pos < len(logos):
+                            logo_for[int(where)] = logos[pos]
+                    except (TypeError, ValueError):
+                        continue
+            else:
+                logo_for = {i: f for i, f in enumerate(logos)}
 
+            # A sponsor the organiser kept arrives with its id and no new logo;
+            # it keeps the logo it has. Only ids of THIS tournament's sponsors
+            # count, so an id of somebody else's sponsor cannot borrow a logo.
+            kept_ids = _parse_sponsor_list(request.data, 'sponsor_ids')
+            existing = {str(s.sponsor_id): s for s in tournament.sponsors.all()}
             tournament.sponsors.clear()
             for index, raw_name in enumerate(names):
                 name = raw_name.strip() if isinstance(raw_name, str) else raw_name
@@ -2835,11 +2865,17 @@ def _edit_tournament(request, tournament_id):
                 s_type = (s_type or '').strip().lower() if isinstance(s_type, str) else ''
                 username = usernames[index] if index < len(usernames) else ''
                 username = username.strip() if isinstance(username, str) else ''
-                logo = logos[index] if index < len(logos) else None
+                logo = logo_for.get(index)
                 if logo is not None and not getattr(logo, 'size', 0):
                     logo = None
 
-                sponsor = Sponsors.objects.create(name=name, logo=logo)
+                kept = existing.get(str(kept_ids[index])) if index < len(kept_ids) else None
+                if kept is not None and logo is None:
+                    sponsor = kept
+                    sponsor.name = name
+                    sponsor.save(update_fields=['name'])
+                else:
+                    sponsor = Sponsors.objects.create(name=name, logo=logo)
                 if username and s_type in ('user', 'team', 'org'):
                     model = {'user': Users, 'team': Teams, 'org': Organization}[s_type]
                     field = {'user': 'username', 'team': 'team_name',
@@ -2879,6 +2915,16 @@ def _edit_tournament(request, tournament_id):
         if request.FILES.get('tournament_banner'):
             tournament.tournament_banner = request.FILES['tournament_banner']
             updated_fields.append('tournament_banner')
+        # Taking a picture or the rules file off again. A file field cannot be
+        # cleared by sending nothing (absent means unchanged), so the wizard's
+        # "remove" is an explicit flag. A new upload in the same request wins.
+        for flag, column in (('clear_rules_document', 'rules_document'),
+                             ('clear_tournament_logo', 'tournament_logo'),
+                             ('clear_tournament_banner', 'tournament_banner')):
+            if inputs.read_bool(request.data, flag) and not request.FILES.get(column):
+                setattr(tournament, column, None)
+                if column not in updated_fields:
+                    updated_fields.append(column)
         # A new rules document replaces the old one. Rulesets get amended
         # mid-season, and an entrant arguing a call needs the version that was
         # published, so the file is replaced rather than versioned here and the
