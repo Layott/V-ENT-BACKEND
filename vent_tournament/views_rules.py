@@ -117,6 +117,13 @@ def _payload(ruleset, tournament):
         'placement_presets': rules_mod.PLACEMENT_PRESETS,
         'scoring_methods': sorted(rules_mod.scoring.METHODS),
         'locked': _has_results(tournament),
+        # Run in stages: each stage's format is set in the Brackets tab, and
+        # these points only score a stage with no rules of its own
+        # (ranking.stage_rules). The editor says so and offers no format
+        # chips there, because a chip would change the one format a staged
+        # tournament does not play (inbox 674, CEO 11 December 2026: "which
+        # one actually controls stuff?").
+        'staged': tournament.stages.exists(),
     }
 
 
