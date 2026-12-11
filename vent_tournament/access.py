@@ -125,6 +125,17 @@ def may(user, tournament, permission):
     return permission in permissions_of(user, tournament)
 
 
+def is_staff(user, tournament):
+    """Whether this viewer is on the tournament's staff at all: the organiser,
+    an admin, or a helper holding any permission (or the score override).
+
+    The door for what any staff member may do, such as taking a player's
+    picture at the venue (inbox 660). Anything that changes the tournament
+    still asks `may` for its own permission.
+    """
+    return role_of(user, tournament) is not None
+
+
 def may_manage(user, tournament):
     return role_of(user, tournament) in ('organiser', 'admin')
 

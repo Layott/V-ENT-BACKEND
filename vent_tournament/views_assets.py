@@ -145,12 +145,20 @@ def _assets(request, owner, kind):
             'accepts': sorted(ACCEPTED),
         }, 'Media')
 
+    return _create_asset(request, owner, kind, user, rows)
+
+
+def _create_asset(request, owner, kind, user, rows, accepted=None, full=True):
+    """Store one uploaded file in a studio. The one upload path: the library
+    and the staff camera (`player_picture`) both come through here, so the
+    sniffing, the size caps and the opaque name are decided once."""
+    accepted = ACCEPTED if accepted is None else accepted
     upload = request.FILES.get('file')
     if upload is None:
         return _err('Choose a file first.', 'FILE_REQUIRED', field='file')
 
     extension = os.path.splitext(upload.name or '')[1].lower()
-    if extension not in ACCEPTED:
+    if extension not in accepted:
         return _err(
             'That kind of file cannot go on a stream. Videos: mp4, webm, mov. '
             'Pictures: png, jpg, webp, gif.', 'UNSUPPORTED_FILE', field='file')
@@ -159,7 +167,7 @@ def _assets(request, owner, kind):
         return _err('One file can be up to %d MB.' % (MAX_FILE_BYTES // (1024 * 1024)),
                     'FILE_TOO_LARGE', field='file')
 
-    refused = uploads.files_refusal(request, 'file', kinds=ASSET_KINDS[ACCEPTED[extension]], max_bytes=MAX_FILE_BYTES)
+    refused = uploads.files_refusal(request, 'file', kinds=ASSET_KINDS[accepted[extension]], max_bytes=MAX_FILE_BYTES)
     if refused:
         return refused
     used = sum(a.size_bytes for a in rows)
@@ -197,7 +205,7 @@ def _assets(request, owner, kind):
     asset = StudioAsset.objects.create(
         tournament=owner if kind == 'tournament' else None,
         event=owner if kind == 'event' else None,
-        kind=ACCEPTED[extension],
+        kind=accepted[extension],
         name=str(request.data.get('name') or upload.name or 'Untitled')[:140],
         file=upload,
         size_bytes=upload.size,
@@ -208,6 +216,10 @@ def _assets(request, owner, kind):
         player=player,
         uploaded_by=user,
     )
+    if not full:
+        # A staff member with a camera is not the studio's operator: they get
+        # back the picture they added, not the whole library.
+        return _ok({'added': serialize(asset, request)}, 'Added.')
     rows = library_for(owner, kind)
     return _ok({'assets': [serialize(a, request) for a in rows],
                 'added': serialize(asset, request),
@@ -241,6 +253,33 @@ def _asset_delete(request, owner, kind, asset_id):
 @parser_classes([MultiPartParser, FormParser, JSONParser])
 def assets(request, tournament_id):
     return _assets(request, find_owner('tournament', tournament_id), 'tournament')
+
+
+@api_view(['POST'])
+@parser_classes([MultiPartParser, FormParser, JSONParser])
+def player_picture(request, tournament_id):
+    """A player's picture for this tournament, from anyone on its staff.
+
+    CEO, 10 December 2026 (inbox 660): any staff added to the tournament can
+    snap and upload. Pictures only, and always about a named player, so this
+    door cannot be used to fill the studio with clips or fonts. The organiser,
+    an admin, or a helper holding any permission: `access.is_staff`.
+    """
+    owner = find_owner('tournament', tournament_id)
+    if owner is None:
+        return _err('Tournament not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    user = _viewer(request)
+    if user is None:
+        return _err('Sign in first.', 'AUTH_REQUIRED', status.HTTP_401_UNAUTHORIZED)
+    from .access import is_staff
+    if not is_staff(user, owner):
+        return _err('Only the organiser or the tournament staff can add player pictures.',
+                    'NOT_TOURNAMENT_STAFF', status.HTTP_403_FORBIDDEN)
+    if not str(request.data.get('player') or '').strip():
+        return _err('Say which player this is.', 'PLAYER_REQUIRED', field='player')
+    return _create_asset(request, owner, 'tournament', user,
+                         library_for(owner, 'tournament'),
+                         accepted=IMAGE_TYPES, full=False)
 
 
 @api_view(['DELETE'])
