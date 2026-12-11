@@ -195,7 +195,7 @@ def load_picture_book(user_ids, request):
     ids = {i for i in user_ids if i}
     gallery, profile = {}, {}
     if not ids:
-        return {'gallery': gallery, 'profile': profile}
+        return {'gallery': gallery, 'profile': profile, 'ids': ids}
     rows = (UserGallery.objects
             .filter(user_id__in=ids, kind=UserGallery.KIND_ESPORTS, released_at__isnull=False)
             .exclude(image='').order_by('-date_added', '-id'))
@@ -208,7 +208,16 @@ def load_picture_book(user_ids, request):
         url = _url(request, row.profile_picture)
         if url:
             profile[row.user_id] = url
-    return {'gallery': gallery, 'profile': profile}
+    book = {'gallery': gallery, 'profile': profile, 'ids': ids}
+    if request is not None:
+        # One book per request: every later caller (side_identity in the
+        # knockout feed, the group tables) finds it here instead of asking the
+        # database again for each person.
+        try:
+            request._vent_picture_book = book
+        except Exception:
+            pass
+    return book
 
 
 def player_picture_urls(user, studio_shots, request, book=None):
@@ -222,7 +231,9 @@ def player_picture_urls(user, studio_shots, request, book=None):
     Absolute URLs. `studio_shots` is the list `player_pictures` holds for them.
     """
     if book is None:
-        book = load_picture_book([user.pk], request)
+        shared = getattr(request, '_vent_picture_book', None)
+        book = (shared if shared is not None and user.pk in shared['ids']
+                else load_picture_book([user.pk], request))
     out = list(studio_shots or [])
     out += [u for u in book['gallery'].get(user.pk, []) if u not in out]
     profile = book['profile'].get(user.pk)
@@ -1137,6 +1148,11 @@ def groups_for(tournament, request, shots=None, book=None):
             for position, row in enumerate(by_group[number], start=1):
                 identity = side_identity(regs.get(row['registration_id']), request) or {}
                 table.append({
+                    'place': position,
+                    'won': row['wins'],
+                    'drawn': row['draws'],
+                    'lost': row['losses'],
+                    'qualified': position <= through,
                     'position': position,
                     'registration_id': row['registration_id'],
                     'tag': identity.get('tag', ''),
@@ -1159,6 +1175,15 @@ def groups_for(tournament, request, shots=None, book=None):
         out.append({'stage_id': stage.id, 'label': stage.label, 'format': stage.format,
                     'status': stage.status, 'through_per_group': through, 'groups': tables})
     return out
+
+
+def flat_groups(group_stages):
+    """`groups` in the feed: one object per group, across every group stage,
+    `{group_number, name, stage_id, rows}` (what the group table overlays read).
+    The per-stage blocks stay available as `group_stages`."""
+    return [{'group_number': g['group_number'], 'name': g['name'],
+             'stage_id': block['stage_id'], 'rows': g['rows']}
+            for block in group_stages for g in block['groups']]
 
 
 def head_to_head_for(tournament, groups):
@@ -1200,7 +1225,7 @@ def head_to_head_for(tournament, groups):
         # under the names the overlays read. `group_record` is the same dict.
         rec = {k: r[k] for k in (
             'played', 'wins', 'draws', 'losses', 'goals_for', 'goals_against',
-            'goal_difference', 'points', 'qualifying')}
+            'goal_difference', 'points', 'qualifying', 'qualified')}
         rec.update({'won': r['wins'], 'drawn': r['draws'], 'lost': r['losses'],
                     'group': r['group'], 'group_number': r['group'], 'place': r['place']})
         return {
@@ -1219,12 +1244,21 @@ def head_to_head_for(tournament, groups):
                                       participant_2__isnull=False
                                       ).order_by('round_number', 'match_number'):
             earlier = met.get(frozenset((m.participant_1_id, m.participant_2_id)))
+            sides = [side(m.participant_1_id), side(m.participant_2_id)]
+            met_row = None
+            if earlier is not None:
+                score = {earlier.participant_1_id: earlier.score_p1,
+                         earlier.participant_2_id: earlier.score_p2}
+                met_row = {'stage': _group_name(earlier.group_number).upper(),
+                           'home': {'name': sides[0]['name'], 'score': score[m.participant_1_id]},
+                           'away': {'name': sides[1]['name'], 'score': score[m.participant_2_id]}}
             out.append({
+                'home': sides[0], 'away': sides[1], 'met': met_row,
                 'match_id': m.id,
                 'match': {'match_id': m.id, 'stage_id': stage.id, 'stage': stage.label,
                           'round_number': m.round_number, 'match_number': m.match_number,
                           'bracket_side': m.bracket_side, 'status': m.status},
-                'sides': [side(m.participant_1_id), side(m.participant_2_id)],
+                'sides': sides,
                 'met_in_group': None if earlier is None else {
                     'group': earlier.group_number, 'group_name': _group_name(earlier.group_number),
                     'participant_1_registration_id': earlier.participant_1_id,
@@ -1443,9 +1477,10 @@ def overlay_feed(request, tournament_id):
         # Every drawn stage, as the bracket page draws it, with each seat's
         # source for the placeholder (P1e).
         'bracket': bracket,
-        # Each group stage's tables in table order, with who is in a
-        # qualifying place; `[]` when there is no group stage.
-        'groups': groups,
+        # Every group, one object each, in table order with who goes through;
+        # `[]` when there is no group stage. `group_stages` is the same by stage.
+        'groups': flat_groups(groups),
+        'group_stages': groups,
         # Each knockout match's two sides with their group record and the
         # group result between them; `[]` until the knockout is drawn.
         'head_to_head': head_to_head,

@@ -29,8 +29,8 @@ class GroupsBlockTests(TestCase):
         for m in self.stage.matches.filter(group_number=1).order_by('id')[:3]:
             play(m, 3, 1)
         data = feed(self.client, self.t)
-        self.assertEqual(len(data['groups']), 1)
-        block = data['groups'][0]
+        self.assertEqual(len(data['group_stages']), 1)
+        block = data['group_stages'][0]
         self.assertEqual(block['label'], 'Groups')
         self.assertEqual(block['through_per_group'], 2)
         self.assertEqual([g['name'] for g in block['groups']], ['Group A', 'Group B'])
@@ -50,7 +50,7 @@ class GroupsBlockTests(TestCase):
 
     def test_points_and_goal_difference_for_a_full_group(self):
         play_out(self.stage)
-        first = feed(self.client, self.t)['groups'][0]['groups'][0]['rows']
+        first = feed(self.client, self.t)['group_stages'][0]['groups'][0]['rows']
         # The better seed wins 2-0 every time: 9, 6, 3, 0 points.
         self.assertEqual([r['points'] for r in first], [9, 6, 3, 0])
         self.assertEqual([r['goal_difference'] for r in first], [6, 2, -2, -6])
@@ -90,7 +90,7 @@ class HeadToHeadTests(TestCase):
         h2h = data['head_to_head']
         self.assertEqual(len(h2h), 2)       # four qualifiers, two semi finals
         by_reg = {r['registration_id']: (g['group_number'], r)
-                  for g in data['groups'][0]['groups'] for r in g['rows']}
+                  for g in data['group_stages'][0]['groups'] for r in g['rows']}
         for entry in h2h:
             self.assertEqual(entry['match']['stage'], 'Knockout')
             self.assertEqual(entry['match_id'], entry['match']['match_id'])
@@ -150,7 +150,7 @@ class PicturesAndIdsTests(TestCase):
         data = feed(self.client, self.t)
         ids = {r.id for r in self.regs}
         self.assertEqual({t['registration_id'] for t in data['teams']}, ids)
-        for g in data['groups'][0]['groups']:
+        for g in data['group_stages'][0]['groups']:
             for r in g['rows']:
                 self.assertIn(r['registration_id'], ids)
                 self.assertIn('picture', r)
@@ -184,12 +184,12 @@ class PicturesAndIdsTests(TestCase):
                     for k in ('participant_1', 'participant_2'):
                         if m[k] and m[k]['registration_id'] == reg.id:
                             self.assertEqual(m[k]['picture'], team['logo'])
-        row = next(r for g in data['groups'][0]['groups'] for r in g['rows']
+        row = next(r for g in data['group_stages'][0]['groups'] for r in g['rows']
                    if r['registration_id'] == reg.id)
         self.assertEqual(row['picture'], team['logo'])
 
     def _picture(self, data, reg):
-        return next(r['picture'] for g in data['groups'][0]['groups'] for r in g['rows']
+        return next(r['picture'] for g in data['group_stages'][0]['groups'] for r in g['rows']
                     if r['registration_id'] == reg.id)
 
     def test_studio_picture_of_a_player_beats_the_profile_picture(self):
@@ -215,7 +215,7 @@ class PicturesAndIdsTests(TestCase):
         import os
         data = feed(self.client, self.t)
         with open(os.environ.get('FEED_SAMPLE', os.devnull), 'w') as fh:
-            json.dump({'group_row': data['groups'][0]['groups'][0]['rows'][0],
+            json.dump({'group_row': data['group_stages'][0]['groups'][0]['rows'][0],
                        'head_to_head': data['head_to_head'][0],
                        'third': [m for r in next(s for s in data['bracket'] if s['label'] == self.ko.label)['rounds']
                                  for m in r['matches'] if m['is_third_place']][0]['bracket_side']}, fh, indent=1)
@@ -299,6 +299,63 @@ class PictureOrderTests(TestCase):
         stage = add_stage(t, 0, 'round_robin', advances=1, groups=2, label='G')
         draw(stage, creator)
         data = feed(self.client, t)
-        row = next(r for g in data['groups'][0]['groups'] for r in g['rows']
+        row = next(r for g in data['group_stages'][0]['groups'] for r in g['rows']
                    if r['registration_id'] == self.reg.id)
         self.assertTrue(row['picture'].endswith('esports.png'), row['picture'])
+
+
+class OverlayContractTests(TestCase):
+    """The exact shapes the live overlays read, and the cost of reading them."""
+
+    def _setup(self, n, groups, advances):
+        t, creator, regs = field(n)
+        g = add_stage(t, 0, 'round_robin', advances=advances, groups=groups, label='Groups')
+        ko = add_stage(t, 1, 'single_elimination', label='Knockout')
+        draw(g, creator)
+        play_out(g)
+        with transaction.atomic():
+            stage_engine.advance(g, creator)
+        return t, ko
+
+    def test_groups_is_a_flat_list_of_groups(self):
+        t, _ = self._setup(8, 2, 2)
+        data = feed(self.client, t)
+        self.assertEqual([g['name'] for g in data['groups']], ['Group A', 'Group B'])
+        g = data['groups'][0]
+        self.assertEqual(set(g), {'group_number', 'name', 'stage_id', 'rows'})
+        for key in ('place', 'name', 'registration_id', 'picture', 'logo', 'played', 'won', 'drawn',
+                    'lost', 'goals_for', 'goals_against', 'goal_difference', 'points', 'qualified'):
+            self.assertIn(key, g['rows'][0])
+        self.assertEqual([r['qualified'] for r in g['rows']], [True, True, False, False])
+        self.assertEqual(data['group_stages'][0]['groups'][0]['rows'], g['rows'])
+
+    def test_head_to_head_home_away_and_met(self):
+        t, ko = self._setup(8, 2, 2)
+        data = feed(self.client, t)
+        ids = {m.id: m for m in ko.matches.all()}
+        self.assertTrue(data['head_to_head'])
+        for h in data['head_to_head']:
+            m = ids[h['match_id']]
+            self.assertEqual(h['home']['registration_id'], m.participant_1_id)
+            self.assertEqual(h['away']['registration_id'], m.participant_2_id)
+            for side in (h['home'], h['away']):
+                self.assertEqual(set(side['record']) >= {
+                    'group_number', 'place', 'played', 'won', 'drawn', 'lost', 'goals_for',
+                    'goals_against', 'goal_difference', 'points', 'qualified'}, True)
+                self.assertEqual(side['record']['played'], 3)
+            if h['met']:
+                self.assertTrue(h['met']['stage'].startswith('GROUP '))
+                self.assertEqual(set(h['met']['home']), {'name', 'score'})
+                self.assertEqual(h['met']['home']['name'], h['home']['name'])
+
+    def test_queries_do_not_grow_with_entrants(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        counts = []
+        for n, groups, adv in ((8, 2, 2), (32, 8, 2)):
+            t, _ = self._setup(n, groups, adv)
+            with CaptureQueriesContext(connection) as ctx:
+                feed(self.client, t)
+            counts.append(len(ctx))
+        print('FEED QUERIES 8 entrants / 32 entrants:', counts)
+        self.assertLessEqual(counts[1], counts[0] + 8, counts)

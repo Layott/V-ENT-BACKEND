@@ -23,6 +23,11 @@ from .models import BracketMatch, Progression, TournamentPrizeDistribution, Tour
 
 ROUND_WORDS = {1: 'Final', 2: 'Semi-finals', 3: 'Quarter-finals'}
 
+# What side_identity reads off a registration, joined once so a match list is not
+# a query per person (the feed polls every few seconds).
+_PARTICIPANT_PARTS = tuple('%s__%s' % (p, part) for p in ('participant_1', 'participant_2', 'winner')
+                          for part in ('user', 'team', 'squad'))
+
 
 def _side(registration, score, penalties, request):
     from .views_overlay_feed import side_identity
@@ -67,7 +72,8 @@ def _main_matches(tournament):
     (a tournament run before stages existed) still read as one bracket.
     """
     rows = BracketMatch.objects.filter(tournament=tournament).select_related(
-        'participant_1', 'participant_2', 'winner')
+        'participant_1', 'participant_2', 'winner',
+        *_PARTICIPANT_PARTS)
     stage = tournament.stages.order_by('-order', '-id').first() if hasattr(tournament, 'stages') else None
     if stage is not None and rows.filter(stage__isnull=False).exists():
         from .stage_settings import is_table
@@ -107,7 +113,8 @@ def stations_now_next(tournament, request):
     out = []
     for station in TournamentStation.objects.filter(tournament=tournament).order_by('position', 'id'):
         here = BracketMatch.objects.filter(tournament=tournament, station=station.name).select_related(
-            'participant_1', 'participant_2', 'winner')
+            'participant_1', 'participant_2', 'winner',
+        *_PARTICIPANT_PARTS)
         now = here.filter(status='in_progress').order_by(*BracketMatch.SCHEDULE_ORDER).first()
         waiting = list(here.filter(status='scheduled').order_by(*BracketMatch.SCHEDULE_ORDER))
         waiting.sort(key=lambda m: 0 if (m.participant_1_id and m.participant_2_id) else 1)
@@ -124,7 +131,8 @@ def results_today(tournament, request, limit=20):
     today = timezone.localdate()
     done = BracketMatch.objects.filter(tournament=tournament, status='completed',
                                        completed_at__date=today).select_related(
-        'participant_1', 'participant_2', 'winner').order_by('-completed_at', '-id')[:limit]
+        'participant_1', 'participant_2', 'winner',
+        *_PARTICIPANT_PARTS).order_by('-completed_at', '-id')[:limit]
     return [brief(m, request) for m in done]
 
 
