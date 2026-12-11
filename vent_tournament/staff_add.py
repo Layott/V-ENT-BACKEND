@@ -74,7 +74,34 @@ def add(tournament, actor, person, email, permissions):
     row, made = TournamentStaff.objects.get_or_create(
         tournament=tournament, user=person,
         defaults={'permissions': permissions, 'added_by': actor})
+    if made:
+        tell_helper(tournament, actor, person)
     return {'row': row, 'made': made}
+
+
+def tell_helper(tournament, actor, person):
+    """A new helper is told, in the bell and by email, with the way in.
+
+    CEO, inbox 684 (11 December 2026, the Challengers Cup): "it showed them as
+    added but nothing was sent to the person's email or their notification on
+    the website". Only the emailed invitation (somebody with no account) said
+    anything; somebody who already had an account was added in silence and had
+    no link to the console, because My tournaments lists only what you created.
+    Never raises: the helper is added whether or not the message goes out.
+    """
+    try:
+        from vent_auth.views_notifications import create_notification
+        name = tournament.tournament_title or 'a tournament'
+        who = getattr(actor, 'username', '') or 'The organiser'
+        create_notification(
+            person, 'tournament',
+            'You are helping run %s' % name,
+            '%s added you as a helper on %s. Open the tournament console to start.' % (who, name),
+            link=('/tournaments/%s/manage' % tournament.slug) if tournament.slug else '',
+            metadata={'tournament': tournament.slug, 'kind': 'staff_added'})
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception('could not tell helper %s', getattr(person, 'pk', None))
 
 
 def check_wizard_list(raw, *, organiser_id):
