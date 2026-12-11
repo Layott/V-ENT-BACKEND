@@ -80,10 +80,8 @@ def overlay_label(overlay):
     artefact of how the file arrived and means nothing to the person reading
     the address.
     """
-    from django.utils.text import slugify
-    import os
-    stem = os.path.splitext(str(overlay.name or ''))[0]
-    return slugify(stem)[:60] or 'overlay'
+    from .overlay_names import label_for
+    return label_for(overlay.name)
 
 
 def overlay_path(overlay):
@@ -104,9 +102,10 @@ def overlay_path(overlay):
     """
     owner = overlay.owner
     owner_slug = getattr(owner, 'slug', '') or ''
-    if not owner_slug:
+    if not owner_slug or not overlay.short_name:
         return '/overlay/%s/' % overlay.token
-    return '/overlay/%s/%s/%s/' % (owner_slug, overlay_label(overlay), overlay.token)
+    # The short, permanent address (inbox 679). The token form still works.
+    return '/overlay/%s/%s/' % (owner_slug, overlay.short_name)
 
 
 def file_notes(overlay):
@@ -469,6 +468,41 @@ def serve_overlay(request, token, owner=None, label=None):
     overlay = (TournamentOverlay.objects
                .select_related('tournament')
                .filter(token=str(token)).first())
+    return render_overlay(request, overlay)
+
+
+def serve_overlay_named(request, owner, name):
+    """The short permanent address: /overlay/<owner slug>/<name>/ (inbox 679).
+
+    Same page, same headers and same access rule as the token address, which
+    is public because a browser source cannot sign in. The owner is a
+    tournament or an event, found through the slug history so a renamed one
+    still answers at its old address. The name is the overlay's `short_name`,
+    fixed when it was created; failing that, the first of that owner's overlays
+    whose file name slugifies to it.
+    """
+    from .lookup import find
+    from vent_event.refs import event_by_ref
+
+    rows = None
+    tournament = find(owner)
+    if tournament is not None:
+        rows = TournamentOverlay.objects.filter(tournament=tournament)
+    else:
+        event = event_by_ref(owner)
+        if event is not None:
+            rows = TournamentOverlay.objects.filter(event=event)
+    overlay = None
+    if rows is not None:
+        rows = rows.select_related('tournament', 'event').order_by('id')
+        overlay = rows.filter(short_name=str(name)).first()
+        if overlay is None:
+            overlay = next((o for o in rows if overlay_label(o) == str(name)), None)
+    return render_overlay(request, overlay)
+
+
+def render_overlay(request, overlay):
+    """One page for both addresses, so they cannot drift apart."""
     if overlay is None:
         return HttpResponse(
             '<!doctype html><meta charset="utf-8"><title>Not found</title>'
