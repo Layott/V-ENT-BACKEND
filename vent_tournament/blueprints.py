@@ -37,6 +37,9 @@ from django.db import transaction
 from django.utils import timezone
 
 STEP_DAYS = {'day': 1, 'week': 7, 'fortnight': 14}
+#: Calendar steps, in months. A yearly step is twelve of them, so a cup on
+#: 29 February falls on the 28th in other years and goes back in leap years.
+STEP_MONTHS = {'month': 1, 'year': 12}
 
 #: The dates an edition moves with its start, per row duplicate() copies (the
 #: tournament, each stage, the one-to-one rows by name). A date left out opens
@@ -73,7 +76,7 @@ def _zone(bp):
 
 def start_of(bp, k):
     """The k-th scheduled start (k from 0), or None when nothing is scheduled."""
-    if bp.every not in STEP_DAYS and bp.every != 'month':
+    if bp.every not in STEP_DAYS and bp.every not in STEP_MONTHS:
         return None
     if bp.first_start is None:
         return None
@@ -82,10 +85,20 @@ def start_of(bp, k):
     if bp.every in STEP_DAYS:
         day = local.date() + timedelta(days=STEP_DAYS[bp.every] * k)
     else:
-        index = local.month - 1 + k
+        index = local.month - 1 + STEP_MONTHS[bp.every] * k
         year, month = local.year + index // 12, index % 12 + 1
         day = date(year, month, min(local.day, calendar.monthrange(year, month)[1]))
     return datetime.combine(day, local.time()).replace(tzinfo=zone)
+
+
+def first_after_source(source, every, zone_name='Africa/Lagos'):
+    """The start of the edition after `source` itself, for a tournament made
+    with a repeat: the source is the first run, so the schedule begins one
+    step on, at the same wall clock time. None when there is no step."""
+    from .models import TournamentBlueprint
+    probe = TournamentBlueprint(every=every, timezone=zone_name,
+                                first_start=source.start_date_and_time)
+    return start_of(probe, 1)
 
 
 def next_after(bp, moment):
@@ -98,7 +111,8 @@ def next_after(bp, moment):
     if bp.every in STEP_DAYS:
         k = int((moment - first).total_seconds() // (STEP_DAYS[bp.every] * 86400)) - 1
     else:
-        k = (moment.year - first.year) * 12 + moment.month - first.month - 1
+        months = (moment.year - first.year) * 12 + moment.month - first.month
+        k = months // STEP_MONTHS[bp.every] - 1
     k = max(k, 0)
     while True:
         start = start_of(bp, k)

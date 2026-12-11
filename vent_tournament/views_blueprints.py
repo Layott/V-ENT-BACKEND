@@ -184,6 +184,12 @@ def blueprint_list(request):
         return err
     values = _read_schedule(request.data, partial=False)
     values['name'] = values['name'] or _default_name(source.tournament_title)
+    if (values['first_start'] is None and values['every'] != 'none'
+            and inputs.read_bool(request.data, 'after_tournament')):
+        # A tournament made with a repeat is the first run: the schedule
+        # begins one step after it, at the same wall clock time.
+        values['first_start'] = blueprints.first_after_source(
+            source, values['every'], values['timezone'])
     problem = _schedule_problem(values['every'], values['first_start'], changed_start=True)
     if problem:
         return problem
@@ -219,6 +225,13 @@ def blueprint_detail(request, blueprint_ref):
         values['tournament'] = source
     every = values.get('every', bp.every)
     first_start = values['first_start'] if 'first_start' in values else bp.first_start
+    if (first_start is None and every != 'none' and bp.tournament_id
+            and inputs.read_bool(request.data, 'after_tournament')):
+        # Switching a blueprint that had no schedule onto a real pattern, from
+        # Manage: begin one step after the tournament, as the create door does.
+        first_start = blueprints.first_after_source(
+            bp.tournament, every, values.get('timezone', bp.timezone))
+        values['first_start'] = first_start
     problem = _schedule_problem(every, first_start, changed_start='first_start' in values)
     if problem:
         return problem
