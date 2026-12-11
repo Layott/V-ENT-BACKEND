@@ -256,6 +256,7 @@ urlpatterns = [
     path("get-tournament-participants/<str:tournament_id>/", get_tournament_participants, name="get_tournament_participants"),
     path("update-bracket/<str:tournament_id>/", update_bracket, name="update_bracket"),
     path("get-organizer-tournaments/", get_organizer_tournaments, name="get_organizer_tournaments"),
+    path("get-helping-tournaments/", get_helping_tournaments, name="get_helping_tournaments"),
     path("delete-draft/<str:tournament_id>/", delete_draft, name="delete_draft"),
     # Deleting a published tournament, which nothing could do: the only path
     # was `delete-draft/`, which refuses anything published and destroyed the
