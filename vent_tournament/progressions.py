@@ -364,8 +364,9 @@ def clear(stage):
     stage.outgoing.update(sent=[], fired_at=None)
 
 
-def pull(line, user):
-    """The organiser sends a line that waits to be pressed."""
+def pull(line, user, order=None):
+    """The organiser sends a line that waits to be pressed, in `order` when
+    they placed its people by hand (inbox 705)."""
     from . import stage_engine
     source = line.source
     if line.fired_at is not None:
@@ -377,7 +378,7 @@ def pull(line, user):
         return stage_engine.fill_targets(user, [line])
     if not stage_engine.stage_finished(source):
         raise stage_engine.StageEngineError('STAGE_NOT_FINISHED', open=stage_engine.open_count(source))
-    fire(line, user)
+    fire(line, user, order or None)
     return stage_engine.after_fire(source, user, [line])
 
 
