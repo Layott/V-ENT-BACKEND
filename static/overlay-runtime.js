@@ -39,6 +39,33 @@
 
   var lastVersion = null;
 
+  /* Opened with no `?s=`, the page follows the tournament's live broadcast
+     (inbox 695). The server chose the feed when the page loaded; the public
+     feed says only whether a broadcast is live, because a broadcast's token is
+     the credential for its own feed. So the page asks the server again, with a
+     reload, when a broadcast starts while it reads the public feed, or when
+     the broadcast it follows ends (rather than blanking on `retired`). At most
+     once a minute per page, so a race can never become a loop. */
+  var FOLLOW = tag && tag.getAttribute('data-follow') === '1';
+  var ON_BROADCAST = FEED.indexOf('/studio/') !== -1;
+  function followMoved(data) {
+    if (!FOLLOW || !data) return false;
+    var moved = ON_BROADCAST
+      ? Boolean(data.session && data.session.retired)
+      : data.broadcast_live === true;
+    if (!moved) return false;
+    var key = 'vent-follow:' + location.pathname;
+    var last = 0;
+    try { last = Number(window.sessionStorage.getItem(key) || 0); } catch (e) { /* private mode */ }
+    /* Inside the guard: the public feed is still right, so it is drawn; a
+       broadcast that ended keeps its last frame rather than blanking, and
+       the reload happens on the first poll after the minute. */
+    if (Date.now() - last < 60000) return ON_BROADCAST;
+    try { window.sessionStorage.setItem(key, String(Date.now())); } catch (e) { /* private mode */ }
+    location.reload();
+    return true;
+  }
+
   /* Which team this overlay is about. The overlay's own convention wins: `?t=`
      is what every pack I have seen uses, and rewriting it would break files
      that already work. */
@@ -761,6 +788,7 @@
         if (!body || body.status !== 'success') return;
         failures = 0;
         var data = body.data;
+        if (followMoved(data)) return;
         /* Redraw only when something moved. A browser source runs for six hours
            at a venue, often on a hotspot, and re-rendering an animation every
            four seconds is how an overlay ends up stuttering on air. */

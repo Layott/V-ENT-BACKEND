@@ -1452,6 +1452,14 @@ def overlay_feed(request, tournament_id):
     from . import on_air as on_air_rules
     knockout = knockout_feed.block(tournament, request)
     on_air_data = on_air_rules.for_tournament(tournament, request)
+    # Whether a broadcast of this tournament is live, and nothing else about it:
+    # a page following the broadcast (opened with no `?s=`) reloads when this
+    # turns on, and the server then hands it that broadcast's own feed. The
+    # broadcast's token is its feed's credential and is never in this public
+    # one (inbox 695).
+    from .models import BroadcastSession
+    broadcast_live = BroadcastSession.objects.filter(tournament=tournament,
+                                                     status='live').exists()
 
     # The bracket drawn from its seats, and the one list of what happened
     # (P1e). Both are public facts; the list never says who recorded a result.
@@ -1518,6 +1526,7 @@ def overlay_feed(request, tournament_id):
         # The match on air, and the one behind it, for a design wired to the
         # score and the players (inbox 670). A broadcast's own feed replaces it.
         'on_air': on_air_data,
+        'broadcast_live': broadcast_live,
         # What happened, newest first: results (and whether each still
         # stands), stages started and finished, places sent, the winner.
         'happenings': happened,
@@ -1564,7 +1573,8 @@ def overlay_feed(request, tournament_id):
         + '-' + _groups_stamp(groups)
         + '-' + _digest('|'.join('%s:%s:%s' % (h['match']['match_id'], h['sides'][0]['registration_id'], h['sides'][1]['registration_id']) for h in head_to_head))
         + '-' + knockout_feed.stamp(knockout)
-        + '-' + on_air_rules.stamp(on_air_data),
+        + '-' + on_air_rules.stamp(on_air_data)
+        + ('-L' if broadcast_live else ''),
     }, 'message': ''})
 
 

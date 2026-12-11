@@ -524,6 +524,7 @@ def render_overlay(request, overlay):
     # Whichever kind of thing this overlay belongs to. Reading `.tournament`
     # unconditionally is what happens the moment a field that was always set
     # can be null, and it threw a NoneType on every event overlay.
+    follow_attr = ''
     if overlay.event_id:
         owner = overlay.event
         feed = request.build_absolute_uri(
@@ -536,12 +537,24 @@ def render_overlay(request, overlay):
         # feed, which also carries the match on air, the clock and the rest, so
         # a design can bind them. Only a live broadcast of the same tournament.
         studio_token = str(request.GET.get('s') or '').strip()
-        if studio_token:
-            from .models import BroadcastSession
+        from .models import BroadcastSession
+        live = None
+        if studio_token and studio_token.lower() != 'off':
             live = BroadcastSession.objects.filter(token=studio_token, status='live',
                                                    tournament=owner).first()
-            if live is not None:
-                feed = request.build_absolute_uri('/studio/%s/feed/' % live.token)
+        elif not studio_token:
+            # With no `?s=` the page follows the tournament's live broadcast
+            # (inbox 695): the newest live one, the same one the public feed's
+            # `on_air` already reads. The runtime is told it is following, so
+            # it asks again (a reload) when a broadcast starts or the one it
+            # follows ends; the broadcast's token is never put in the public
+            # feed, because it is the credential for the studio feed.
+            # `?s=off` keeps a page on the public feed for good.
+            live = (BroadcastSession.objects.filter(tournament=owner, status='live')
+                    .order_by('-id').first())
+            follow_attr = ' data-follow="1"'
+        if live is not None:
+            feed = request.build_absolute_uri('/studio/%s/feed/' % live.token)
     runtime = request.build_absolute_uri(
         '/static/overlay-runtime.js?v=%s' % _runtime_version())
 
@@ -595,8 +608,8 @@ def render_overlay(request, overlay):
 
     tag = (
         '<script id="vent-overlay-runtime" '
-        'data-feed="%s" data-every="4000"%s%s%s%s src="%s"></script>'
-        % (feed, layers_attr, sits_attr, binds_attr, state_attr, runtime))
+        'data-feed="%s" data-every="4000"%s%s%s%s%s src="%s"></script>'
+        % (feed, follow_attr, layers_attr, sits_attr, binds_attr, state_attr, runtime))
 
     response = HttpResponse(_inject(markup, tag),
                             content_type='text/html; charset=utf-8')
