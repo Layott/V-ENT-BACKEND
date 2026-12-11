@@ -105,6 +105,17 @@ class SendWhenPressedTests(Placed):
         self.assertIsNone(self.ko.drawn_at)
         self.assertIsNone(Progression.objects.get(pk=line['id']).fired_at)
 
+    def test_an_order_that_is_not_numbers_is_refused_not_a_500(self):
+        # Found in review: int("abc") and int(None) reached the screen as 500s.
+        self.close()
+        line = self.preview_line()
+        url = self.base + 'lines/%d/pull/' % line['id']
+        for bad in (['abc'], [None]):
+            res = self.api.post(url, {'order': bad}, format='json')
+            self.assertEqual((res.status_code, res.json()['code']), (400, 'NOT_A_NUMBER'), bad)
+        self.ko.refresh_from_db()
+        self.assertIsNone(self.ko.drawn_at)
+
     def test_no_pairs_once_sent(self):
         self.close()
         line = self.preview_line()
@@ -124,6 +135,12 @@ class AdvanceTests(Placed):
         res = self.api.post(self.base + 'advance/', {'order': traded(order, a, b)}, format='json')
         self.assertEqual(res.status_code, 200, res.content)
         self.assertEqual(round_one(self.ko), [traded(p, a, b) for p in pairs])
+
+    def test_advance_refuses_an_order_that_is_not_numbers(self):
+        res = self.api.post(self.base + 'advance/', {'order': ['abc']}, format='json')
+        self.assertEqual((res.status_code, res.json()['code']), (400, 'NOT_A_NUMBER'))
+        self.ko.refresh_from_db()
+        self.assertIsNone(self.ko.drawn_at)
 
 
 class RandomHasNoPairsTests(Placed):

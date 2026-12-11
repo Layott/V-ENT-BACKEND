@@ -311,7 +311,12 @@ def fire(line, user, order=None):
         raise stage_engine.StageEngineError('NOT_IN_THIS_STAGE', 'order')
     if order:
         allowed = set(line.source.entrants or [])
-        wanted = [int(i) for i in order]
+        try:
+            wanted = [int(i) for i in order]
+        except (TypeError, ValueError):
+            # ["abc"] or [null] was a 500 on both doors that send an order
+            # (review of inbox 705): a coded refusal instead.
+            raise stage_engine.StageEngineError('NOT_A_NUMBER', 'order')
         if any(i not in allowed for i in wanted):
             raise stage_engine.StageEngineError('NOT_IN_THIS_STAGE', 'order')
         if len(set(wanted)) != len(wanted):

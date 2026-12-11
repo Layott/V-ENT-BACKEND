@@ -161,6 +161,10 @@ def first_round_preview(stage):
     feeding = progressions.incoming(stage)
     if not feeding:
         return None
+    if stage.format != 'double_elimination' and any(l.side == 'losers' for l in feeding):
+        # `draw_into` folds a lower side into anything but a double
+        # elimination; saving refuses such a link, so do not guess at one.
+        return None
     carried, names = [], {}
     for line in feeding:
         if line.side == 'losers':
