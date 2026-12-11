@@ -7,6 +7,8 @@ goes, control the animation". What would hurt on the day:
 * first place's name landing in the MVP's box (a field that is not the one chosen);
 * a stranger replaying or hiding a design on air.
 """
+import json
+
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
@@ -159,6 +161,57 @@ class DesignBindingTests(TestCase):
         self.assertIn('/studio/%s/feed/' % session['token'], page)
         plain = APIClient().get('/overlay/%s/?s=not-a-broadcast' % self.overlay.token).content.decode()
         self.assertNotIn('/studio/', plain.split('data-feed=')[1].split(' ')[0])
+
+    def _feed_of(self, query=''):
+        page = APIClient().get('/overlay/%s/%s' % (self.overlay.token, query)).content.decode()
+        tag = page.split('id="vent-overlay-runtime"')[1].split('>')[0]
+        return tag.split('data-feed="')[1].split('"')[0], 'data-follow="1"' in tag
+
+    def test_with_no_s_the_page_follows_the_live_broadcast(self):
+        """Inbox 695: a page opened with no `?s=` reads the tournament's live
+        broadcast, and is told it is following so it can ask again."""
+        feed, follows = self._feed_of()
+        self.assertIn('/tournament/%s/overlay-feed/' % self._key(), feed)
+        self.assertTrue(follows)
+        self._as(self.organiser)
+        session = self.client.post('/tournament/%s/studio/sessions/' % self._key(), {'name': 'Day 1'},
+                                   format='json').json()['data']['session']
+        feed, follows = self._feed_of()
+        self.assertIn('/studio/%s/feed/' % session['token'], feed)
+        self.assertTrue(follows)
+
+    def test_s_off_stays_on_the_public_feed_and_a_named_broadcast_is_not_following(self):
+        self._as(self.organiser)
+        session = self.client.post('/tournament/%s/studio/sessions/' % self._key(), {'name': 'Day 1'},
+                                   format='json').json()['data']['session']
+        feed, follows = self._feed_of('?s=off')
+        self.assertNotIn('/studio/', feed)
+        self.assertFalse(follows)
+        feed, follows = self._feed_of('?s=%s' % session['token'])
+        self.assertIn('/studio/%s/feed/' % session['token'], feed)
+        self.assertFalse(follows)
+
+    def test_the_public_feed_says_a_broadcast_is_live_and_never_names_it(self):
+        url = '/tournament/%s/overlay-feed/' % self._key()
+        before = APIClient().get(url).json()['data']
+        self.assertIs(before['broadcast_live'], False)
+        self._as(self.organiser)
+        session = self.client.post('/tournament/%s/studio/sessions/' % self._key(), {'name': 'Day 1'},
+                                   format='json').json()['data']['session']
+        cache.clear()
+        raw = APIClient().get(url).content.decode()
+        self.assertIs(json.loads(raw)['data']['broadcast_live'], True)
+        self.assertNotIn(session['token'], raw)
+        self.assertNotEqual(json.loads(raw)['data']['version'], before['version'])
+
+    def test_the_runtime_reloads_a_following_page_at_most_once_a_minute(self):
+        import os
+        from django.conf import settings
+        with open(os.path.join(settings.BASE_DIR, 'static', 'overlay-runtime.js'), encoding='utf-8') as fh:
+            source = fh.read()
+        self.assertIn("getAttribute('data-follow')", source)
+        self.assertIn('if (followMoved(data)) return;', source)
+        self.assertIn('60000', source.split('function followMoved')[1].split('location.reload')[0])
 
 
 class WiringUsabilityTests(DesignBindingTests):
