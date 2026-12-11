@@ -543,7 +543,23 @@
   var lastSignature = null;
   var hasClock = BINDINGS.some(function (b) { return String(b.field).indexOf('clock') === 0; });
 
-  function setValue(el, kind, value) {
+  /* How a wired picture sits in its box (inbox 670): `fit` cover or contain,
+     `position` center or top. Written only when the organiser chose one, so a
+     design nobody adjusted is drawn exactly as its designer drew it. */
+  function setPictureLook(el, opts) {
+    if (!opts) return;
+    var fit = opts.fit === 'contain' || opts.fit === 'cover' ? opts.fit : '';
+    var where = opts.position === 'top' || opts.position === 'center' ? opts.position : '';
+    if (el.tagName === 'IMG') {
+      if (fit) el.style.objectFit = fit;
+      if (where) el.style.objectPosition = where;
+    } else {
+      if (fit) el.style.backgroundSize = fit;
+      if (where) el.style.backgroundPosition = where;
+    }
+  }
+
+  function setValue(el, kind, value, opts) {
     if (!el) return;
     if (kind === 'src') {
       var url = String(value || '');
@@ -553,6 +569,7 @@
       } else {
         el.style.backgroundImage = url ? 'url("' + url.replace(/"/g, '%22') + '")' : 'none';
       }
+      setPictureLook(el, opts);
     } else if (kind === 'show') {
       el.style.display = value && value !== '0' && value !== 'false' ? '' : 'none';
     } else {
@@ -561,11 +578,28 @@
     }
   }
 
+  /* What an element held before any wiring touched it, kept the first time it
+     is wired so that unwiring it in the studio's preview puts it back. */
+  function keepOriginal(el) {
+    if (el.__ventOrig) return;
+    el.__ventOrig = { html: el.innerHTML, style: el.getAttribute('style'), src: el.getAttribute('src') };
+  }
+  function restoreOriginal(selector) {
+    var el = document.querySelector(selector);
+    if (!el || !el.__ventOrig) return;
+    var o = el.__ventOrig;
+    el.innerHTML = o.html;
+    if (o.style === null) el.removeAttribute('style'); else el.setAttribute('style', o.style);
+    if (o.src === null) el.removeAttribute('src'); else el.setAttribute('src', o.src);
+    el.__ventBindTemplate = null;
+  }
+
   function applyBindings(data) {
     var signature = [];
     BINDINGS.forEach(function (b) {
       var el = document.querySelector(b.selector);
       if (!el) return;
+      keepOriginal(el);
       if (b.delay_ms) el.style.animationDelay = b.delay_ms + 'ms';
       if (b.kind === 'repeat') {
         var rows = read(b.field, null, data);
@@ -584,7 +618,7 @@
             try { target = copy.querySelector(':scope > ' + f.selector); } catch (e) { target = null; }
             if (!target) target = copy.querySelector(f.selector);
             var v = read(f.field, row, data);
-            setValue(target, f.kind, v);
+            setValue(target, f.kind, v, f);
             signature.push(String(v));
           });
           el.appendChild(copy);
@@ -593,7 +627,7 @@
         return;
       }
       var value = read(b.field, null, data);
-      setValue(el, b.kind, value);
+      setValue(el, b.kind, value, b);
       if (String(b.field).indexOf('clock') !== 0) signature.push(String(value));
     });
     var joined = signature.join('|');
@@ -631,7 +665,26 @@
       .catch(function () { /* the venue's line dropped; the design stays as it is */ });
   }
   if (STATE) { pollState(); setInterval(pollState, 2000); }
-  if (hasClock) {
+
+  /* The studio's wiring screen previews an unsaved wiring by posting it into
+     this page while it sits in a frame (inbox 670). Only a framed page listens:
+     a page open as a browser source in OBS is the top window and ignores it. */
+  if (window.parent && window.parent !== window) {
+    window.addEventListener('message', function (event) {
+      /* Only the page that framed us may rewire us. */
+      if (event.source !== window.parent) return;
+      var msg = event.data;
+      if (!msg || msg.type !== 'vent-bindings' || !Array.isArray(msg.bindings)) return;
+      var stillWired = {};
+      msg.bindings.forEach(function (b) { stillWired[b.selector] = true; });
+      BINDINGS.forEach(function (b) { if (!stillWired[b.selector]) restoreOriginal(b.selector); });
+      BINDINGS = msg.bindings;
+      lastSignature = null;
+      if (lastData) applyBindings(lastData);
+    });
+    try { window.parent.postMessage({ type: 'vent-bindings-ready' }, '*'); } catch (e) { /* no parent to tell */ }
+  }
+  if (hasClock || (window.parent && window.parent !== window)) {
     setInterval(function () {
       if (!lastData) return;
       BINDINGS.forEach(function (b) {

@@ -179,38 +179,71 @@ def elements(markup):
 # by the check below, so a field offered is always a field the feed carries.
 # ---------------------------------------------------------------------------
 
+GROUPS = ('Match on air', 'Up next', 'Tournament', 'Clock', 'Champion and MVP',
+          'Final places', 'Lists and tables')
+
+FITS = ('cover', 'contain')
+POSITIONS = ('center', 'top')
+
+
 def field_catalogue(places=8):
+    """Every field a design can point at, in plain words, grouped the way an
+    organiser thinks of the broadcast. `group` is one of GROUPS."""
     f = []
 
-    def add(key, label, kind='text'):
-        f.append({'key': key, 'label': label, 'kind': kind})
+    def add(group, key, label, kind='text'):
+        f.append({'key': key, 'label': label, 'kind': kind, 'group': group})
 
-    add('tournament.title', 'Tournament name')
-    add('tournament.logo', 'Tournament logo', 'picture')
-    add('tournament.venue', 'Venue')
-    add('on_air.station', 'Station on air')
-    for side, word in (('home', 'Left side'), ('away', 'Right side')):
-        add('on_air.match.%s.name' % side, '%s on air: name' % word)
-        add('on_air.match.%s.logo' % side, '%s on air: picture' % word, 'picture')
-        add('on_air.match.%s.score' % side, '%s on air: score' % word)
-        add('on_air.match.%s.penalties' % side, '%s on air: penalties' % word)
-    add('clock.text', 'Clock (minutes:seconds)')
-    add('clock.label', 'Clock label')
-    add('knockout.champion.name', 'Champion: name')
-    add('knockout.champion.logo', 'Champion: picture', 'picture')
-    add('knockout.mvp.name', 'MVP: name')
-    add('knockout.mvp.logo', 'MVP: picture', 'picture')
-    add('knockout.mvp.note', 'MVP: why')
+    g = 'Match on air'
+    for side, word in (('home', 'Home'), ('away', 'Away')):
+        add(g, 'on_air.match.%s.name' % side, '%s player or team name' % word)
+        add(g, 'on_air.match.%s.score' % side, '%s score' % word)
+        add(g, 'on_air.match.%s.logo' % side,
+            '%s picture (player photo, or team logo in team games)' % word, 'picture')
+        add(g, 'on_air.match.%s.tag' % side, '%s short name' % word)
+        add(g, 'on_air.match.%s.penalties' % side, '%s penalties' % word)
+    add(g, 'on_air.match.round_label', 'Round (Final, Semi-finals, ...)')
+    add(g, 'on_air.match.round_number', 'Round number')
+    add(g, 'on_air.match.match_number', 'Match number')
+    add(g, 'on_air.station', 'Station')
+
+    g = 'Up next'
+    for side, word in (('home', 'Home'), ('away', 'Away')):
+        add(g, 'on_air.next.%s.name' % side, 'Next match, %s player or team name' % word.lower())
+        add(g, 'on_air.next.%s.logo' % side, 'Next match, %s picture' % word.lower(), 'picture')
+    add(g, 'on_air.next.round_label', 'Next match round')
+
+    g = 'Tournament'
+    add(g, 'tournament.title', 'Tournament name')
+    add(g, 'tournament.logo', 'Tournament logo', 'picture')
+    add(g, 'tournament.banner', 'Tournament banner', 'picture')
+    add(g, 'tournament.prize_pool', 'Prize pool')
+    add(g, 'tournament.venue', 'Venue')
+
+    g = 'Clock'
+    add(g, 'clock.text', 'Clock (minutes:seconds)')
+    add(g, 'clock.label', 'Clock label')
+
+    g = 'Champion and MVP'
+    add(g, 'knockout.champion.name', 'Champion name')
+    add(g, 'knockout.champion.logo', 'Champion picture', 'picture')
+    add(g, 'knockout.mvp.name', 'MVP name')
+    add(g, 'knockout.mvp.logo', 'MVP picture', 'picture')
+    add(g, 'knockout.mvp.note', 'MVP, why')
+
+    g = 'Final places'
     for i in range(places):
         n = i + 1
-        add('knockout.places.%d.name' % i, 'Place %d: name' % n)
-        add('knockout.places.%d.logo' % i, 'Place %d: picture' % n, 'picture')
-        add('knockout.places.%d.prize' % i, 'Place %d: prize' % n)
+        add(g, 'knockout.places.%d.name' % i, 'Place %d name' % n)
+        add(g, 'knockout.places.%d.logo' % i, 'Place %d picture' % n, 'picture')
+        add(g, 'knockout.places.%d.prize' % i, 'Place %d prize' % n)
+
+    g = 'Lists and tables'
     for key, label in (('knockout.places', 'The places, one row each'),
                        ('knockout.results_today', "Today's results, one row each"),
                        ('knockout.stations', 'The stations, one row each'),
-                       ('standings', 'The table, one row each')):
-        add(key, label, 'list')
+                       ('standings', 'Group tables, one row each')):
+        add(g, key, label, 'list')
     return f
 
 
@@ -262,6 +295,17 @@ def clean_bindings(markup, raw):
             row['delay_ms'] = max(0, min(10000, int(item.get('delay_ms') or 0)))
         except (TypeError, ValueError):
             raise BindingError('BAD_DELAY')
+        if kind == 'src':
+            fit = str(item.get('fit') or '').strip()
+            where = str(item.get('position') or '').strip()
+            if fit and fit not in FITS:
+                raise BindingError('BAD_FIT', fit)
+            if where and where not in POSITIONS:
+                raise BindingError('BAD_POSITION', where)
+            if fit:
+                row['fit'] = fit
+            if where:
+                row['position'] = where
         if kind == 'repeat':
             allowed = set(ROW_FIELDS.get(field, []))
             inside = {r['selector'] for r in found[selector].get('row_fields', [])}
@@ -276,7 +320,19 @@ def clean_bindings(markup, raw):
                     raise BindingError('UNKNOWN_FIELD', s_field)
                 if s_kind not in ('text', 'src', 'show'):
                     raise BindingError('UNKNOWN_KIND', s_kind)
-                rows.append({'selector': s_sel, 'kind': s_kind, 'field': s_field})
+                sub_row = {'selector': s_sel, 'kind': s_kind, 'field': s_field}
+                if s_kind == 'src':
+                    s_fit = str((sub or {}).get('fit') or '').strip()
+                    s_pos = str((sub or {}).get('position') or '').strip()
+                    if s_fit and s_fit not in FITS:
+                        raise BindingError('BAD_FIT', s_fit)
+                    if s_pos and s_pos not in POSITIONS:
+                        raise BindingError('BAD_POSITION', s_pos)
+                    if s_fit:
+                        sub_row['fit'] = s_fit
+                    if s_pos:
+                        sub_row['position'] = s_pos
+                rows.append(sub_row)
             row['row_fields'] = rows
             # As many rows as the designer drew, unless the organiser says how
             # many: a leaderboard made for eight does not grow to sixteen.

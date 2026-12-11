@@ -7,6 +7,7 @@ goes, control the animation". What would hurt on the day:
 * first place's name landing in the MVP's box (a field that is not the one chosen);
 * a stranger replaying or hiding a design on air.
 """
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.utils import timezone
@@ -32,6 +33,7 @@ LEADERBOARD = """<!doctype html><html><head><style>.row{animation:in .4s}</style
 
 class DesignBindingTests(TestCase):
     def setUp(self):
+        cache.clear()  # the public feed reuses its on-air block for two seconds
         self.client = APIClient()
         game = Games.objects.get_or_create(game_title='Design Probe')[0]
         self.organiser = a_user('db_org')
@@ -157,3 +159,97 @@ class DesignBindingTests(TestCase):
         self.assertIn('/studio/%s/feed/' % session['token'], page)
         plain = APIClient().get('/overlay/%s/?s=not-a-broadcast' % self.overlay.token).content.decode()
         self.assertNotIn('/studio/', plain.split('data-feed=')[1].split(' ')[0])
+
+
+class WiringUsabilityTests(DesignBindingTests):
+    """Inbox 670: the organiser could not find the score, the player names or
+    the pictures, and a saved wiring needed several presses to show."""
+
+    def test_the_picker_is_grouped_and_names_players_scores_and_pictures(self):
+        fields = self.listing()['fields']
+        groups = {f['group'] for f in fields}
+        for wanted in ('Match on air', 'Up next', 'Tournament', 'Lists and tables'):
+            self.assertIn(wanted, groups)
+        by_key = {f['key']: f for f in fields}
+        self.assertEqual(by_key['on_air.match.home.name']['label'], 'Home player or team name')
+        self.assertEqual(by_key['on_air.match.away.score']['label'], 'Away score')
+        self.assertEqual(by_key['on_air.match.home.logo']['kind'], 'picture')
+        self.assertEqual(by_key['tournament.banner']['kind'], 'picture')
+        self.assertIn('tournament.prize_pool', by_key)
+        self.assertTrue(all(f.get('group') in design_binding.GROUPS for f in fields))
+
+    def test_every_field_offered_is_in_the_public_feed(self):
+        feed = APIClient().get('/tournament/%s/overlay-feed/' % self._key()).json()['data']
+
+        def reachable(path):
+            node = feed
+            for part in path.split('.'):
+                if isinstance(node, list):
+                    if not part.isdigit() or int(part) >= len(node):
+                        return True  # an empty list is a feed that has no rows yet
+                    node = node[int(part)]
+                elif node is None:
+                    return True  # a block not filled yet, such as the champion before the final
+                elif isinstance(node, dict):
+                    if part not in node:
+                        return False
+                    node = node[part]
+                else:
+                    return False
+            return True
+
+        for f in design_binding.field_catalogue():
+            if f['key'].startswith('clock.') or f['key'] == 'standings':
+                continue  # the clock is a broadcast's, and the table is `teams` renamed by the runtime
+            if f['key'].startswith('on_air.match.') or f['key'].startswith('on_air.next.'):
+                # no match on air in this fixture: only the block itself must exist
+                self.assertIn('on_air', feed, f['key'])
+                continue
+            self.assertTrue(reachable(f['key']), f['key'])
+
+    def test_a_picture_can_be_fitted_and_positioned_and_a_bad_choice_is_refused(self):
+        data = self.listing()
+        pic = next(e for e in data['elements'] if e['kind'] == 'src' and 'mvp' in e['selector'])
+        ok = {'selector': pic['selector'], 'kind': 'src', 'field': 'on_air.match.home.logo',
+              'fit': 'contain', 'position': 'top'}
+        res = self.client.post(self.base + 'bindings/', {'bindings': [ok]}, format='json')
+        self.assertEqual(res.status_code, 200, res.content[:300])
+        saved = res.json()['data']['bindings'][0]
+        self.assertEqual((saved['fit'], saved['position']), ('contain', 'top'))
+        page = APIClient().get('/overlay/%s/' % self.overlay.token).content.decode()
+        self.assertIn('on_air.match.home.logo', page)
+        self.assertIn('contain', page)
+        bad = dict(ok, fit='stretch')
+        res = self.client.post(self.base + 'bindings/', {'bindings': [bad]}, format='json')
+        self.assertEqual(res.json()['code'], 'BAD_FIT')
+
+    def test_saving_twice_in_a_row_keeps_the_second(self):
+        data = self.listing()
+        name = self.by_sample(data['elements'], 'MVP NAME')['selector']
+        for field in ('on_air.match.home.name', 'on_air.match.away.name'):
+            res = self.client.post(self.base + 'bindings/', {'bindings': [
+                {'selector': name, 'kind': 'text', 'field': field}]}, format='json')
+            self.assertEqual(res.status_code, 200)
+        page = APIClient().get('/overlay/%s/' % self.overlay.token).content.decode()
+        self.assertIn('on_air.match.away.name', page)
+        self.assertNotIn('on_air.match.home.name', page)
+
+    def test_the_feed_carries_the_match_on_air_with_players_scores_and_pictures(self):
+        from .models import BracketMatch, TournamentStation
+        station = TournamentStation.objects.create(tournament=self.tournament, name='Station 1')
+        a, b = a_user('wire_a'), a_user('wire_b')
+        from .models import TournamentRegistration
+        ra = TournamentRegistration.objects.create(tournament=self.tournament, user=a, status='confirmed')
+        rb = TournamentRegistration.objects.create(tournament=self.tournament, user=b, status='confirmed')
+        BracketMatch.objects.create(tournament=self.tournament, round_number=1, match_number=1,
+                                    participant_1=ra, participant_2=rb, status='in_progress',
+                                    station=station.name, score_p1=2, score_p2=1)
+        feed = APIClient().get('/tournament/%s/overlay-feed/' % self._key()).json()['data']
+        match = feed['on_air']['match']
+        self.assertEqual((match['home']['score'], match['away']['score']), (2, 1))
+        self.assertTrue(match['home']['name'])
+        self.assertIn('logo', match['home'])
+        self.assertEqual(match['round_label'], 'Final')
+        self.assertEqual(feed['on_air']['station'], 'Station 1')
+        self.assertIn('banner', feed['tournament'])
+        self.assertIn('prize_pool', feed['tournament'])
