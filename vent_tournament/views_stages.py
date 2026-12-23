@@ -518,7 +518,12 @@ def _line_preview(stage):
                     'fired_at': line.fired_at,
                     'rows': [{'registration_id': r['registration_id'], 'name': r.get('name'),
                               'handle': r.get('handle'), 'group': r.get('group'),
-                              'rank': r.get('rank')} for r in rows]})
+                              'rank': r.get('rank')} for r in rows],
+                    # Who would meet whom in the target's first round, for a
+                    # knockout placed by hand (inbox 705); None where the
+                    # target is not one or nothing honest can be shown yet.
+                    'pairs': (None if line.fired_at
+                              else stage_engine.first_round_preview(line.target))})
     return out
 
 
@@ -539,9 +544,14 @@ def pull_line(request, tournament_id, stage_id, line_id):
     line = stage.outgoing.filter(pk=line_id).select_related('source', 'target').first()
     if line is None:
         return _err('No such line from this stage.', 'LINE_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    # The order the organiser placed them in (inbox 705), among this stage's
+    # own entrants only: the same rule Advance's `order` keeps.
+    order = request.data.get('order')
+    if order is not None and not isinstance(order, list):
+        return _err('Send the order as a list.', 'VALIDATION_FAILED', field='order')
     try:
         with transaction.atomic():
-            result = progressions.pull(line, user)
+            result = progressions.pull(line, user, order=order)
     except stage_engine.StageEngineError as exc:
         return _engine_err(exc)
     stage.refresh_from_db()

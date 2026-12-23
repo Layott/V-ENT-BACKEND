@@ -311,7 +311,12 @@ def fire(line, user, order=None):
         raise stage_engine.StageEngineError('NOT_IN_THIS_STAGE', 'order')
     if order:
         allowed = set(line.source.entrants or [])
-        wanted = [int(i) for i in order]
+        try:
+            wanted = [int(i) for i in order]
+        except (TypeError, ValueError):
+            # ["abc"] or [null] was a 500 on both doors that send an order
+            # (review of inbox 705): a coded refusal instead.
+            raise stage_engine.StageEngineError('NOT_A_NUMBER', 'order')
         if any(i not in allowed for i in wanted):
             raise stage_engine.StageEngineError('NOT_IN_THIS_STAGE', 'order')
         if len(set(wanted)) != len(wanted):
@@ -364,8 +369,9 @@ def clear(stage):
     stage.outgoing.update(sent=[], fired_at=None)
 
 
-def pull(line, user):
-    """The organiser sends a line that waits to be pressed."""
+def pull(line, user, order=None):
+    """The organiser sends a line that waits to be pressed, in `order` when
+    they placed its people by hand (inbox 705)."""
     from . import stage_engine
     source = line.source
     if line.fired_at is not None:
@@ -377,7 +383,7 @@ def pull(line, user):
         return stage_engine.fill_targets(user, [line])
     if not stage_engine.stage_finished(source):
         raise stage_engine.StageEngineError('STAGE_NOT_FINISHED', open=stage_engine.open_count(source))
-    fire(line, user)
+    fire(line, user, order or None)
     return stage_engine.after_fire(source, user, [line])
 
 
