@@ -192,6 +192,15 @@ class RulesEndpointTests(TestCase):
         self.assertEqual(saved['points']['win'], 5)
         self.assertEqual(saved['tiebreakers'], ['goals_for', 'head_to_head'])
 
+    def test_the_rules_say_whether_the_tournament_runs_in_stages(self):
+        """Inbox 674: the editor hides its format chips on a staged
+        tournament, because the stages decide the format there."""
+        from .models import TournamentStage
+        self.assertFalse(self.client.get(self.url()).json()['data']['staged'])
+        TournamentStage.objects.create(tournament=self.tournament, order=0,
+                                       label='Groups', format='round_robin')
+        self.assertTrue(self.client.get(self.url()).json()['data']['staged'])
+
     def test_a_stranger_cannot(self):
         res = self.client.put(self.url('set/'), data={'rules': {
             'format': 'round_robin', 'points': {'win': 99},
