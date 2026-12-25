@@ -133,6 +133,10 @@ def export_tournament(request, tournament_id):
 
     sheet = inputs.read_text(request.GET, 'sheet', max_length=40, default='participants').lower()
 
+    if sheet == 'available':
+        return Response({'status': 'success', 'message': 'The sheets with something in them.',
+                         'data': {'sheets': _ready(tournament, request)}})
+
     # `?as=`, not `?format=`: DRF reserves that name for content negotiation
     # and answers 404 for a renderer it does not have.
     wanted = documents.FORMATS.get(
@@ -324,6 +328,9 @@ def _edit_summary(kind, detail):
         if detail.get('because'):
             line += '; taken back with match %s' % detail['because']
         return line
+    if kind == 'dispute':
+        line = 'Upheld' if detail.get('ruling') == 'upheld' else 'Dismissed'
+        return '%s: %s' % (line, detail['note']) if detail.get('note') else line
     import json
     rest = {k: v for k, v in detail.items() if k != 'match'}
     return json.dumps(rest, sort_keys=True, default=str)[:300] if rest else ''
@@ -383,3 +390,23 @@ SHEETS = {
     'activity': _activity,
 }
 SHEET_ORDER = ['participants', 'results', 'places', 'standings', 'activity']
+
+
+def _ready(tournament, request):
+    """The sheets worth downloading now, in order. A table of noughts before the
+    first result is a file with nothing in it, so what is played decides."""
+    from . import br_engine
+    matches = BracketMatch.objects.filter(tournament=tournament)
+    played = (matches.filter(status='completed').exists()
+              or TieFixture.objects.filter(tie__tournament=tournament, status='completed').exists())
+    lobbies = any(br_engine.has_results(stage)
+                  for stage in tournament.stages.filter(format='battle_royale'))
+    ready = {
+        'participants': tournament.registrations.exists(),
+        'results': played,
+        'places': (played or lobbies) and bool(_places(tournament, request)[1]),
+        'standings': played and bool(_standings(tournament, request)[1]),
+        'activity': (matches.filter(recorded_at__isnull=False).exists()
+                     or BracketEdit.objects.filter(tournament=tournament).exists()),
+    }
+    return [name for name in SHEET_ORDER if ready[name]]

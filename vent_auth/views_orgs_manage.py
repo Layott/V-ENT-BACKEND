@@ -511,7 +511,7 @@ def org_link_club(request, org_id):
 
     ref = (inputs.read_text(request.data, 'club', max_length=200)
            or inputs.read_text(request.data, 'slug', max_length=200))
-    club = (Club.objects.filter(id=int(ref)).first() if ref.isdigit()
+    club = (Club.objects.filter(id=int(ref)).first() if ref.isdecimal()
             else Club.objects.filter(slug=ref).first())
     if club is None:
         return _error('Club not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
@@ -536,7 +536,7 @@ def org_unlink_club(request, org_id):
 
     ref = (inputs.read_text(request.data, 'club', max_length=200)
            or inputs.read_text(request.data, 'slug', max_length=200))
-    club = (Club.objects.filter(id=int(ref), organization=org).first() if ref.isdigit()
+    club = (Club.objects.filter(id=int(ref), organization=org).first() if ref.isdecimal()
             else Club.objects.filter(slug=ref, organization=org).first())
     if club is None:
         return _error('That club is not under this organization.', 'NOT_FOUND',

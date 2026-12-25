@@ -26,8 +26,8 @@ from django.utils import timezone
 
 #: What a viewer can be asked to do, in the order rows with the same deadline
 #: are listed.
-ACTIONS = ('decline_place', 'check_in', 'check_in_match', 'confirm_score', 'report', 'play',
-           'register')
+ACTIONS = ('decline_place', 'check_in', 'vote_format', 'check_in_match', 'confirm_score',
+           'report', 'play', 'register')
 
 #: A registration that still plays.
 LIVE = ('pending', 'confirmed')
@@ -139,11 +139,13 @@ def _row(action, deadline=None, opens_at=None, match=None, registration=None,
 
 
 def _register(user, tournament, now):
-    from .access import plays_in, role_of
+    from .access import places_of, role_of
     if registration_closed_for(tournament, user, now) or not _capacity_left(tournament):
         return []
     if user is not None and (role_of(user, tournament) in ('organiser', 'admin')
-                             or plays_in(user, tournament)):
+                             or places_of(user, tournament).exists()):
+        # Somebody taken out or turned down is not asked to enter again: the door
+        # refuses them, since their place is still on the record.
         return []
     opens = tournament.registration_opens_at
     return [_row('register',
@@ -160,7 +162,7 @@ def _check_in(entries, tournament, now):
     if tournament.status in ('live', 'completed', 'cancelled'):
         return []
     window = options.check_in_state(tournament, now)
-    if window is None or window['closed'] or tournament.bracket_matches.exists():
+    if window is None or window['closed'] or tournament.is_drawn:
         return []
     opens = window['opens_at']
     return [_row('check_in', deadline=window['closes_at'],
@@ -181,6 +183,22 @@ def _decline(entries, now):
     return out
 
 
+def _vote(entries, tournament, now):
+    """A format still being voted on, for each entry that has not voted."""
+    from . import format_later
+    if not entries or format_later.registration_closed(tournament, now):
+        return []
+    open_votes = [s for s in tournament.stages.all()
+                  if format_later.is_undecided(s)
+                  and format_later.rule_of(s)['decide_by'] == 'vote']
+    out = []
+    for stage in open_votes:
+        voted = set(stage.format_votes.values_list('registration_id', flat=True))
+        out += [_row('vote_format', deadline=tournament.registration_closes_at, registration=reg)
+                for reg in entries if reg.id not in voted]
+    return out
+
+
 def _match_brief(match, opponent):
     from .match_shape import names
     return {'id': match.id, 'round_number': match.round_number, 'stage_id': match.stage_id,
@@ -188,6 +206,7 @@ def _match_brief(match, opponent):
 
 
 def _matches(user, entries, tournament, now):
+    from . import results
     from .models import BracketMatch, MatchScore
     ids = {reg.id for reg in entries}
     if not ids:
@@ -220,7 +239,7 @@ def _matches(user, entries, tournament, now):
         if m.status == 'scheduled' and m.scheduled_at and m.scheduled_at > now:
             out.append(_row('play', deadline=m.scheduled_at, match=brief, registration=mine))
             continue
-        if tournament.score_confirmation_mode == 'organizer_only':
+        if not results.players_report(tournament):
             continue
         out.append(_row('report', match=brief, registration=mine))
     return out
@@ -235,6 +254,7 @@ def for_viewer(user, tournament, now=None):
         return []
     entries = _entries_acted_by(user, tournament)
     rows = (_decline(entries, now) + _check_in(entries, tournament, now)
+            + _vote(entries, tournament, now)
             + (_matches(user, entries, tournament, now) if user is not None else [])
             + _register(user, tournament, now))
     # A stable sort keeps matches in round order within the same deadline.
@@ -254,13 +274,13 @@ LATE_AFTER = timedelta(hours=2)
 
 #: What the list can hold, in the order it is listed.
 KINDS = ('dispute', 'no_show', 'unconfirmed', 'late', 'tie', 'declined', 'advance', 'pull',
-         'close_check_in')
+         'finish', 'close_check_in')
 
 #: The permission (`access.PERMISSIONS`, or 'manage') that settles each kind. A
 #: helper who only records results is shown the matches and never the draw.
 KIND_PERMISSION = {
     'dispute': 'report', 'no_show': 'report', 'unconfirmed': 'report', 'late': 'report',
-    'tie': 'place', 'advance': 'place', 'pull': 'place',
+    'tie': 'place', 'advance': 'place', 'pull': 'place', 'finish': 'place',
     'declined': 'manage', 'close_check_in': 'manage',
 }
 
@@ -269,7 +289,9 @@ OPEN_DISPUTE = ('open', 'under_review')
 
 
 def _stage_view(stage):
-    return {'id': stage.id, 'label': stage.label} if stage is not None else None
+    # The format too: a stage nobody named is called by its format.
+    return {'id': stage.id, 'label': stage.label, 'format': stage.format,
+            'preset': (stage.settings or {}).get('preset')} if stage is not None else None
 
 
 def _match_view(match):
@@ -294,6 +316,7 @@ def _item(kind, since=None, stage=None, match=None, detail=None):
 
 def _stuck(tournament, now):
     """Disputes, and the matches nobody is moving: the results desk's list."""
+    from . import results, stage_engine
     from .models import BracketMatch, MatchScore, TournamentDispute
     out = []
     disputes = (TournamentDispute.objects.filter(tournament=tournament, status__in=OPEN_DISPUTE)
@@ -302,7 +325,9 @@ def _stuck(tournament, now):
     for d in disputes:
         out.append(_item('dispute', since=d.created_at, match=d.match,
                          stage=d.match.stage if d.match is not None else None,
-                         detail={'raised_by': d.raised_by.username}))
+                         # What was written and its pictures, so it can be
+                         # read where it is listed.
+                         detail=results.dispute_row(d)))
     matches = (BracketMatch.objects
                .filter(tournament=tournament, status__in=OPEN_MATCH,
                        participant_1__isnull=False, participant_2__isnull=False)
@@ -311,7 +336,7 @@ def _stuck(tournament, now):
     for m in matches:
         no_show = (m.status == 'scheduled' and m.check_in_deadline is not None
                    and m.check_in_deadline <= now
-                   and m.checked_in_p1_at is None and m.checked_in_p2_at is None)
+                   and not stage_engine.on_time(m, 1) and not stage_engine.on_time(m, 2))
         if no_show:
             # settle_no_show leaves "neither checked in" for a person.
             out.append(_item('no_show', since=m.check_in_deadline, match=m, stage=m.stage))
@@ -391,13 +416,31 @@ def _placing(tournament):
     lines = (Progression.objects
              .filter(Q(source__tournament=tournament) | Q(target__tournament=tournament),
                      source__in=list(done), fired_at__isnull=True)
-             .select_related('source').order_by('order', 'id'))
+             .select_related('source', 'target').order_by('order', 'id'))
+    asked = set()
     for line in lines:
         if line.fire == 'after_preview':
+            # One press closes a stage and sends every line inside its own
+            # tournament: a league that splits in two is one thing to do.
+            if line.target.tournament_id == line.source.tournament_id:
+                if line.source_id in asked:
+                    continue
+                asked.add(line.source_id)
             out.append(_item('advance', stage=line.source, detail={'line_id': line.id}))
         elif line.fire == 'manual':
             out.append(_item('pull', stage=line.source, detail={'line_id': line.id}))
     return out
+
+
+def _to_finish(tournament):
+    """Ending stages that are played out and waiting for the organiser's finish:
+    a battle royale, or a stage that was opened again."""
+    from . import stage_engine
+    if tournament.completed_at is not None or tournament.status == 'cancelled':
+        return []
+    return [_item('finish', stage=s) for s in stage_engine.endings(tournament)
+            if s.status != 'complete' and stage_engine.can_finish(s)
+            and stage_engine.stage_finished(s)]
 
 
 def _declined(tournament):
@@ -412,7 +455,7 @@ def _declined(tournament):
 def _close_check_in(tournament, now):
     """Check-in the clock has ended and nobody has closed, before any draw."""
     from . import options
-    if tournament.status == 'cancelled' or tournament.bracket_matches.exists():
+    if tournament.status == 'cancelled' or tournament.is_drawn:
         return []
     window = options.check_in_state(tournament, now)
     if window is None or window['closed_by_organiser'] or now <= window['closes_at']:
@@ -434,7 +477,7 @@ def actions_list(tournament, user, now=None):
     if 'report' in held:
         items += _stuck(tournament, now)
     if 'place' in held:
-        items += _placing(tournament)
+        items += _placing(tournament) + _to_finish(tournament)
     if may_manage(user, tournament):
         items += _declined(tournament) + _close_check_in(tournament, now)
     items.sort(key=lambda i: (KINDS.index(i['kind']), i['since'] is None,

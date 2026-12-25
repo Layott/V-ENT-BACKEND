@@ -25,6 +25,7 @@ SAMPLES = {
     'cardCharge': ('Mastercard ending 1234', {'brand': 'Mastercard', 'last4': '1234'}),
     'premium': ('V-ENT premium, 3 months', {'months': '3'}),
     'refundTournamentCancelled': ('Refund - cancelled tournament: Naija Weekly', {'title': 'Naija Weekly'}),
+    'refundEntryDeclined': ('Refund - entry declined: Naija Weekly', {'title': 'Naija Weekly'}),
     'refundNoCheckin': ('Refund - did not check in: Naija Weekly', {'title': 'Naija Weekly'}),
     'refundEventCancelled': ('Refund - Lagos Anime Con cancelled: VT-7K2', {'event': 'Lagos Anime Con', 'code': 'VT-7K2'}),
     'refund': ('Refund - Crest Club', {'what': 'Crest Club'}),
@@ -107,7 +108,7 @@ class ServedTests(TestCase):
 # ---------------------------------------------------------------------------
 
 #: Calls whose text ends up in Transaction.description.
-_WRITERS = re.compile(r'Transaction\.objects\.create\(|\b(?:debit|credit|_credit|_move|transfer|_collect_from_\w+)\(|'
+_WRITERS = re.compile(r'Transaction\.objects\.create\(|\b(?:debit|credit|_credit|refund_entry|_move|transfer|_collect_from_\w+)\(|'
                       r'held\.description\s*=')
 #: The first literal after a description-carrying argument, or a literal
 #: that starts its own line (a positional argument), or a constant named as

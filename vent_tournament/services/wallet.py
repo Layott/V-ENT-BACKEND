@@ -103,6 +103,52 @@ def credit(wallet, amount, *, tx_type, description, tournament=None, reference=N
     )
 
 
+def refund_entry(registration, locked_map, *, reason, description):
+    """Give one entrant back what they paid to enter, and nothing else.
+
+    The one refund rule, for every door that takes a paid entry out: the
+    organiser's cancel, the admin's cancel, a decline, a no-show. Returns the
+    coins given back, 0 when nothing was paid, None when there is no wallet to
+    pay into (nothing is changed then).
+
+    `entry_fee_paid` alone does not say coins were taken: an entry covered by
+    an event ticket, a membership, a qualifier or an import carries it too, and
+    a cancel used to pay those people a price they never paid. What was paid
+    comes from the entry's own ledger lines, which are reversed, or from the
+    charge on the wallet for an entry older than the ledger.
+    """
+    from vent_event import ledger as money_ledger
+    from vent_event.models import EventLedgerEntry
+    if not registration.entry_fee_paid:
+        return 0
+    wallet = wallet_for_registration(registration, locked_map)
+    if wallet is None:
+        return None
+    if EventLedgerEntry.objects.filter(registration=registration).exists():
+        _reversed, paid = money_ledger.reverse_entry(registration, reason)
+    else:
+        charge = Transaction.objects.filter(
+            wallet=wallet, tournament=registration.tournament, type='deduction',
+            description__startswith='Registration fee').order_by('-pk').first()
+        paid = int(-charge.amount) if charge is not None else 0
+    if not paid:
+        return 0
+    credit(wallet, paid, tx_type='refund', description=description,
+           tournament=registration.tournament)
+    registration.entry_fee_paid = False
+    registration.save(update_fields=['entry_fee_paid'])
+    return paid
+
+
+def coins_back(user, tournament):
+    """The coins `user` has been given back for this tournament."""
+    from django.db.models import Sum
+    from vent_auth import coins
+    total = (Transaction.objects.filter(wallet__user=user, tournament=tournament, type='refund')
+             .aggregate(total=Sum('amount'))['total'])
+    return coins.as_json(total or 0)
+
+
 def debit(wallet, amount, *, tx_type, description, tournament=None, reference=None):
     """Debit `amount` (positive VC) from an already-locked wallet + write a Transaction.
 

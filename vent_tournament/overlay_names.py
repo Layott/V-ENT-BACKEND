@@ -11,6 +11,7 @@ This is the one place the rule lives. The migration 0092 carries a copy of
 the two must stay identical.
 """
 import os
+import re
 
 from django.utils.text import slugify
 
@@ -22,6 +23,12 @@ def label_for(name):
     """`Score bar.html` becomes `score-bar`."""
     stem = os.path.splitext(str(name or ''))[0]
     return slugify(stem)[:60] or 'overlay'
+
+
+def shown(name):
+    """What a person reads: `Score bar.html` is "Score bar". A name with a dot
+    of its own ("Round 2.5") keeps it."""
+    return re.sub(r'\.html?$', '', str(name or '').strip(), flags=re.I) or 'Overlay'
 
 
 def pick(name, taken):

@@ -218,7 +218,7 @@ class EditEverythingTests(TestCase):
         editable_here = {
             'tournament_title', 'tournament_description', 'tournament_rules',
             'tournament_location', 'virtual_link', 'tournament_visibility',
-            'tournament_type', 'bracket_type', 'tournament_access',
+            'tournament_type', 'bracket_type', 'tournament_access', 'wizard_answers',
             'entry_fee', 'entry_fee_price', 'team_size', 'player_size',
             'min_number_of_teams', 'max_number_of_teams', 'prize_type',
             'game_mode', 'start_date_and_time', 'end_date_and_time',

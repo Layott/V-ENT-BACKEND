@@ -105,6 +105,10 @@ def on_resolved(match):
 
 
 def finished(stage):
+    """Over once the organiser closed it, or its end date passed with no
+    challenge still open. Never because one challenge was played."""
+    if stage.status == 'complete':
+        return True
     return bool(stage.ends_at and timezone.now() >= stage.ends_at
                 and not _open(stage).exists())
 

@@ -1,0 +1,33 @@
+[
+ {"selector": "#board > h1", "kind": "text"},
+ {"selector": "#board > img", "kind": "src"},
+ {"selector": "#board > div:nth-of-type(1)", "kind": "src"},
+ {"selector": "#board > video", "kind": "src"},
+ {"selector": "#hn", "kind": "text", "empty": true},
+ {"selector": "#hp", "kind": "text", "empty": true},
+ {"selector": "#board > div:nth-of-type(3)", "kind": "text"},
+ {"selector": "html > body > div:nth-of-type(2) > b", "kind": "text"},
+ {"selector": "html > body > div:nth-of-type(2) > em:nth-of-type(1)", "kind": "text"},
+ {"selector": "html > body > div:nth-of-type(2) > em:nth-of-type(2)", "kind": "text"},
+ {"selector": "#tbl", "kind": "repeat", "rows": 3, "row_fields": [
+   {"selector": "span:nth-of-type(1)", "kind": "text"},
+   {"selector": "span:nth-of-type(2)", "kind": "text"},
+   {"selector": "div", "kind": "text", "empty": true}]},
+ {"selector": "#tbl > div:nth-of-type(1) > span", "kind": "text"},
+ {"selector": "html > body > table > tbody > tr > td", "kind": "text"},
+ {"selector": "html > body > ul", "kind": "repeat", "rows": 3, "row_fields": []},
+ {"selector": "html > body > ul > li:nth-of-type(1)", "kind": "text"},
+ {"selector": "html > body > ul > li:nth-of-type(2)", "kind": "text"},
+ {"selector": "html > body > ul > li:nth-of-type(3)", "kind": "text"},
+ {"selector": "html > body > div:nth-of-type(4)", "kind": "repeat", "rows": 2, "row_fields": [
+   {"selector": "span", "kind": "text"}]},
+ {"selector": "html > body > div:nth-of-type(4) > div:nth-of-type(1) > span", "kind": "text"},
+ {"selector": "html > body > div:nth-of-type(4) > div:nth-of-type(2) > span", "kind": "text"},
+ {"selector": "html > body > div:nth-of-type(5)", "kind": "repeat", "rows": 2, "row_fields": []},
+ {"selector": "html > body > div:nth-of-type(5) > p:nth-of-type(1)", "kind": "text"},
+ {"selector": "html > body > div:nth-of-type(5) > p:nth-of-type(2)", "kind": "text"},
+ {"selector": "#words", "kind": "text"},
+ {"selector": "#day", "kind": "text"},
+ {"selector": "#day > em:nth-of-type(1)", "kind": "text"},
+ {"selector": "#day > em:nth-of-type(2)", "kind": "text"}
+]

@@ -376,7 +376,7 @@ def admin_content_action(request, kind, ref):
         return _ok({}, 'Post removed.')
 
     if kind == 'gallery':
-        if not str(ref).isdigit():
+        if not str(ref).isdecimal():
             return _err('No image with that number.', 'NOT_FOUND',
                         status.HTTP_404_NOT_FOUND)
         row = UserGallery.objects.filter(pk=int(ref)).first()
@@ -402,7 +402,7 @@ def admin_content_action(request, kind, ref):
         return _err('Say what to do with it.', 'VALIDATION_ERROR')
 
     if kind == 'message':
-        if not str(ref).isdigit():
+        if not str(ref).isdecimal():
             return _err('No message with that number.', 'NOT_FOUND',
                         status.HTTP_404_NOT_FOUND)
         row = ClubMessage.objects.filter(pk=int(ref)).first()
@@ -423,7 +423,7 @@ def admin_content_action(request, kind, ref):
         return _ok({}, 'Message removed.')
 
     if kind == 'comment':
-        if not str(ref).isdigit():
+        if not str(ref).isdecimal():
             return _err('No comment with that number.', 'NOT_FOUND',
                         status.HTTP_404_NOT_FOUND)
         row = PostComment.objects.filter(pk=int(ref)).first()
@@ -512,7 +512,7 @@ def admin_notify_user(request, user_id):
     from .views_notifications import create_notification
 
     admin = request.admin_user
-    user = Users.objects.filter(user_id=user_id).first() if str(user_id).isdigit() \
+    user = Users.objects.filter(user_id=user_id).first() if str(user_id).isdecimal() \
         else Users.objects.filter(username__iexact=str(user_id)).first()
     if user is None:
         return _err('No account with that address.', 'NOT_FOUND',

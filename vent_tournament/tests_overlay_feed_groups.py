@@ -322,12 +322,31 @@ class OverlayContractTests(TestCase):
         data = feed(self.client, t)
         self.assertEqual([g['name'] for g in data['groups']], ['Group A', 'Group B'])
         g = data['groups'][0]
-        self.assertEqual(set(g), {'group_number', 'name', 'stage_id', 'rows'})
+        self.assertEqual(set(g), {'group_number', 'name', 'stage_id', 'finished', 'rows'})
         for key in ('place', 'name', 'registration_id', 'picture', 'logo', 'played', 'won', 'drawn',
                     'lost', 'goals_for', 'goals_against', 'goal_difference', 'points', 'qualified'):
             self.assertIn(key, g['rows'][0])
         self.assertEqual([r['qualified'] for r in g['rows']], [True, True, False, False])
         self.assertEqual(data['group_stages'][0]['groups'][0]['rows'], g['rows'])
+
+    def test_nobody_has_qualified_before_the_group_is_over(self):
+        t, creator, _regs = field(8)
+        g = add_stage(t, 0, 'round_robin', advances=2, groups=2, label='Groups')
+        draw(g, creator)
+
+        def flags(name):
+            return [r[name] for r in feed(self.client, t)['groups'][0]['rows']]
+        self.assertFalse(any(flags('qualified') + flags('qualifying')))
+        play(g.matches.filter(group_number=1).first(), 2, 0)
+        self.assertEqual(flags('qualifying'), [True, True, False, False])
+        self.assertFalse(any(flags('qualified')))
+
+    def test_a_league_is_one_table(self):
+        t, creator, _regs = field(4)
+        league = add_stage(t, 0, 'round_robin', label='League')
+        draw(league, creator)
+        data = feed(self.client, t)
+        self.assertEqual([(g['name'], len(g['rows'])) for g in data['groups']], [('League', 4)])
 
     def test_head_to_head_home_away_and_met(self):
         t, ko = self._setup(8, 2, 2)

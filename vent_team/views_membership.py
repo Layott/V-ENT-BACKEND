@@ -54,7 +54,7 @@ def _authenticate(request):
 def _team_by_ref(ref):
     """A team by its slug, or by its id for a link shared before the rename."""
     ref = str(ref).strip()
-    if ref.isdigit():
+    if ref.isdecimal():
         return Teams.objects.filter(team_id=int(ref)).first()
     return Teams.objects.filter(slug=ref).first()
 

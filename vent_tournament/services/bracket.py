@@ -230,11 +230,13 @@ def seed_registrations(regs, strategy, manual_order=None):
 # ---------------------------------------------------------------------------
 
 class BracketError(Exception):
-    """Raised for precondition failures; carries a machine code."""
-    def __init__(self, code, message):
+    """Raised for precondition failures; carries a machine code, and for a
+    count refusal how many there are and how many are needed."""
+    def __init__(self, code, message, **counts):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.counts = counts
 
 
 #: Formats this module can draw, and the one it cannot. Battle royale is a
@@ -267,19 +269,20 @@ def generate(tournament, generated_by, seed_strategy='random', manual_order=None
         raise BracketError(
             'not_enough_participants',
             f'Need at least {max(2, min_required)} confirmed participants; have {n}.',
+            have=n, need=max(2, min_required),
         )
 
     btype = normalize_bracket_type(tournament.bracket_type)
     if btype not in DRAWABLE:
         raise BracketError('format_has_no_bracket',
                            'This format is scored as a table, not drawn as a bracket.')
+    from .. import formats
+    definition = formats.get(btype)
+    if definition is not None and definition.paired_by_round:
+        return _generate_as_one_stage(tournament, generated_by, definition,
+                                      seed_strategy, manual_order)
     ordered = seed_registrations(regs, seed_strategy, manual_order)
-
-    # Freeze the seed order onto the registrations for auditing / display.
-    for i, reg in enumerate(ordered, start=1):
-        if reg.seed != i:
-            reg.seed = i
-            reg.save(update_fields=['seed'])
+    _freeze_seeds(ordered)
 
     settings = stage_settings.for_tournament(tournament)
     summary = draw_into(tournament, None, btype, ordered, settings, groups=0)
@@ -305,6 +308,82 @@ def generate(tournament, generated_by, seed_strategy='random', manual_order=None
     return summary
 
 
+def _freeze_seeds(ordered):
+    """Write the seed order onto the registrations for auditing / display."""
+    for i, reg in enumerate(ordered, start=1):
+        if reg.seed != i:
+            reg.seed = i
+            reg.save(update_fields=['seed'])
+
+
+# How the draw record of a one-format stage is marked, so that an undone one
+# can follow the tournament's format again.
+_ONE_FORMAT_NOTE = 'one_format=%s stage_id=%s'
+
+
+def mark_automatic(stage):
+    """The draw record says this stage was made for the tournament's one format."""
+    from ..models import BracketGeneration
+
+    gen = BracketGeneration.objects.filter(tournament=stage.tournament).order_by('-id').first()
+    if gen is not None:
+        gen.notes = 'bracket_type=%s %s' % (stage.format, _ONE_FORMAT_NOTE % (stage.format, stage.id))
+        gen.save(update_fields=['notes'])
+    return gen
+
+
+def automatic_stage(tournament):
+    """The stage made for the tournament's one format, not by a person, or None.
+    One the organiser planned, joined to another or gave another format is
+    theirs."""
+    from ..models import BracketGeneration
+
+    stages = list(tournament.stages.all()[:2])
+    if len(stages) != 1:
+        return None
+    stage = stages[0]
+    if stage.incoming.exists() or stage.outgoing.exists():
+        return None
+    marked = BracketGeneration.objects.filter(
+        tournament=tournament,
+        notes__endswith=_ONE_FORMAT_NOTE % (stage.format, stage.id)).exists()
+    return stage if marked else None
+
+
+def _generate_as_one_stage(tournament, generated_by, fmt, seed_strategy, manual_order):
+    """A format paired round by round runs in one stage: saved by the planner's
+    own save and drawn by the planner's own draw, so the next round is paired
+    and the last one ends the tournament."""
+    from .. import bracket_edit, stage_engine, stage_settings
+    from ..models import BracketGeneration, TournamentRegistration
+
+    stage = bracket_edit.save_plan(tournament, [{
+        'format': fmt.key, 'label': fmt.label,
+        'settings': stage_settings.for_tournament(tournament)}], generated_by)[0]
+    try:
+        summary = stage_engine.draw(stage, generated_by, seed_strategy, manual_order)
+    except stage_engine.StageEngineError as exc:
+        extra = dict(exc.extra or {})
+        raise BracketError(exc.code.lower(),
+                           extra.pop('message', None) or 'The bracket cannot be drawn.', **extra)
+    by_id = TournamentRegistration.objects.in_bulk(stage.entrants)
+    _freeze_seeds([by_id[i] for i in stage.entrants])
+    gen = mark_automatic(stage)
+    summary.update({'tournament_id': tournament.tournament_id, 'bracket_type': fmt.key,
+                    'bracket_generation_id': gen.id})
+    return summary
+
+
+def drop_stale_one_format_stage(tournament):
+    """After its draw is undone, the stage the one-format Generate made goes if
+    the tournament's format has been changed since, so the new one is drawn. A
+    stage the organiser planned or gave another format is theirs and stays."""
+    stage = automatic_stage(tournament)
+    if (stage is not None and stage.drawn_at is None and not stage.matches.exists()
+            and stage.format != normalize_bracket_type(tournament.bracket_type)):
+        stage.delete()
+
+
 def draw_into(tournament, stage, btype, ordered, settings, groups=0, lower=None, early=False):
     """Draw `ordered` (best seed first) as `btype`, into `stage` or none.
 
@@ -322,11 +401,17 @@ def draw_into(tournament, stage, btype, ordered, settings, groups=0, lower=None,
     definition = formats.get(btype)
     problem = definition.count_problem(len(ordered)) if definition else None
     if problem == 'at_most':
-        raise BracketError('too_many_entrants',
-                           'This format holds at most %s.' % definition.max_participants)
+        raise BracketError(
+            'too_many_entrants',
+            'This format holds at most %d entrants and there are %d.'
+            % (definition.max_participants, len(ordered)),
+            have=len(ordered), need=definition.max_participants)
     if problem == 'at_least':
-        raise BracketError('not_enough_entrants',
-                           'This format needs at least %s.' % definition.min_participants)
+        raise BracketError(
+            'not_enough_entrants',
+            'This format needs at least %d entrants and there are %d.'
+            % (definition.min_participants, len(ordered)),
+            have=len(ordered), need=definition.min_participants)
     with advance.suspend_advance():
         summary = _draw(tournament, stage, btype, ordered, settings, groups, lower, early)
     # The seats the generator filled (entrants, byes) get their slot rows here,
@@ -465,6 +550,21 @@ def _seed_slots(ordered, bracket_size):
     return [padded[pos - 1] for pos in positions]
 
 
+# The knockouts whose first round is `_seed_slots` of the order they are
+# drawn in: single elimination (every place too) and double elimination.
+SEEDED_KNOCKOUTS = ('single_elimination', 'double_elimination')
+
+
+def first_round_pairs(ordered):
+    """Round one of a knockout drawn from `ordered` (best seed first), seated
+    exactly as the generators seat it: [[a, b], ...] in bracket order, None
+    where a side gets a bye. The one place a screen learns who would meet
+    whom before anything is drawn (inbox 705, placing by hand)."""
+    ordered = list(ordered)
+    slots = _seed_slots(ordered, next_power_of_2(len(ordered)))
+    return [[slots[2 * m], slots[2 * m + 1]] for m in range(len(slots) // 2)]
+
+
 def _threshold(settings, bracket_size):
     """The stage's threshold, refused when the bracket is too small for it.
 
@@ -523,7 +623,8 @@ def _generate_single_elimination(tournament, ordered, stage=None, settings=None,
     # Created BEFORE round one is seated, so a semi-final settled by a bye
     # already has somewhere to send its loser.
     third_place = None
-    if settings.get('third_place') and rounds >= 2 and not threshold:
+    # Four at least: with three, one semi-final is a bye and nobody to meet.
+    if settings.get('third_place') and n >= 4 and not threshold:
         semis = per_round[rounds - 2]
         third_place = _new_match(tournament, stage, settings, rounds, 2,
                                  'winners', rounds_total=rounds, group=group)
@@ -550,7 +651,7 @@ def _generate_single_elimination(tournament, ordered, stage=None, settings=None,
 # Round robin, and groups of it
 # ---------------------------------------------------------------------------
 
-def _seats_for(tournament):
+def _seats_for(tournament, stage=None):
     """How many players each side fields inside one fixture.
 
     1 means a fixture IS the match, which is every ordinary round robin. More
@@ -561,13 +662,20 @@ def _seats_for(tournament):
     tournament with no LeagueRules row is a plain round robin, which is the
     right default: a format nobody configured should not silently become an
     aggregate league.
+
+    An aggregate tie always has two at least: with one, or with no row (the
+    format picked inside a plan), it was drawn with no seats and there was
+    nowhere to enter a score (walk, 24 December 2026).
     """
     from ..models import LeagueRules
 
+    key = normalize_bracket_type(stage.format if stage is not None else tournament.bracket_type)
+    least = 2 if key == 'aggregate_2v2' else 1
+
     rules = LeagueRules.objects.filter(tournament=tournament).first()
     if rules is None:
-        return 1
-    return max(1, int(rules.players_per_team or 1))
+        return least
+    return max(least, int(rules.players_per_team or 1))
 
 
 def _seat_players(registration, seats):
@@ -676,6 +784,33 @@ def round_robin_pairings(players, legs=1, method='circle'):
     return out
 
 
+def league_phase_problem(n, pots, per_pot):
+    """The BracketError a field of `n` meets in a league phase, or None: the
+    one rule, asked by the draw and by the structure preview."""
+    if pots < 2:
+        return BracketError('league_phase_pots', 'A league phase needs two pots or more.',
+                            have=n, need=2 * pots)
+    size = n // pots
+
+    def fits(each):
+        return per_pot >= 1 and per_pot <= each - 1 and not (per_pot % 2 and each % 2)
+    # The next field that would work, for the sentence to name.
+    need = next((each * pots for each in range(max(-(-n // pots), 1), n + per_pot + 3)
+                 if fits(each)), None)
+    if n % pots:
+        return BracketError(
+            'league_phase_pots',
+            '%d entrants cannot be dealt into %d equal pots. %s would work.' % (n, pots, need),
+            have=n, need=need)
+    if not fits(size):
+        return BracketError(
+            'league_phase_per_pot',
+            '%d entrants make pots of %d, which cannot give everybody %d opponents. '
+            '%s would work.' % (n, size, per_pot, need),
+            have=n, need=need)
+    return None
+
+
 def league_phase_pairings(players, pots, per_pot):
     """[(round, home, away)] for a league phase drawn from pots (P3 W3a,
     research catalogue 3.3, the shape UEFA plays from 2024).
@@ -688,13 +823,10 @@ def league_phase_pairings(players, pots, per_pot):
     neither side already plays.
     """
     n = len(players)
-    if pots < 2 or n % pots:
-        raise BracketError('league_phase_pots',
-                           '%d entrants cannot be dealt into %d equal pots.' % (n, pots))
+    problem = league_phase_problem(n, pots, per_pot)
+    if problem:
+        raise problem
     size = n // pots
-    if per_pot < 1 or per_pot > size - 1 or (per_pot % 2 and size % 2):
-        raise BracketError('league_phase_per_pot',
-                           'A pot of %d cannot give everybody %d opponents.' % (size, per_pot))
     pot = [players[p * size:(p + 1) * size] for p in range(pots)]
 
     pairs = []
@@ -742,7 +874,7 @@ def _generate_round_robin(tournament, ordered, stage=None, settings=None, group=
     from ..models import TieFixture
 
     settings = settings or {}
-    seats = _seats_for(tournament)
+    seats = _seats_for(tournament, stage)
     legs = int(settings.get('legs') or 1)
     if pairings is None:
         pairings = round_robin_pairings(list(ordered), legs, settings.get('pairing') or 'circle')
@@ -824,8 +956,11 @@ def split_into_groups(ordered, groups):
 def _generate_groups(tournament, stage, ordered, settings, groups):
     buckets = split_into_groups(ordered, groups)
     if any(len(b) < 2 for b in buckets):
-        raise BracketError('group_too_small',
-                           'Every group needs at least two entrants.')
+        raise BracketError(
+            'group_too_small',
+            '%d groups need at least %d entrants and there are %d.'
+            % (groups, groups * 2, len(ordered)),
+            have=len(ordered), need=groups * 2)
     created = 0
     rounds = 0
     summary = []
@@ -858,21 +993,28 @@ def _generate_bracket_groups(tournament, stage, ordered, settings, groups, gsl=F
 
     With no group count of its own, the groups come from `group_size`.
     """
+    from .. import stage_settings
     settings = dict(settings or {})
     n = len(ordered)
     if gsl:
         if n < 8 or n % 4:
-            raise BracketError('gsl_needs_groups_of_four',
-                               'GSL groups need a field that divides into fours, eight or more.')
-        groups = n // 4
+            need = max(8, -(-n // 4) * 4)
+            raise BracketError(
+                'gsl_needs_groups_of_four',
+                'GSL groups are played in fours, eight entrants or more. There are %d; '
+                '%d would work.' % (n, need), have=n, need=need)
+        groups = stage_settings.group_count('gsl', settings, groups, n)
         settings.update(bracket='double', threshold=2, grand_final='none')
-    elif not groups or groups < 2:
-        groups = max(1, math.ceil(n / int(settings.get('group_size') or 4)))
+    else:
+        groups = stage_settings.group_count('bracket_groups', settings, groups, n)
     double = settings.get('bracket', 'double') == 'double'
     buckets = split_into_groups(ordered, groups)
     if any(len(b) < (3 if double else 2) for b in buckets):
-        raise BracketError('group_too_small',
-                           'Every group needs at least %s entrants.' % (3 if double else 2))
+        need = groups * (3 if double else 2)
+        raise BracketError(
+            'group_too_small',
+            '%d groups need at least %d entrants and there are %d.' % (groups, need, n),
+            have=n, need=need)
     generate_one = _generate_double_elimination if double else _generate_single_elimination
     created, rounds, summary = 0, 0, []
     for number, bucket in enumerate(buckets, start=1):
@@ -1025,7 +1167,9 @@ def _generate_swiss_first_round(tournament, stage, ordered, settings):
     usual Swiss opening, so the strongest do not meet each other first."""
     n = len(ordered)
     if n < 4:
-        raise BracketError('not_enough_participants', 'Swiss needs at least four.')
+        raise BracketError('not_enough_participants',
+                           'Swiss needs at least four entrants and there are %d.' % n,
+                           have=n, need=4)
     players = list(ordered)
     starts = mcmahon_starts([p.id for p in players], (settings or {}).get('mcmahon_bands'))
     if starts:
@@ -1151,11 +1295,15 @@ def _generate_double_elimination(tournament, ordered, stage=None, settings=None,
     entry = []
     if lower:
         if k < 2:
-            raise BracketError('lower_needs_four_upper',
-                               'A lower bracket entry needs at least four in the upper bracket.')
+            raise BracketError(
+                'lower_needs_four_upper',
+                'A lower bracket entry needs at least three in the upper bracket and there are %d.'
+                % len(ordered), have=len(ordered), need=3)
         if len(lower) > len(wb[0]):
-            raise BracketError('lower_too_many',
-                               'More come in on the lower side than there are upper round one losers.')
+            raise BracketError(
+                'lower_too_many',
+                '%d come in on the lower side and upper round one has only %d losers for them '
+                'to meet.' % (len(lower), len(wb[0])), have=len(lower), need=len(wb[0]))
         entry = [mk(1, m + 1, 'losers') for m in range(len(wb[0]))]
 
     lb = []
@@ -1493,8 +1641,16 @@ def places_from_matches(matches):
     stated = [m for m in matches if m.winner_place or m.loser_place]
     if not stated:
         return None
+    from .. import results
     place = {}
+    # A place a "neither" left empty is held, so nobody moves up into it.
+    emptied = results.reaches_from_neither(matches)
     for m in stated:
+        if m.id in emptied and m.status == 'bye':
+            if results.neither_recorded(m) and m.winner_place:
+                place.setdefault(('empty', m.id, 1), m.winner_place)
+            if m.loser_place:
+                place.setdefault(('empty', m.id, 2), m.loser_place)
         if m.winner_id and m.winner_place and m.status in (
                 'completed', 'bye', 'walkover_p1', 'walkover_p2'):
             place.setdefault(m.winner_id, m.winner_place)
@@ -1503,4 +1659,4 @@ def places_from_matches(matches):
             if loser:
                 place.setdefault(loser, m.loser_place)
     ranked = sorted(place.items(), key=lambda kv: kv[1])
-    return {rid: i + 1 for i, (rid, _p) in enumerate(ranked)}
+    return {rid: i + 1 for i, (rid, _p) in enumerate(ranked) if isinstance(rid, int)}

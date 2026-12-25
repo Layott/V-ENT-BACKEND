@@ -39,23 +39,16 @@ def _next_power_of_two(n):
 
 
 def drawn_as(key):
-    """The bracket the generator will actually build for this format.
-
-    Mirrors the branch in `services.bracket.generate`. Kept as its own function
-    so the two cannot disagree quietly: if that dispatch grows a fourth shape,
-    this is the one other place to change, and the agreement test fails until
-    it is.
-    """
+    """What the generator builds for this format: the format itself, since
+    every one is drawn by its own rule (a ladder and an aggregate tie are its
+    own schedules, not "a round robin"), or None for a points table, which is
+    not drawn."""
     definition = fmt.get(key)
     if definition is None:
         return 'single_elimination'
     if definition.plays_all_at_once:
         return None
-    if definition.advancement == 'table':
-        return 'round_robin'
-    if definition.key in ('double_elimination', 'swiss', 'gsl', 'bracket_groups', 'custom_bracket'):
-        return definition.key
-    return 'single_elimination'
+    return definition.key
 
 
 def _threshold_shape(shape, n, threshold, double=False):
@@ -157,7 +150,7 @@ def _swiss_shape(n, seats, rounds=0):
 
 
 def _gsl_shape(n, seats):
-    groups = n // 4
+    groups = stage_settings.group_count('gsl', None, 0, n)
     return {
         'kind': 'gsl',
         'slots': n,
@@ -174,8 +167,7 @@ def _gsl_shape(n, seats):
 def _bracket_groups_shape(n, seats, groups, settings):
     """Each group a knockout of its own (P3 W1), dealt by snake, with the
     stage's threshold. Mirrors `services.bracket._generate_bracket_groups`."""
-    if not groups or groups < 2:
-        groups = max(1, math.ceil(n / int(settings.get('group_size') or 4)))
+    groups = stage_settings.group_count('bracket_groups', settings, groups, n)
     double = settings.get('bracket', 'double') == 'double'
     threshold = stage_settings.threshold_of(settings)
     sizes = [0] * groups
@@ -255,13 +247,43 @@ def _groups_shape(n, seats, groups):
     }
 
 
+def _stepladder_shape(n, seats):
+    """One match a rung: the two lowest seeds, then each winner meets the next
+    seed up (`services.bracket._generate_stepladder`)."""
+    games = max(n - 1, 0)
+    return {'kind': 'knockout', 'style': 'stepladder', 'slots': n, 'byes': 0, 'rounds': games,
+            'matches': games, 'games': games, 'games_on_the_floor': games}
+
+
+def _page_playoff_shape(n, seats):
+    """Four sides, four matches, three rounds, whatever else is true."""
+    return {'kind': 'knockout', 'style': 'page_playoff', 'slots': 4, 'byes': 0, 'rounds': 3,
+            'matches': 4, 'games': 4, 'games_on_the_floor': 4}
+
+
+def _winner_stays_on_shape(n, seats, settings):
+    """One pass is a match for every challenger. With a winning streak to
+    reach, how many are played depends on who wins, so only the most is
+    said."""
+    from .services import bracket
+    most = bracket.match_limit(settings, n)
+    fixed = None if settings.get('streak_target') else most
+    return {'kind': 'streak', 'slots': n, 'byes': 0, 'rounds': fixed, 'matches': fixed,
+            'games': fixed, 'games_on_the_floor': fixed, 'games_at_most': most}
+
+
 def _league_phase_shape(n, seats, settings):
     """A league phase (P3 W3a): everybody plays pots x per_pot others once,
     so the field plays n x that / 2 matches; one more round than each plays,
     because the rounds are filled greedily."""
-    each = int(settings.get('pots') or 4) * int(settings.get('per_pot') or 2)
+    from .services import bracket
+    pots, per_pot = int(settings.get('pots') or 4), int(settings.get('per_pot') or 2)
+    each = pots * per_pot
     fixtures = n * each // 2
+    problem = bracket.league_phase_problem(n, pots, per_pot)
+    extra = {'threshold_problem': problem.code} if problem else {}
     return {
+        **extra,
         'kind': 'table',
         'slots': n,
         'byes': 0,
@@ -318,7 +340,13 @@ def _shape_for(definition, drawn, n, seats, settings=None, groups=0):
         # Nothing is drawn up front: each challenge is one match.
         return {'kind': 'ladder', 'slots': n, 'byes': 0, 'rounds': 0, 'matches': 0,
                 'games': 0, 'games_on_the_floor': 0, 'sits_out_each_round': 0, 'legs': 1}
-    if drawn == 'round_robin':
+    if definition.key == 'stepladder':
+        return _stepladder_shape(n, seats)
+    if definition.key == 'page_playoff':
+        return _page_playoff_shape(n, seats)
+    if definition.key == 'winner_stays_on':
+        return _winner_stays_on_shape(n, seats, settings)
+    if definition.advancement == 'table':
         # A League is home and away unless told once (inbox 440).
         legs = int(settings.get('legs') or (2 if definition.key == 'league' else 1))
         shape = (_groups_shape(n, seats, groups) if groups and groups > 1
@@ -347,7 +375,7 @@ def _shape_for(definition, drawn, n, seats, settings=None, groups=0):
     shape = _knockout_shape(n, seats)
     if threshold:
         return _threshold_shape(shape, n, threshold)
-    if settings.get('third_place') and shape['rounds'] >= 2:
+    if settings.get('third_place') and n >= 4:
         shape['matches'] += 1
         shape['games'] += 1
         shape['games_on_the_floor'] += 1
@@ -385,16 +413,15 @@ def describe(raw, participants=None, seats=1, settings=None, groups=0):
         # same numbers the server refuses on. The wizard kept its own copy of
         # this and it was wrong for four of the eight formats.
         'count': {
-            'min': definition.min_participants,
+            'min': fmt.smallest_field(definition, settings),
             'max': definition.max_participants,   # 0 means no ceiling
             'even_only': definition.even_only,
             'power_of_two_preferred': definition.power_of_two_preferred,
         },
         'drawn_as': drawn,
-        # True when the bracket built is not the shape the format names: a
-        # ladder or aggregate league scheduled as a round robin, a points
-        # table that is not drawn at all.
-        'drawn_as_differs': drawn != definition.key,
+        # Kept for screens that read it: every format is drawn as itself, so
+        # there is nothing to say (K114).
+        'drawn_as_differs': False,
         'shape': None,
     }
 

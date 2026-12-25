@@ -85,6 +85,27 @@ class RegisterTests(TestCase):
         register(self.t, player)
         self.assertNotIn('register', kinds(next_actions.for_viewer(player, self.t)))
 
+    def test_a_removed_player_is_not_offered_register(self):
+        player = person()
+        reg = register(self.t, player)
+        reg.status = 'disqualified'
+        reg.save(update_fields=['status'])
+        self.assertNotIn('register', kinds(next_actions.for_viewer(player, self.t)))
+
+    def test_somebody_turned_down_is_told_so_and_asked_nothing(self):
+        from .access import place_ended
+        from .views_checkin import _registration_for
+        player = person()
+        reg = register(self.t, player)
+        self.assertIsNone(place_ended(player, self.t))
+        reg.status = 'withdrawn'
+        reg.save(update_fields=['status'])
+        self.assertEqual(place_ended(player, self.t), 'not_accepted')
+        self.assertEqual(next_actions.for_viewer(player, self.t), [])
+        self.assertIsNone(_registration_for(self.t, player))
+        self.assertIsNone(place_ended(person(), self.t))
+        self.assertIsNone(place_ended(None, self.t))
+
     def test_a_club_member_is_not_offered_register_for_their_entered_club(self):
         owner, member = person(), person()
         team = make_team('Club', owner)

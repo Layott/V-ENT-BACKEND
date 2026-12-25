@@ -1,4 +1,5 @@
 from django.db import models
+from vent_auth.deletion import CASCADE_IN_ORDER
 from django.utils import timezone
 from vent_auth.models import Users, Games, Teams, Organization
 from vent_auth.softdelete import DeletedManager, LiveManager
@@ -107,8 +108,13 @@ class Tournament(models.Model):
     tournament_creator = models.ForeignKey(Users, on_delete=models.SET_NULL, null=True, blank=True, related_name='tournament_creator')
     tournament_organization = models.ForeignKey(Organization, on_delete=models.CASCADE, null=True, blank=True)
 
-    start_date_and_time = models.DateTimeField()
-    end_date_and_time = models.DateTimeField()
+    # Empty only on a draft, which needs no more than a name. Publishing
+    # requires both (views.py).
+    start_date_and_time = models.DateTimeField(null=True, blank=True)
+    end_date_and_time = models.DateTimeField(null=True, blank=True)
+    # What the create wizard asked that has no column of its own: hidden venue,
+    # repeat, linked event. Read by tournament_choices.py.
+    wizard_answers = models.JSONField(default=dict, blank=True)
     tournament_visibility = models.CharField(max_length=9, choices=TOURNAMENT_VISIBILITY_CHOICES, default='public')
     tournament_type = models.CharField(max_length=8, choices=TOURNAMENT_TYPE_CHOICES)
     tournament_location = models.CharField(max_length=255, null=True, blank=True)
@@ -249,6 +255,15 @@ class Tournament(models.Model):
     FEE_ORGANISER = 'organiser'
     FEE_PLAYER = 'player'
     fee_bearer = models.CharField(max_length=16, default=FEE_ORGANISER)
+
+    @property
+    def is_drawn(self):
+        """Whether play is set: matches, battle royale lobbies or an open ladder.
+        Every door asked for matches alone, so check-in could still be closed,
+        and people forfeited, over drawn lobbies (walk, 24 December 2026)."""
+        return (self.bracket_matches.exists()
+                or self.stages.filter(models.Q(drawn_at__isnull=False)
+                                      | models.Q(br_lobbies__isnull=False)).exists())
 
     @property
     def prize_pool_coins(self):
@@ -512,6 +527,8 @@ class TournamentRegistration(models.Model):
         # A qualifier from another tournament who turned the place down (P2).
         ('declined', 'Declined'),
     ]
+    #: No longer in the tournament, whoever ended it.
+    GONE = ('withdrawn', 'disqualified', 'declined')
 
     tournament = models.ForeignKey(Tournament, on_delete=models.CASCADE, related_name='registrations')
     # Either team or individual - one will be null
@@ -1036,7 +1053,7 @@ class BracketMatch(models.Model):
         """1 or 2 if `user` plays on that side (see `plays_for`), else None.
         For seeing a match; `participant_owned_by` is for acting in it."""
         for slot, reg in ((1, self.participant_1), (2, self.participant_2)):
-            if reg is not None and reg.plays_for(user):
+            if reg is not None and reg.status != 'declined' and reg.plays_for(user):
                 return slot
         return None
 
@@ -1047,7 +1064,8 @@ class BracketMatch(models.Model):
         when they own the registered team (M1 team-scope simplification).
         """
         for slot, reg in ((1, self.participant_1), (2, self.participant_2)):
-            if reg is None:
+            # A place turned down plays nothing, though the match still names it.
+            if reg is None or reg.status == 'declined':
                 continue
             # `acting_user` is the one person who acts for a side, whichever
             # kind it is. Written by hand this knew a club owner and a lone
@@ -1292,6 +1310,7 @@ class BracketEdit(models.Model):
         ('drop_round', 'Swiss round deleted'),
         ('regen_round', 'Swiss round paired again'),
         ('decided', 'Format settled'),
+        ('dispute', 'Dispute ruled'),
     )
 
     tournament = models.ForeignKey(Tournament, on_delete=models.CASCADE,
@@ -1562,9 +1581,9 @@ class Progression(models.Model):
     # Where the places come from: a stage, or a circuit's ranking (P5c, design
     # section 13: "top 8 of the season ranking go to the finals"). Exactly one
     # is set; every reader of a line's source asks `is_circuit_line` first.
-    source = models.ForeignKey(TournamentStage, on_delete=models.CASCADE, related_name='outgoing',
+    source = models.ForeignKey(TournamentStage, on_delete=CASCADE_IN_ORDER, related_name='outgoing',
                                null=True, blank=True)
-    source_circuit = models.ForeignKey('vent_circuits.Circuit', on_delete=models.CASCADE,
+    source_circuit = models.ForeignKey('vent_circuits.Circuit', on_delete=CASCADE_IN_ORDER,
                                        related_name='lines', null=True, blank=True)
     target = models.ForeignKey(TournamentStage, on_delete=models.CASCADE, related_name='incoming')
     # Null is every group (or the whole field when the stage has none).
@@ -1614,8 +1633,16 @@ class Progression(models.Model):
 
     @property
     def source_groups(self):
-        """The source stage's groups; a circuit ranking is one table."""
-        return (self.source.groups or 0) if self.source_id else 0
+        """The source stage's groups; a circuit ranking is one table. None when
+        the format works the number out from a field not known yet."""
+        if not self.source_id:
+            return 0
+        from . import stage_settings
+        source = self.source
+        if source.format not in ('gsl', 'bracket_groups'):
+            return source.groups or 0
+        return stage_settings.group_count(source.format, source.settings, source.groups,
+                                          len(source.entrants or []) or None)
 
 
 class Happening(models.Model):
@@ -2055,6 +2082,10 @@ class TournamentOverlay(models.Model):
         null=True, blank=True, related_name='overlays')
     name = models.CharField(max_length=120)
     file = models.FileField(upload_to=OpaqueName('tournament_overlays/'))
+    # The file this one replaced, kept for one step of undo. Empty until the
+    # first replace, and again after the old file is put back.
+    previous_file = models.FileField(
+        upload_to=OpaqueName('tournament_overlays/'), blank=True, default='')
 
     # What goes in the URL. Long, random, and rotatable: a URL pasted into a
     # machine at a venue and forgotten is a URL that has to be revocable.
@@ -2085,6 +2116,18 @@ class TournamentOverlay(models.Model):
     # convenience: an overlay already pasted into a machine must not move
     # because this column appeared.
     options = models.JSONField(default=dict, blank=True)
+
+    # What an organiser changed on this overlay (colours, fonts, sizes, where a
+    # piece sits). Beside the file, never written into it. Empty means
+    # untouched. `overlay_looks.py` owns the shape.
+    looks = models.JSONField(default=dict, blank=True)
+
+    # Whether this file is stacked into the owner's Program link (PP). Off for
+    # every upload until somebody puts it on air, so nobody's existing uploads
+    # landed on Program the day this shipped. Whether its OWN link shows is
+    # `animation.hidden`, which is a separate thing.
+    on_program = models.BooleanField(default=False)
+    on_program_at = models.DateTimeField(null=True, blank=True)
 
     # The permanent short address: /overlay/<owner-slug>/<short_name>/ (inbox
     # 679). Set once when the overlay is created and never recomputed, so the
@@ -2127,6 +2170,34 @@ class TournamentOverlay(models.Model):
                 kwargs['update_fields'] = list(
                     set(kwargs['update_fields']) | {'short_name'})
         super().save(*args, **kwargs)
+
+
+class ProductionKit(models.Model):
+    """The colours, fonts and logos one show wears (inbox 725 to 727): one for
+    a tournament or an event. `production_kit.py` owns the shape of `data` and
+    is its only writer.
+
+    No database check constraint on "exactly one owner": MySQL sets a nullable
+    CASCADE key to null before the delete, and a one-of check then refuses the
+    delete of the tournament (inbox 698). `save` holds the rule.
+    """
+
+    tournament = models.OneToOneField(
+        Tournament, on_delete=models.CASCADE, null=True, blank=True,
+        related_name='production_kit')
+    event = models.OneToOneField(
+        'vent_event.Event', on_delete=models.CASCADE, null=True, blank=True,
+        related_name='production_kit')
+    data = models.JSONField(default=dict, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def save(self, *args, **kwargs):
+        if bool(self.tournament_id) == bool(self.event_id):
+            raise ValueError('A production kit belongs to one tournament or one event.')
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return 'Kit of %s' % (self.tournament_id or 'event %s' % self.event_id)
 
 
 # ---------------------------------------------------------------------------
@@ -2184,8 +2255,8 @@ class BroadcastSession(models.Model):
     # whether a surface stays behind. Any one graphic may differ; see
     # `presentation.resolve`.
     defaults = models.JSONField(default=dict, blank=True)
-    # The overlay style (inbox 393): fonts, colours and logos every designed
-    # overlay follows unless changed on that overlay. See overlay_style.py.
+    # The overlay style this broadcast once held. The production kit owns it
+    # now (`production_kit.py`); the column stays for the migration back.
     style = models.JSONField(default=dict, blank=True)
 
     # Which LOOK the graphics are drawn in.
@@ -2255,6 +2326,59 @@ class BroadcastSession(models.Model):
                 kwargs['update_fields'] = list(
                     set(kwargs['update_fields']) | {'token'})
         super().save(*args, **kwargs)
+
+
+class StudioKey(models.Model):
+    """The credential in the studio links that never change.
+
+    CEO, 11 December 2026 (inbox 679): "I hope those urls for each of the
+    overlays don't change and it's permanent ... so that the urls never change
+    no matter what". A broadcast's own token changes with every broadcast; this
+    belongs to the tournament or event, so a source added to OBS once follows
+    whatever that owner is broadcasting, and draws nothing between broadcasts.
+
+    One per owner, made the first time it is asked for. A rotate is a new key
+    in the same row, on purpose only: every source would need its link again.
+    """
+
+    tournament = models.OneToOneField(
+        Tournament, on_delete=models.CASCADE, null=True, blank=True,
+        related_name='studio_key')
+    event = models.OneToOneField(
+        'vent_event.Event', on_delete=models.CASCADE, null=True, blank=True,
+        related_name='studio_key')
+    key = models.CharField(max_length=48, unique=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    rotated_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return 'Studio key for %s' % self.owner
+
+    @property
+    def owner(self):
+        return self.tournament or self.event
+
+    @property
+    def kind(self):
+        return 'event' if self.event_id else 'tournament'
+
+    @staticmethod
+    def new_key():
+        import secrets
+        return secrets.token_urlsafe(24)[:48]
+
+    @classmethod
+    def for_owner(cls, owner):
+        """The owner's one key, made now if this is the first time."""
+        field = 'event' if hasattr(owner, 'event_id') else 'tournament'
+        row, _created = cls.objects.get_or_create(
+            defaults={'key': cls.new_key()}, **{field: owner})
+        return row
+
+    def rotate(self):
+        self.key = self.new_key()
+        self.rotated_at = timezone.now()
+        self.save(update_fields=['key', 'rotated_at'])
 
 
 class BroadcastElement(models.Model):
@@ -2397,6 +2521,38 @@ class BroadcastElement(models.Model):
     # than data the platform computes.
     MEDIA_KINDS = ['media']
 
+    #: The graphics that draw the match a link is pinned to (`?m=`,
+    #: `?station=`): the score bar and the versus card read the match on air,
+    #: and nothing else does. The console asks this to decide which tile gets
+    #: "Link for..." (production audit P6).
+    MATCH_KINDS = ['scorebar', 'versus_card']
+
+    # How Program stacks the graphics that are on air, BACK TO FRONT (PP,
+    # inbox 715): the one list, read by the server, and the page sorts
+    # nothing. Inside a group the newest on air is on top. A new kind goes in
+    # exactly one group, and a test says so.
+    PROGRAM_GROUPS = [
+        ('frames', ['play_area', 'analyst_desk', 'streamer_single', 'streamer_double',
+                    'streamer_gameplay']),
+        ('full_screens', ['media', 'intro', 'outro', 'starting_soon', 'brb', 'stream_ended',
+                          'break_screen', 'champions', 'matchday', 'fixture_card',
+                          'fixture_result', 'match_result', 'head_to_head', 'versus_card',
+                          'squad_depth', 'explainer', 'award', 'award_card', 'title_card',
+                          'sponsors', 'social_post']),
+        ('tables', ['standings', 'bracket', 'programme']),
+        ('names', ['lower_third', 'desk_lower_third', 'match_lower_third', 'name_tag',
+                   'player_card', 'now_next', 'ticker']),
+        ('score_bars', ['scorebar', 'corner_bug', 'stat_counter', 'doors']),
+        ('transitions', ['transition']),
+    ]
+
+    @classmethod
+    def program_rank(cls, kind):
+        for rank, (_group, kinds) in enumerate(cls.PROGRAM_GROUPS):
+            if kind in kinds:
+                return rank
+        return len(cls.PROGRAM_GROUPS)
+
     # Drawn in the browser from a design the organiser edits (inbox 390). Their
     # settings are carried into the next broadcast (inbox 393).
     DESIGNED_KINDS = ['starting_soon', 'transition', 'brb', 'stream_ended', 'champions',
@@ -2420,7 +2576,19 @@ class BroadcastElement(models.Model):
     payload = models.JSONField(default=dict, blank=True)
 
     is_active = models.BooleanField(default=False)
+    # When it last went on air, which is its place in the Program stack. Not
+    # `updated_at`, which moves every time somebody corrects a field.
+    on_air_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    def save(self, *args, **kwargs):
+        if not self.is_active:
+            self.on_air_at = None
+        elif self.on_air_at is None:
+            self.on_air_at = timezone.now()
+        if kwargs.get('update_fields') is not None:
+            kwargs['update_fields'] = set(kwargs['update_fields']) | {'on_air_at'}
+        super().save(*args, **kwargs)
 
     class Meta:
         unique_together = ('session', 'kind')

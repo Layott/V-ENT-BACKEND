@@ -90,7 +90,8 @@ class OneScorePathTests(TestCase):
 
     def test_nobody_outside_keeps_the_score_or_changes_what_is_on_air(self):
         stranger = person()
-        self.assertEqual(self.live(self.first, stranger, score_p1=9, score_p2=0).status_code, 403)
+        # A match that is nothing to do with them reads as no match at all (R88).
+        self.assertEqual(self.live(self.first, stranger, score_p1=9, score_p2=0).status_code, 404)
         self.assertEqual(self.live(self.first, self.a, score_p1=9, score_p2=0).status_code, 403)
         self.assertEqual(client_for(stranger).post(self.on_air_url, {'station': 'station-1'},
                                                    format='json').status_code, 403)

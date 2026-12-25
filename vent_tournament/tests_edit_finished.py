@@ -77,7 +77,7 @@ class StagedTests(TestCase):
         self.t.save(update_fields=['status'])
         with self.assertRaises(bracket_edit.EditError) as caught:
             take_off(final_of(self.t), self.t.tournament_creator)
-        self.assertEqual(caught.exception.code, 'TOURNAMENT_FINISHED')
+        self.assertEqual(caught.exception.code, 'TOURNAMENT_CANCELLED')
 
 
 class OneFormatTests(TestCase):

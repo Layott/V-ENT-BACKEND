@@ -175,6 +175,19 @@ class VoteTests(Fixture):
         self.assertEqual(r.status_code, 400)
         self.assertEqual(r.data['code'], 'FORMAT_NOT_OFFERED')
 
+    def test_an_entrant_who_has_not_voted_is_asked_to(self):
+        """The vote sat on the Bracket tab and nothing sent anybody there."""
+        from . import next_actions
+        stage = self.stage()
+        reg, other = self.entrants(2)
+        kinds = lambda user: [a['action'] for a in next_actions.for_viewer(user, self.t)]
+        self.assertIn('vote_format', kinds(reg.user))
+        self.assertNotIn('vote_format', kinds(self.org))
+        format_later.cast_vote(stage, reg.user, 'round_robin')
+        self.assertNotIn('vote_format', kinds(reg.user))
+        self.close()
+        self.assertNotIn('vote_format', kinds(other.user))
+
     def test_the_vote_closes_with_registration(self):
         stage = self.stage()
         a, = self.entrants(1)
@@ -351,6 +364,21 @@ class DrawTests(Fixture):
         with self.assertRaises(stage_engine.StageEngineError) as caught:
             stage_engine.draw(stage, self.org)
         self.assertEqual(caught.exception.code, 'STAGE_FORMAT_UNDECIDED')
+
+    def test_the_one_press_draw_settles_a_vote_that_is_due(self):
+        """K55: the Actions door refused what the Brackets door drew."""
+        stage = self.stage()
+        people = self.entrants(4)
+        for reg in people[:3]:
+            TournamentFormatVote.objects.create(
+                stage=stage, registration=reg, choice='single_elimination')
+        self.close()
+        answer = client_for(self.org).post(
+            '/tournament/%s/generate-bracket/' % self.t.tournament_id, {}, format='json')
+        self.assertEqual(answer.status_code, 201, answer.content)
+        stage.refresh_from_db()
+        self.assertEqual(stage.format, 'single_elimination')
+        self.assertTrue(stage.matches.exists())
 
     def test_the_draw_door_refuses_it_with_the_code(self):
         stage = self.stage(decide_by='organiser', options=[])

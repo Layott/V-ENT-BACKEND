@@ -176,7 +176,7 @@ def _find_list(document, path=''):
         for part in str(path).split('.'):
             if isinstance(node, dict) and part in node:
                 node = node[part]
-            elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+            elif isinstance(node, list) and part.isdecimal() and int(part) < len(node):
                 node = node[int(part)]
             else:
                 raise IntakeError('LIST_NOT_FOUND', path)

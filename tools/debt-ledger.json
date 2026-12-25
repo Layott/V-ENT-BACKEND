@@ -480,9 +480,9 @@
     "since": "2026-09-27"
   },
   "modal portals": {
-    "count": 15,
+    "count": 14,
     "first_seen": "2026-12-04",
-    "since": "2026-12-04"
+    "since": "2026-12-25"
   },
   "modal portals self-test": {
     "count": 0,
@@ -623,6 +623,16 @@
     "count": 0,
     "first_seen": "2026-10-12",
     "since": "2026-10-12"
+  },
+  "program stack": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
+  },
+  "program stack self-test": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
   },
   "prose": {
     "count": 0,
@@ -834,6 +844,16 @@
     "first_seen": "2026-09-12",
     "since": "2026-09-12"
   },
+  "sticky wrappers": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
+  },
+  "sticky wrappers self-test": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
+  },
   "structured data": {
     "count": 0,
     "first_seen": "2026-09-18",
@@ -918,6 +938,11 @@
     "count": 0,
     "first_seen": "2026-09-07",
     "since": "2026-09-07"
+  },
+  "wizard editable": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
   },
   "wizard round trip": {
     "count": 0,

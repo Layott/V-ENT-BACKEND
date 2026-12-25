@@ -800,21 +800,26 @@ Build hierarchy with **surface + space**, not lines:
 
 Only exceptions: `:focus-visible` a11y focus ring (required, keep it), native form controls the platform draws itself, and an explicit user request for a border in that specific spot.
 
-### Ban 2 - No glow, halos, or ambient animation
+### Ban 2 - No glow or halos
 
-Never: glowing dots or orbs, neon halos, pulsing / breathing accents, animated gradient blobs, blurred color bloom behind elements. They always end up glowing or animating, and it looks cheap.
+Never: glowing dots or orbs, neon halos, animated gradient blobs, blurred color bloom behind elements (a decorative blurred orb or blob of colour). They always end up glowing, and it looks cheap.
+
+**Allowed since 22 December 2026** (owner: "remove the no pulse rule" and "remove the no blur background rule"):
+
+- **Pulse.** A pulse, ping or breathing beat (scale or opacity), once to confirm (saved, added, sent) or repeating on a live or status dot. The dot itself stays flat: no glow ring, no neon, no coloured shadow. It stops under `prefers-reduced-motion`.
+- **Background blur.** `backdrop-filter: blur()` and `backdrop-blur-*` behind a modal, sheet, drawer, menu or sticky bar, and frosted panels. Text on a blurred surface still meets contrast. A blurred decorative orb or blob of colour is still banned, because that is glow.
 
 Grep-level ban:
-`box-shadow: 0 0 <n> <color>`, `shadow-[0_0_...]`, `drop-shadow(0 0`, colored `text-shadow`, `filter: blur()` on decorative orbs, `blur-2xl` / `blur-3xl` background circles, `animate-pulse`, `animate-ping`, `@keyframes glow|pulse|breathe|shimmer`, `shadow-<color>-500/50`.
+`box-shadow: 0 0 <n> <color>`, `shadow-[0_0_...]`, `drop-shadow(0 0`, colored `text-shadow`, `filter: blur()` on decorative orbs, `blur-2xl` / `blur-3xl` background circles, `@keyframes glow|shimmer`, `shadow-<color>-500/50`.
 
 Replacements:
-- live / status indicator: solid flat dot, no glow, no pulse. Or a text label plus color
+- live / status indicator: solid flat dot (it may pulse), or a text label plus color. Never a glow ring
 - emphasis: color, weight, size, fill. Not light bloom
 - shadows: neutral black elevation only (soft, downward, low opacity). Never colored, never centered bloom
 
 ### Pre-ship check
 
-Screenshot the page (desktop + mobile). If any rectangle is drawn by a thin line, or anything glows or throbs, fix it before showing the user. Both bans outrank any design skill, template, or component library default.
+Screenshot the page (desktop + mobile). If any rectangle is drawn by a thin line, or anything glows, fix it before showing the user. Both bans outrank any design skill, template, or component library default.
 
 ---
 
@@ -830,7 +835,7 @@ Source: aj.on.ai reel, "30 reasons your site looks vibecoded". If a stranger can
 - neon colors and neon accents
 - generic pastel palette (baby blue / blush pink / mint / butter card sets)
 - radial orbs, blurred color blobs, aurora backgrounds
-- **blinking / pulsing neon dot** (the "live" dot with a breathing ring). Static solid dot or a text label. No pulse, no glow, no ping, ever
+- **neon or glowing "live" dot** (a dot with a glow ring, a coloured halo or a neon colour). A solid flat dot, which may pulse since 22 December 2026, or a text label. No glow, ever
 
 Use instead: one committed brand hue, neutrals doing most of the work, colors carrying meaning (live, win, loss, alert), flat fills.
 
@@ -869,18 +874,17 @@ Use instead: real names, real numbers, real quotes. If it does not exist yet, sa
 
 - pure white (`#fff`) page background. Also pure black (`#000`)
 - drop shadows sprinkled on everything
-- liquid glass / frosted glass / heavy backdrop blur panels
 - one soft corner radius applied uniformly to every element
 
-Use instead: off-white or a real dark surface, a small radius scale used with intent (small elements small radius, big surfaces bigger), elevation only where something genuinely floats.
+Use instead: off-white or a real dark surface, a small radius scale used with intent (small elements small radius, big surfaces bigger), elevation only where something genuinely floats. Background blur behind overlays and frosted panels are allowed since 22 December 2026 (owner; Ban 2 above).
 
 ### F. Motion - BANNED
 
 - hover animation on everything (lift, scale, glow, translate)
 - animated arrows, marching chevrons, bouncing CTAs
-- sparkle / shimmer / breathing effects
+- sparkle / shimmer effects
 
-Use instead: instant state changes (fill, color, weight) for hover. Motion only for real feedback: opening, closing, loading, arriving. Respect `prefers-reduced-motion`.
+Use instead: instant state changes (fill, color, weight) for hover. Motion only for real feedback: opening, closing, loading, arriving, confirming (a pulse is allowed since 22 December 2026). Respect `prefers-reduced-motion`. Exception: an overlay for OBS never reads `prefers-reduced-motion` (owner, 11 December 2026: a venue PC with Windows animations off froze the pack on air).
 
 ### G. Missing pieces that scream vibecoded - REQUIRED
 
@@ -888,6 +892,7 @@ Use instead: instant state changes (fill, color, weight) for hover. Motion only 
 - **loading, empty, and error states**: skeletons or a real loader, a written empty state, a real error path. Every list and page
 - **Terms of Service** and **Privacy Policy** pages that exist and are linked, on anything public facing
 - real content everywhere. No lorem ipsum, no `Feature One`, no placeholder avatars shipped
+- **a reviews section** on every page that sells or shows a product, game, event, tournament, venue, shop item or service (R90, owner, 22 December 2026): real reviews only, one Reviews model, a written empty state
 
 ### Pre-ship check
 

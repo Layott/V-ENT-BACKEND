@@ -334,11 +334,29 @@ def registrations(request, tournament_id):
         return _err('Those registrations are not in this tournament.', 'NOT_FOUND',
                     status.HTTP_404_NOT_FOUND)
 
-    # Declining does not refund here. An entry fee already taken is a refund
-    # decision with money attached, and quietly reversing it inside a bulk
-    # accept/decline is how somebody's balance changes without a record.
+    # A decline gives back what was paid: the fee is taken when somebody
+    # enters, before the organiser answers, and a person never let in owes
+    # nothing. It lands on their statement and reverses the organiser's take.
     new_status = 'confirmed' if decision == 'accept' else 'withdrawn'
+    refunded = 0
+    told = {}
     with transaction.atomic():
+        if decision == 'decline':
+            from .services import wallet as wallet_service
+            paid = list(rows.select_for_update().filter(entry_fee_paid=True))
+            locked = wallet_service.lock_wallets_for_registrations(paid)
+            told = {r.pk: 0 for r in rows.exclude(status='withdrawn')}
+            for registration in paid:
+                back = wallet_service.refund_entry(
+                    registration, locked, reason='Entry declined',
+                    description=f'Refund - entry declined: {tournament.tournament_title}') or 0
+                refunded += back
+                told[registration.pk] = back
+        elif tournament.entry_fee == 'Paid' and rows.filter(
+                status='withdrawn', entry_fee_paid=False).exists():
+            # Turned down and paid back: letting them in now would be a free place.
+            return _err('This entry was declined and its fee given back. It cannot be let in again.',
+                        'ENTRY_REFUNDED', status.HTTP_409_CONFLICT)
         rows.update(status=new_status)
 
     # The welcome goes to each entrant the moment they are let in (inbox 663).
@@ -348,5 +366,17 @@ def registrations(request, tournament_id):
         for registration in rows.select_related('tournament', 'user', 'team__team_owner'):
             welcome_registration(registration)
 
-    return _ok({'updated': rows.count(), 'status': new_status},
+    # The page promises a waiting player they will be told, whichever way it goes.
+    if told:
+        from vent_auth.views_notifications import create_notification
+        for registration in rows.filter(pk__in=told).select_related('user', 'team__team_owner'):
+            back = told[registration.pk]
+            create_notification(
+                registration.acting_user, 'tournament',
+                f'Your entry to {tournament.tournament_title} was declined',
+                body=(f'Your {back} VENT COINS are back in your wallet.' if back else ''),
+                link=f'/tournaments/{tournament.slug or tournament.tournament_id}',
+                metadata={'tournament_id': tournament.tournament_id})
+
+    return _ok({'updated': rows.count(), 'status': new_status, 'refunded_vc': refunded},
                'Accepted.' if decision == 'accept' else 'Declined.')

@@ -59,7 +59,7 @@ def _target(kind, ref):
     """
     if kind == 'team':
         team = Teams.objects.filter(slug=str(ref)).first()
-        if team is None and str(ref).isdigit():
+        if team is None and str(ref).isdecimal():
             team = Teams.objects.filter(team_id=int(ref)).first()
         return (team, team.team_id) if team else (None, None)
     if kind == 'user':

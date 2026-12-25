@@ -119,8 +119,8 @@ def clean(raw):
     except stage_settings.SettingsError as exc:
         # With its code, so the screen translates it, and with where in a
         # written schema it is ({'match': 'C'}, {'line': 3}) for it to say.
-        raise StageError('That stage setting cannot be saved.', 'settings.%s' % exc.field,
-                         code=exc.code, **exc.detail)
+        raise StageError(exc.message or 'That stage setting cannot be saved.',
+                         'settings.%s' % exc.field, code=exc.code, **exc.detail)
 
     # The stage's own scoring, checked by the module that ranks with it.
     try:
@@ -162,10 +162,7 @@ def clean(raw):
 
 def _could_become(stage):
     """The formats an undecided stage may end as, or the one it is."""
-    if stage['format'] != format_later.UNDECIDED:
-        return [stage['format']]
-    rule = stage['settings']
-    return list(rule.get('options') or []) + [b['format'] for b in rule.get('bands') or []]
+    return format_later.could_become(stage['format'], stage['settings'])
 
 
 def _undecided_neighbours(stage, nxt, index):
@@ -267,15 +264,21 @@ def plan(raw_stages, *, participants=None, lines=False):
         # With groups the number is per group, so what reaches the next stage
         # is that times the number of groups, plus anybody seeded straight in.
         per = stage['advances']
-        reaching = per * (stage['groups'] if stage['groups'] > 1 else 1) \
-            + len(nxt.get('direct_entrants') or [])
-        if nxt_fmt is not None and reaching < nxt_fmt.min_participants:
+        field = participants if index == 0 else None
+        if field is not None and fmt is not None:
+            field = max(field, fmt.min_participants)
+        covered = stage_settings.group_count(stage['format'], stage['settings'],
+                                             stage['groups'], field)
+        reaching = None if covered is None else (
+            per * covered + len(nxt.get('direct_entrants') or []))
+        if nxt_fmt is not None and reaching is not None and reaching < nxt_fmt.min_participants:
             raise StageError(
                 '%s needs at least %s, and only %s come out of "%s".'
                 % (nxt_fmt.label, nxt_fmt.min_participants,
                    reaching, stage['label']),
                 'advances', index, code='NEXT_STAGE_TOO_FEW',
-                min=nxt_fmt.min_participants, reaching=reaching, stage=stage['label'])
+                min=nxt_fmt.min_participants, reaching=reaching, stage=stage['label'],
+                have=reaching, need=nxt_fmt.min_participants)
 
     first = formats.get(cleaned[0]['format'])
     if first is not None and participants is not None and participants < first.min_participants:
@@ -283,7 +286,8 @@ def plan(raw_stages, *, participants=None, lines=False):
             '%s needs at least %s entrants and there are %s.'
             % (first.label, first.min_participants, participants),
             'participants', 0, code='TOO_FEW_ENTRANTS',
-            min=first.min_participants, count=participants)
+            min=first.min_participants, count=participants,
+            have=participants, need=first.min_participants)
 
     return cleaned
 

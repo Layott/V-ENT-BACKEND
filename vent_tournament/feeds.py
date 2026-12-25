@@ -44,9 +44,9 @@ def is_feed(line):
 def _entry_kind(tournament):
     """'team', 'player' or 'any', from who a tournament accepts."""
     access = (tournament.tournament_access or '').strip().lower()
-    if access in ('team', 'teams') or (tournament.team_size or 1) > 1:
+    if access == 'team' or (tournament.team_size or 1) > 1:
         return 'team'
-    if access in ('individual', 'individuals'):
+    if access == 'individual':
         return 'player'
     return 'any'
 
@@ -496,6 +496,10 @@ def decline(registration, user):
     _hand_on(line, index, registration, user, line.on_decline)
     line.save(update_fields=['sent', 'waiting', 'history'])
     _draw_if_ready(line, user)
+    # Nobody took the seat of a place already drawn: the other side has each match.
+    from . import stage_engine
+    for match in _matches_of(line, registration):
+        stage_engine.settle_declined(match)
     return registration
 
 

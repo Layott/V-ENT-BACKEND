@@ -32,7 +32,10 @@ def _ok(data, message='OK', http_status=status.HTTP_200_OK):
 
 
 def _err(message, code, http_status=status.HTTP_400_BAD_REQUEST, **extra):
-    body = {'status': 'error', 'data': {}, 'message': message, 'code': code}
+    detail = extra.get('detail') or {}
+    # A count refusal says how many there are and how many are needed.
+    counts = {k: detail[k] for k in ('have', 'need') if detail.get(k) is not None}
+    body = {'status': 'error', 'data': counts, 'message': message, 'code': code}
     body.update({k: v for k, v in extra.items() if v is not None})
     return Response(body, status=http_status)
 
@@ -46,13 +49,22 @@ ENGINE_STATUS = {
     'LAST_STAGE': status.HTTP_400_BAD_REQUEST,
     'NOT_ENOUGH_ENTRANTS': status.HTTP_422_UNPROCESSABLE_ENTITY,
     'STAGE_FORMAT_UNDECIDED': status.HTTP_409_CONFLICT,
+    'STAGE_NOT_DRAWN': status.HTTP_409_CONFLICT,
+    'ALREADY_FINISHED': status.HTTP_409_CONFLICT,
+    'NOT_THE_LAST_STAGE': status.HTTP_409_CONFLICT,
 }
 
 
+def _lifecycle_err(code):
+    from .bracket_edit import SENTENCES
+    return _err(SENTENCES[code], code, status.HTTP_409_CONFLICT)
+
+
 def _engine_err(exc):
-    return _err('That cannot be done to this stage now.', exc.code,
-                ENGINE_STATUS.get(exc.code, status.HTTP_400_BAD_REQUEST),
-                field=exc.field, detail=exc.extra or None)
+    extra = dict(exc.extra or {})
+    message = extra.pop('message', None) or 'That cannot be done to this stage now.'
+    return _err(message, exc.code, ENGINE_STATUS.get(exc.code, status.HTTP_400_BAD_REQUEST),
+                field=exc.field, detail=extra or None)
 
 
 def _viewer(request):
@@ -69,7 +81,31 @@ def _stage_game_settings(stage, manager):
     return stage_values(stage, everyone=not manager)
 
 
-def _row(stage, viewer=None, manager=False):
+def _field_size(stage):
+    """How many play in this stage, where that is certain: the drawn field, else
+    the most the tournament takes. None while nobody can say."""
+    if stage.entrants:
+        return len(stage.entrants)
+    return stage.tournament.max_number_of_teams or None
+
+
+def _can_reopen(stage):
+    from .bracket_edit import reopen_block
+    return reopen_block(stage) is None
+
+
+def _round_repairs(stage):
+    from .bracket_edit import round_repairs
+    return round_repairs(stage)
+
+
+def _row(stage, viewer=None, manager=False, fed=None):
+    from . import progressions
+    if fed is None:
+        fed = progressions.fed_ids(stage.tournament)
+    seeding_applies = stage.id not in fed
+    uses = [u for u in stage_settings.uses_of(stage.format, stage.settings, _field_size(stage))
+            if u != 'seeding' or seeding_applies]
     fmt = formats.get(stage.format)
     undecided = format_later.is_undecided(stage)
     decision = format_later.view(stage, viewer=viewer, manager=manager)
@@ -94,6 +130,12 @@ def _row(stage, viewer=None, manager=False):
         'groups': stage.groups,
         'rules': stage.rules,
         'settings': stage.settings or stage_settings.clean(stage.format, {}),
+        # Which options this stage reads, and whether the order of its field is
+        # the organiser's to choose; a screen shows nothing else.
+        'uses': uses,
+        'seeding_applies': seeding_applies,
+        # Offers a format that needs writing before it can be drawn (K18).
+        'needs_settings': format_later.needs_settings(stage),
         'placement': stage.placement,
         'direct_entrants': stage.direct_entrants or [],
         # The invited entrants by name, so the saved plan and the close list
@@ -107,6 +149,11 @@ def _row(stage, viewer=None, manager=False):
         'entrant_count': len(stage.entrants or []),
         'drawn_at': stage.drawn_at,
         'finished': stage_engine.stage_finished(stage),
+        # What the organiser can do with it now, decided once here so a screen
+        # offers only what would work.
+        'can_finish': stage_engine.can_finish(stage),
+        'can_reopen': stage.status == 'complete' and _can_reopen(stage),
+        'swiss_rounds': _round_repairs(stage),
         'status': stage.status,
         'advanced': stage.advanced,
         'completed_at': stage.completed_at,
@@ -197,6 +244,8 @@ def tournament_stages(request, tournament_id):
     tournament, err = _find(tournament_id)
     if err:
         return err
+    stage_engine.sweep_ended_ladders(tournament)
+    tournament.refresh_from_db(fields=['status', 'completed_at'])
 
     # Registration closing settles a stage whose format was left to the vote or
     # the bands (P4c); nothing runs on a timer, so the first read after does it.
@@ -218,9 +267,13 @@ def tournament_stages(request, tournament_id):
     preset_key, preset = stage_settings.preset_for(game)
     viewer = _viewer(request)
     can_manage = bool(viewer and may_manage(viewer, tournament))
+    from . import bracket_edit, progressions
+    fed = progressions.fed_ids(tournament)
     return _ok({
-        'stages': [_row(s, viewer, can_manage) for s in rows],
+        'stages': [_row(s, viewer, can_manage, fed) for s in rows],
         'progressions': _lines(tournament, rows),
+        # Sent back with the save, which refuses a plan changed since (PLAN_CHANGED).
+        'version': bracket_edit.plan_version(tournament),
         # An empty list is the normal case and means the tournament runs as one
         # format from start to finish, which is what almost all of them do.
         'single_format': not rows,
@@ -318,7 +371,8 @@ def set_stages(request, tournament_id):
                     status__in=('pending', 'confirmed')).count() or None,
                 # The lines between the stages (P1b); absent means the old
                 # planner's chain.
-                raw_lines=request.data.get('progressions'))
+                raw_lines=request.data.get('progressions'),
+                version=inputs.read_text(request.data, 'version', max_length=32) or None)
     except bracket_edit.EditError as exc:
         return _refused(exc)
 
@@ -326,6 +380,7 @@ def set_stages(request, tournament_id):
                 'groups': s.groups, 'rules': s.rules} for s in rows]
     return _ok({'stages': [_row(s) for s in rows],
                 'progressions': _lines(tournament, rows),
+                'version': bracket_edit.plan_version(tournament),
                 'summary': stages.summary(cleaned) if cleaned else []}, 'Stages saved.')
 
 
@@ -347,9 +402,10 @@ def draw_stage(request, tournament_id, stage_id):
     stage, err = _stage(tournament, stage_id)
     if err:
         return err
-    if tournament.is_draft:
-        return _err('Publish the tournament before drawing it.', 'STATE_CONFLICT',
-                    status.HTTP_409_CONFLICT)
+    from .bracket_edit import lifecycle_refusal
+    refusal = lifecycle_refusal(tournament)
+    if refusal:
+        return _lifecycle_err(refusal)
 
     # A band or a vote that came due at the close is applied before the draw
     # asks what format this is (P4c).
@@ -361,7 +417,7 @@ def draw_stage(request, tournament_id, stage_id):
     # The first stage takes the same check-in guard the one-format draw has:
     # entrants who never checked in are not drawn over while the window says
     # they forfeit. This door skipped it (27 September 2026).
-    if stage_engine.previous_stage(stage) is None:
+    if stage.drawn_at is None and stage_engine.previous_stage(stage) is None:
         window = tournament_options.check_in_state(tournament, timezone.now())
         if window and window['closed'] and window['forfeit_without_check_in']:
             missing = tournament.registrations.filter(
@@ -401,9 +457,11 @@ FORMAT_LATER_STATUS = {
 
 
 def _later_err(exc):
-    return _err('That cannot be done to this stage.', exc.code,
+    detail = dict(exc.detail or {})
+    message = detail.pop('message', None) or 'That cannot be done to this stage.'
+    return _err(message, exc.code,
                 FORMAT_LATER_STATUS.get(exc.code, status.HTTP_400_BAD_REQUEST),
-                field=exc.field, detail=exc.detail or None)
+                field=exc.field, detail=detail or None)
 
 
 @api_view(['GET'])
@@ -518,7 +576,12 @@ def _line_preview(stage):
                     'fired_at': line.fired_at,
                     'rows': [{'registration_id': r['registration_id'], 'name': r.get('name'),
                               'handle': r.get('handle'), 'group': r.get('group'),
-                              'rank': r.get('rank')} for r in rows]})
+                              'rank': r.get('rank')} for r in rows],
+                    # Who would meet whom in the target's first round, for a
+                    # knockout placed by hand (inbox 705); None where the
+                    # target is not one or nothing honest can be shown yet.
+                    'pairs': (None if line.fired_at
+                              else stage_engine.first_round_preview(line.target))})
     return out
 
 
@@ -539,9 +602,18 @@ def pull_line(request, tournament_id, stage_id, line_id):
     line = stage.outgoing.filter(pk=line_id).select_related('source', 'target').first()
     if line is None:
         return _err('No such line from this stage.', 'LINE_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    # The order the organiser placed them in (inbox 705), among this stage's
+    # own entrants only: the same rule Advance's `order` keeps.
+    order = request.data.get('order')
+    if order is not None and not isinstance(order, list):
+        return _err('Send the order as a list.', 'VALIDATION_FAILED', field='order')
+    from .bracket_edit import send_refusal
+    refusal = send_refusal(stage, [line])
+    if refusal:
+        return _lifecycle_err(refusal)
     try:
         with transaction.atomic():
-            result = progressions.pull(line, user)
+            result = progressions.pull(line, user, order=order)
     except stage_engine.StageEngineError as exc:
         return _engine_err(exc)
     stage.refresh_from_db()
@@ -576,6 +648,11 @@ def advance_stage(request, tournament_id, stage_id):
     order = request.data.get('order')
     if order is not None and not isinstance(order, list):
         return _err('Send the order as a list.', 'VALIDATION_FAILED', field='order')
+    from . import progressions
+    from .bracket_edit import send_refusal
+    refusal = send_refusal(stage, [l for l in progressions.outgoing(stage) if l.fired_at is None])
+    if refusal:
+        return _lifecycle_err(refusal)
     try:
         with transaction.atomic():
             result = stage_engine.advance(
@@ -595,6 +672,34 @@ def advance_stage(request, tournament_id, stage_id):
         'lines': result['lines'],
         'waiting': result['waiting'],
     }, 'Advanced.')
+
+
+@api_view(['POST'])
+def finish_stage(request, tournament_id, stage_id):
+    """POST /tournament/<ref>/stages/<sid>/finish/ - the organiser finishes an
+    ending stage, or closes a challenge ladder."""
+    tournament, err = _find(tournament_id)
+    if err:
+        return err
+    user, err = _manager(request, tournament, 'place')
+    if err:
+        return err
+    stage, err = _stage(tournament, stage_id)
+    if err:
+        return err
+    from .bracket_edit import lifecycle_refusal
+    refusal = lifecycle_refusal(tournament)
+    if refusal:
+        return _lifecycle_err(refusal)
+    try:
+        with transaction.atomic():
+            stage_engine.close_stage(stage, user)
+    except stage_engine.StageEngineError as exc:
+        return _engine_err(exc)
+    stage.refresh_from_db()
+    tournament.refresh_from_db()
+    return _ok({'stage': _row(stage),
+                'tournament_finished': tournament.completed_at is not None}, 'Finished.')
 
 
 @api_view(['POST'])

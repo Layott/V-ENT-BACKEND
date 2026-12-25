@@ -193,6 +193,23 @@ class ResultsAccessTests(TestCase):
         self.assertEqual(self.match.recorded_by_id, self.keeper.user_id)
         self.assertIsNotNone(self.match.recorded_at)
 
+    def test_a_result_is_never_written_over_without_being_told(self):
+        post = lambda **more: self.client.post(
+            '/tournament/update-bracket/%s/' % self.ref(self.knockout),
+            data=dict({'match_id': self.match.pk}, **more),
+            content_type='application/json', **self.auth)
+        self.assertEqual(post(score_p1=3, score_p2=1).status_code, 200)
+        res = post(score_p1=0, score_p2=2)
+        self.assertEqual((res.status_code, res.json()['code']), (409, 'ALREADY_HAS_RESULT'))
+        self.assertEqual(res.json()['data']['score'], [3, 1])
+        self.match.refresh_from_db()
+        self.assertEqual((self.match.score_p1, self.match.winner_id), (3, self.r1.pk))
+        # The same result twice is no change, and a correction says it is one.
+        self.assertEqual(post(score_p1=3, score_p2=1).status_code, 200)
+        self.assertEqual(post(score_p1=0, score_p2=2, replace=True).status_code, 200)
+        self.match.refresh_from_db()
+        self.assertEqual((self.match.score_p1, self.match.score_p2), (0, 2))
+
     def test_the_organiser_records_and_it_says_them(self):
         self.assertEqual(self.record_match(self.auth).status_code, 200)
         self.match.refresh_from_db()

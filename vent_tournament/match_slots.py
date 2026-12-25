@@ -66,6 +66,106 @@ PLAYED = ('completed', 'walkover_p1', 'walkover_p2', 'in_progress',
           'pending_opponent_confirm', 'disputed')
 
 
+DECIDED = ('completed', 'bye', 'walkover_p1', 'walkover_p2')
+
+
+def title_path(matches, round_number):
+    """The matches of a round whose winners go for the title: not a match for
+    third place, which is the one a loser pointer feeds."""
+    bronze = {m.loser_to_match_id for m in matches}
+    return [m for m in matches if m.round_number == round_number
+            and m.bracket_side == 'winners' and m.id not in bronze]
+
+
+def reseeded_pairs(matches, seats, round_number, order, seeds):
+    """(decided, {match id: [side one, side two]}) for a reseeded round, from
+    the round before: `seats` is {match id: {slot: rank}}, `order` the stage's
+    seeding {registration id: position}, `seeds` the registrations' own seeds.
+
+    Asked of the stored matches by `sync_reseeded` and of copies played out in
+    memory by the feed (inbox 711)."""
+    before = title_path(matches, round_number - 1)
+    decided = bool(before) and all(m.status in DECIDED for m in before)
+    survivors = []
+    if decided:
+        survivors = sorted(
+            (m.winner_id for m in before if m.winner_id),
+            key=lambda rid: (order.get(rid, 10 ** 6),
+                             seeds.get(rid) if seeds.get(rid) is not None else 10 ** 6, rid))
+    return decided, {
+        match_id: [survivors[ranks[s] - 1]
+                   if decided and ranks.get(s) and ranks[s] <= len(survivors) else None
+                   for s in (1, 2)]
+        for match_id, ranks in seats.items()}
+
+
+def lost_to_want(matches, finalist, final, round_number):
+    """Who lost to `finalist` in round `round_number` of the draw `final`
+    ends, or None (a bye, or not played)."""
+    won = next((m for m in matches if m.round_number == round_number and m.winner_id == finalist
+                and m.bracket_side == final.bracket_side and m.branch == final.branch), None)
+    if won is None or won.status != 'completed':
+        return None
+    return won.participant_2_id if won.winner_id == won.participant_1_id else won.participant_1_id
+
+
+def later_seats(matches):
+    """The seats of these matches that fill after a round, with no pointer
+    saying who fills them: a reseeded rank, a repechage."""
+    from .models import MatchSlot
+    return list(MatchSlot.objects.filter(match_id__in=[m.id for m in matches],
+                                         kind__in=('reseed', 'lost_to')))
+
+
+def repechage_size_unknown(matches, slots):
+    """Whether how many go into a repechage still depends on who reaches the
+    final: a draw with byes, where a finalist who had one pulls nobody back.
+    Until both are known, no place behind the repechage is fixed."""
+    by_id = {m.id: m for m in matches}
+    for slot in slots:
+        final = by_id.get(slot.source_match_id)
+        if slot.kind == 'lost_to' and final is not None \
+                and not getattr(final, 'participant_%d_id' % slot.source_group) \
+                and any(m.status == 'bye' and m.bracket_side == final.bracket_side
+                        and m.branch == final.branch for m in matches):
+            return True
+    return False
+
+
+def may_still_be_seated(matches, slots):
+    """Registrations in no match still to come who one of `slots` (from
+    `later_seats`) may yet seat: a reseeded round's winners until the next
+    round takes them, and whoever lost to somebody who can still reach the
+    final a repechage seat waits on."""
+    by_id = {m.id: m for m in matches}
+    out = set()
+    for rnd in {by_id[s.match_id].round_number for s in slots if s.kind == 'reseed'}:
+        taken = {p for m in matches if m.round_number >= rnd
+                 for p in (m.participant_1_id, m.participant_2_id)}
+        out.update(m.winner_id for m in title_path(matches, rnd - 1)
+                   if m.status in DECIDED and m.winner_id and m.winner_id not in taken)
+    for slot in slots:
+        final = by_id.get(slot.source_match_id)
+        if slot.kind != 'lost_to' or final is None \
+                or getattr(final, 'participant_%d_id' % slot.source_group):
+            continue
+        draw = [m for m in matches if m.bracket_side == final.bracket_side
+                and m.branch == final.branch]
+        for m in draw:
+            if m.round_number != slot.source_place or m.status != 'completed':
+                continue
+            lost_later = any(x.round_number > m.round_number and x.status in DECIDED
+                             and m.winner_id in (x.participant_1_id, x.participant_2_id)
+                             and x.winner_id != m.winner_id for x in draw)
+            step = m
+            while step is not None and step.winner_to_match_id != final.id:
+                step = by_id.get(step.winner_to_match_id)
+            if not lost_later and step is not None and step.winner_to_slot == slot.source_group:
+                out.add(lost_to_want(matches, m.winner_id, final, m.round_number))
+    out.discard(None)
+    return out
+
+
 def sync_reseeded(stage):
     """Seat every round of a reseeded knockout from the round before; return
     how many matches changed.
@@ -90,24 +190,14 @@ def sync_reseeded(stage):
                                              match__round_number=rnd):
             seats.setdefault(slot.match_id, {})[slot.slot] = slot.source_place
         nxt = list(BracketMatch.objects.filter(pk__in=seats))
-        if any(m.status in PLAYED for m in nxt):
+        from .results import recorded
+        if any(recorded(m) for m in nxt):
             continue
-        # The round before: its title path, not a match for third place.
-        before = [m for m in BracketMatch.objects.filter(
-            stage=stage, round_number=rnd - 1, bracket_side='winners')
-            if not m.slots.filter(kind='loser').exists()]
-        decided = bool(before) and all(m.status in ('completed', 'bye', 'walkover_p1', 'walkover_p2')
-                                       for m in before)
-        survivors = []
-        if decided:
-            survivors = sorted((m.winner for m in before if m.winner_id),
-                               key=lambda reg: (order.get(reg.id, 10 ** 6),
-                                                reg.seed if reg.seed is not None else 10 ** 6,
-                                                reg.id))
+        matches = list(BracketMatch.objects.filter(stage=stage).select_related('winner'))
+        seeds = {m.winner_id: m.winner.seed for m in matches if m.winner_id}
+        decided, pairs = reseeded_pairs(matches, seats, rnd, order, seeds)
         for match in nxt:
-            want = [survivors[seats[match.id][s] - 1].id
-                    if decided and seats[match.id].get(s) and seats[match.id][s] <= len(survivors)
-                    else None for s in (1, 2)]
+            want = pairs[match.id]
             present = [w for w in want if w]
             update = {}
             if [match.participant_1_id, match.participant_2_id] != want:
@@ -139,6 +229,19 @@ def wait_lost_to(match, slot, final, side, round_number):
     _put(match, slot, 'lost_to', final, source_group=side, source_place=round_number)
 
 
+def never_filled(match, slot):
+    """Whether seat `slot` of `match` is empty and every match that could
+    send somebody into it is finished."""
+    from .models import BracketMatch
+    if getattr(match, 'participant_%d_id' % slot):
+        return False
+    feeders = list(BracketMatch.objects.filter(
+        Q(winner_to_match_id=match.id, winner_to_slot=slot)
+        | Q(loser_to_match_id=match.id, loser_to_slot=slot)))
+    return bool(feeders) and all(
+        f.status in ('completed', 'bye', 'walkover_p1', 'walkover_p2') for f in feeders)
+
+
 def sync_lost_to(stage):
     """Seat every repechage seat whose finalist is known; return how many
     seats changed.
@@ -160,7 +263,8 @@ def sync_lost_to(stage):
         by_match.setdefault(slot.match_id, []).append(slot)
     for match_id, seats in by_match.items():
         match = BracketMatch.objects.get(pk=match_id)
-        if match.status in PLAYED:
+        from .results import recorded
+        if recorded(match):
             continue
         decided = {}
         for slot in seats:
@@ -168,12 +272,13 @@ def sync_lost_to(stage):
             finalist = getattr(final, 'participant_%d_id' % slot.source_group)
             want = None
             if finalist:
-                won = BracketMatch.objects.filter(
-                    stage=stage, round_number=slot.source_place, winner_id=finalist,
-                    bracket_side=final.bracket_side, branch=final.branch).first()
-                if won is not None and won.status == 'completed':
-                    want = won.participant_2_id if won.winner_id == won.participant_1_id \
-                        else won.participant_1_id
+                want = lost_to_want(
+                    BracketMatch.objects.filter(stage=stage, round_number=slot.source_place,
+                                                winner_id=finalist),
+                    finalist, final, slot.source_place)
+                decided[slot.slot] = True
+            elif never_filled(final, slot.source_group):
+                # Neither side turned up further back: no finalist will come.
                 decided[slot.slot] = True
             field = 'participant_%d_id' % slot.slot
             if getattr(match, field) != want:
@@ -345,7 +450,7 @@ def fill(stage, line):
     other side is known.
     """
     from .models import BracketMatch, MatchSlot
-    grouped = line.source_groups > 1
+    grouped = (line.source_groups or 0) > 1
     counters, by_seat = {}, {}
     for row in (line.sent or []):
         group = row.get('group') if grouped or line.group is not None else None

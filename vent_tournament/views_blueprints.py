@@ -15,6 +15,7 @@ asks, and answers with codes the screen translates.
 """
 import functools
 
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view
@@ -33,6 +34,7 @@ EVERY = [key for key, _label in TournamentBlueprint.EVERY]
 STATUS = {
     'START_IN_PAST': status.HTTP_400_BAD_REQUEST,
     'BLUEPRINT_SOURCE_GONE': status.HTTP_409_CONFLICT,
+    'BLUEPRINT_SOURCE_NO_DATE': status.HTTP_409_CONFLICT,
     'BLUEPRINT_FINISHED': status.HTTP_409_CONFLICT,
     'EDITION_ALREADY_MADE': status.HTTP_409_CONFLICT,
     'NO_NEXT_EDITION': status.HTTP_409_CONFLICT,
@@ -40,6 +42,8 @@ STATUS = {
 
 MESSAGES = {
     'START_IN_PAST': 'That start has already passed. Pick a time in the future.',
+    'BLUEPRINT_SOURCE_NO_DATE': 'The tournament this blueprint copies has no start date. '
+                                'Set one, then make the edition.',
     'BLUEPRINT_SOURCE_GONE': 'The tournament this blueprint copies was deleted or is no longer '
                              'yours. Point it at another tournament you run.',
     'BLUEPRINT_FINISHED': 'This blueprint has made every edition it was asked for.',
@@ -193,8 +197,17 @@ def blueprint_list(request):
     problem = _schedule_problem(values['every'], values['first_start'], changed_start=True)
     if problem:
         return problem
-    bp = TournamentBlueprint.objects.create(owner=user, tournament=source, **values)
-    blueprints.reschedule(bp)
+    with transaction.atomic():
+        # One tournament repeats once on one schedule: a press sent twice, or a
+        # second tab still showing the draft, gets the one already made.
+        Tournament.objects.select_for_update().get(pk=source.pk)
+        same = values['every'] != 'none' and TournamentBlueprint.objects.filter(
+            owner=user, tournament=source, every=values['every'],
+            first_start=values['first_start']).first()
+        if same:
+            return _ok({'blueprint': _row(same)}, 'It already repeats like that.')
+        bp = TournamentBlueprint.objects.create(owner=user, tournament=source, **values)
+        blueprints.reschedule(bp)
     return _ok({'blueprint': _row(bp)}, 'Saved. Editions are made from it now.',
                status.HTTP_201_CREATED)
 

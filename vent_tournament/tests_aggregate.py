@@ -287,6 +287,21 @@ class RoundRobinTests(TestCase):
             self.assertEqual(tie.fixtures.count(), 2)
             self.assertEqual({f.slot for f in tie.fixtures.all()}, {1, 2})
 
+    def test_a_tie_always_has_seats_to_score(self):
+        """No league rules row, or one player per team, drew ties nobody could
+        enter a score on (walk, 24 December 2026)."""
+        from django.db import transaction
+        from .services import bracket
+        for rules in (None, 1):
+            t = make_tournament(self.owner)
+            if rules:
+                LeagueRules.objects.create(tournament=t, players_per_team=rules)
+            for i in range(3):
+                enter(t, make_team(f'pair{i}', self.owner))
+            with transaction.atomic():
+                bracket._generate_round_robin(t, list(t.registrations.all()))
+            self.assertEqual([m.fixtures.count() for m in t.bracket_matches.all()], [2, 2, 2])
+
     def test_building_twice_does_not_duplicate_or_wipe_a_schedule(self):
         self._enter(4)
         first = schedule.build_league(self.t, players_per_team=2)

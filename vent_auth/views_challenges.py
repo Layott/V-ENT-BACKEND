@@ -53,7 +53,7 @@ def _scrim_by_ref(ref):
         'team', 'player', 'opponent', 'opponent_player',
         'challenged', 'challenged_player', 'game', 'created_by',
     ).filter(slug=ref).first()
-    if row is None and ref.isdigit():
+    if row is None and ref.isdecimal():
         row = Scrim.objects.select_related(
             'team', 'player', 'opponent', 'opponent_player',
             'challenged', 'challenged_player', 'game', 'created_by',

@@ -663,8 +663,9 @@ class CircuitLineTests(TestCase):
         self.assertTrue(all(m.status == 'confirmed' and m.entry_fee_paid and m.decline_until for m in made))
         self.assertEqual({r['registration_id'] for r in line.sent}, {m.id for m in made})
         self.assertIsNotNone(line.fired_at)
-        note = Notification.objects.filter(user=self.players[0]).latest('pk')
-        self.assertIn('Naija FC Season 1', note.body)
+        # The tournament's own welcome comes after it; this one says how they got in.
+        self.assertTrue(Notification.objects.filter(
+            user=self.players[0], body__contains='Naija FC Season 1').exists())
 
     def test_refused_by_name(self):
         from vent_tournament import feeds

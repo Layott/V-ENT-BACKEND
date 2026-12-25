@@ -132,7 +132,9 @@ class CreatingTheThreeFormats(TestCase):
         self.assertEqual(rules.tiebreakers, ['head_to_head', 'goal_difference', 'goals_for'])
 
     def test_gsl_and_ladder_keep_their_names(self):
-        self.assertEqual(self.create(bracket_type='gsl').bracket_type, 'gsl')
+        # GSL groups need 8 places; fewer is refused (inbox 720, K2).
+        self.assertEqual(self.create(bracket_type='gsl',
+                                     max_number_of_participants=8).bracket_type, 'gsl')
         self.assertEqual(self.create(bracket_type='ladder').bracket_type, 'ladder')
 
     def test_the_rules_panel_is_built_from_the_format_that_was_chosen(self):

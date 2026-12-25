@@ -3373,12 +3373,51 @@
   },
   {
    "generated": true,
-   "name": "POST tournament/<str:tournament_id>/overlays/<int:overlay_id>/rotate/ as B",
-   "route": "tournament/<str:tournament_id>/overlays/<int:overlay_id>/rotate/",
+   "name": "POST tournament/<str:tournament_id>/overlays/plan/ as B",
+   "route": "tournament/<str:tournament_id>/overlays/plan/",
    "attempt": {
     "as": "b",
     "method": "POST",
-    "path": "/tournament/walk-cup-fee/overlays/{id}/rotate/"
+    "path": "/tournament/{id}/overlays/plan/",
+    "body": {
+     "names": [
+      "a.html"
+     ]
+    }
+   },
+   "id": "walk-cup-fee",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "generated": true,
+   "name": "POST tournament/<str:tournament_id>/overlays/<int:overlay_id>/file/ as B",
+   "route": "tournament/<str:tournament_id>/overlays/<int:overlay_id>/file/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/overlays/{id}/file/"
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "generated": true,
+   "name": "POST tournament/<str:tournament_id>/overlays/<int:overlay_id>/file/undo/ as B",
+   "route": "tournament/<str:tournament_id>/overlays/<int:overlay_id>/file/undo/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/overlays/{id}/file/undo/"
    },
    "id": "1",
    "r88": {
@@ -4224,12 +4263,128 @@
   },
   {
    "generated": true,
-   "name": "POST event/<str:event_id>/overlays/<int:overlay_id>/rotate/ as B",
-   "route": "event/<str:event_id>/overlays/<int:overlay_id>/rotate/",
+   "name": "GET event/<str:event_id>/overlays/<int:overlay_id>/elements/ as B",
+   "route": "event/<str:event_id>/overlays/<int:overlay_id>/elements/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/event/walk-con-5e6c/overlays/{id}/elements/"
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "generated": true,
+   "name": "POST event/<str:event_id>/overlays/<int:overlay_id>/bindings/ as B",
+   "route": "event/<str:event_id>/overlays/<int:overlay_id>/bindings/",
    "attempt": {
     "as": "b",
     "method": "POST",
-    "path": "/event/walk-con-5e6c/overlays/{id}/rotate/"
+    "path": "/event/walk-con-5e6c/overlays/{id}/bindings/",
+    "body": {
+     "bindings": []
+    }
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "generated": true,
+   "name": "POST event/<str:event_id>/overlays/<int:overlay_id>/suggest/ as B",
+   "route": "event/<str:event_id>/overlays/<int:overlay_id>/suggest/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/event/walk-con-5e6c/overlays/{id}/suggest/",
+    "body": {
+     "elements": []
+    }
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "generated": true,
+   "name": "POST event/<str:event_id>/overlays/plan/ as B",
+   "route": "event/<str:event_id>/overlays/plan/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/event/{id}/overlays/plan/",
+    "body": {
+     "names": [
+      "a.html"
+     ]
+    }
+   },
+   "id": "walk-con-5e6c",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "generated": true,
+   "name": "POST event/<str:event_id>/overlays/<int:overlay_id>/file/ as B",
+   "route": "event/<str:event_id>/overlays/<int:overlay_id>/file/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/event/walk-con-5e6c/overlays/{id}/file/"
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "generated": true,
+   "name": "POST event/<str:event_id>/overlays/<int:overlay_id>/file/undo/ as B",
+   "route": "event/<str:event_id>/overlays/<int:overlay_id>/file/undo/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/event/walk-con-5e6c/overlays/{id}/file/undo/"
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "generated": true,
+   "name": "POST event/<str:event_id>/overlays/<int:overlay_id>/animation/ as B",
+   "route": "event/<str:event_id>/overlays/<int:overlay_id>/animation/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/event/walk-con-5e6c/overlays/{id}/animation/",
+    "body": {
+     "action": "hide"
+    }
    },
    "id": "1",
    "r88": {
@@ -7963,6 +8118,12 @@
      "tournament": "walk-cup-fee",
      "every": "none"
     }
+   },
+   "r88": {
+    "skip": [
+     "methods"
+    ],
+    "reason": "GET lists the signed-in person's own blueprints only (owner=user); nobody else's is in it"
    }
   },
   {
@@ -8958,7 +9119,12 @@
    "attempt": {
     "as": "b",
     "method": "DELETE",
-    "path": "/tournament/walk-cup-fee/stations/station-1/board/"
+    "path": "/tournament/walk-cup-fee/stations/station-1/board/",
+    "expect": [
+     403,
+     404,
+     405
+    ]
    },
    "r88": {
     "publicRead": "stations and their boards are the venue's public schedule (which desk, who plays now, who is next), the same thing the room's screen shows; room codes stay out unless the viewer may record results"
@@ -8981,7 +9147,7 @@
     "skip": [
      "existence"
     ],
-    "reason": "the match is looked up before the results right is checked, so a real match answers 403 and a missing one 404; a match id is not secret (the bracket page lists every one)"
+    "reason": "a match that is nothing to do with the caller answers the same 404 as a missing one"
    }
   },
   {
@@ -9099,6 +9265,9 @@
       }
      ]
     }
+   },
+   "r88": {
+    "publicRead": "players have to see the settings they must play with; what the organiser kept to the staff is left out for everybody without the structure right (game_settings.for_tournament)"
    }
   },
   {
@@ -9135,6 +9304,484 @@
      "existence"
     ],
     "reason": "the structure right is checked on the tournament before the stage or match is looked up, so a real and a missing one answer the same 403"
+   }
+  },
+  {
+   "name": "B cannot read the permanent studio links on A's tournament",
+   "route": "tournament/<str:tournament_id>/studio/links/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/walk-cup-fee/studio/links/"
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot replace the permanent studio links on A's tournament",
+   "route": "tournament/<str:tournament_id>/studio/links/rotate/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/studio/links/rotate/"
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot read the permanent studio links on A's event",
+   "route": "event/<str:event_id>/studio/links/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/event/walk-con-5e6c/studio/links/"
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot replace the permanent studio links on A's event",
+   "route": "event/<str:event_id>/studio/links/rotate/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/event/walk-con-5e6c/studio/links/rotate/"
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot put an overlay of A's tournament on air or take it off",
+   "route": "tournament/<str:tournament_id>/overlays/<int:overlay_id>/on-air/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/overlays/{id}/on-air/",
+    "body": {
+     "on": true
+    }
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot put an overlay of A's event on air or take it off",
+   "route": "event/<str:event_id>/overlays/<int:overlay_id>/on-air/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/event/walk-con-5e6c/overlays/{id}/on-air/",
+    "body": {
+     "on": true
+    }
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot read the looks of an overlay on A's tournament",
+   "route": "tournament/<str:tournament_id>/overlays/<int:overlay_id>/looks/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/walk-cup-fee/overlays/{id}/looks/"
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot change the looks of an overlay on A's tournament",
+   "route": "tournament/<str:tournament_id>/overlays/<int:overlay_id>/looks/",
+   "attempt": {
+    "as": "b",
+    "method": "PUT",
+    "path": "/tournament/walk-cup-fee/overlays/{id}/looks/",
+    "body": {
+     "looks": {}
+    }
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot read the production kit of A's tournament",
+   "route": "tournament/<str:tournament_id>/kit/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/{id}/kit/"
+   },
+   "id": "walk-cup-fee",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot change the production kit of A's tournament",
+   "route": "tournament/<str:tournament_id>/kit/",
+   "attempt": {
+    "as": "b",
+    "method": "PUT",
+    "path": "/tournament/{id}/kit/",
+    "body": {
+     "kit": {}
+    }
+   },
+   "id": "walk-cup-fee",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot apply the kit of A's tournament to its overlays",
+   "route": "tournament/<str:tournament_id>/kit/apply/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/{id}/kit/apply/",
+    "body": {
+     "keys": [
+      "primary"
+     ],
+     "to": "all"
+    }
+   },
+   "id": "walk-cup-fee",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "The library of ready overlays on A's tournament is public",
+   "route": "tournament/<str:tournament_id>/overlays/library/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/{id}/overlays/library/",
+    "expect": [
+     200
+    ]
+   },
+   "id": "walk-cup-fee",
+   "r88": {
+    "skip": [
+     "existence",
+     "anon"
+    ],
+    "reason": "names and descriptions of ready designs, the same for everybody"
+   }
+  },
+  {
+   "name": "B cannot read the looks of an overlay on A's event",
+   "route": "event/<str:event_id>/overlays/<int:overlay_id>/looks/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/event/walk-con-5e6c/overlays/{id}/looks/"
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot change the looks of an overlay on A's event",
+   "route": "event/<str:event_id>/overlays/<int:overlay_id>/looks/",
+   "attempt": {
+    "as": "b",
+    "method": "PUT",
+    "path": "/event/walk-con-5e6c/overlays/{id}/looks/",
+    "body": {
+     "looks": {}
+    }
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot read the production kit of A's event",
+   "route": "event/<str:event_id>/kit/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/event/{id}/kit/"
+   },
+   "id": "walk-con-5e6c",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot change the production kit of A's event",
+   "route": "event/<str:event_id>/kit/",
+   "attempt": {
+    "as": "b",
+    "method": "PUT",
+    "path": "/event/{id}/kit/",
+    "body": {
+     "kit": {}
+    }
+   },
+   "id": "walk-con-5e6c",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot apply the kit of A's event to its overlays",
+   "route": "event/<str:event_id>/kit/apply/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/event/{id}/kit/apply/",
+    "body": {
+     "keys": [
+      "primary"
+     ],
+     "to": "all"
+    }
+   },
+   "id": "walk-con-5e6c",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "The library of ready overlays on A's event is public",
+   "route": "event/<str:event_id>/overlays/library/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/event/{id}/overlays/library/",
+    "expect": [
+     200
+    ]
+   },
+   "id": "walk-con-5e6c",
+   "r88": {
+    "skip": [
+     "existence",
+     "anon"
+    ],
+    "reason": "names and descriptions of ready designs, the same for everybody"
+   }
+  },
+  {
+   "name": "B cannot close a match of A's tournament as neither side turning up",
+   "route": "tournament/match/<int:match_id>/neither/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/match/{id}/neither/"
+   },
+   "id": "1"
+  },
+  {
+   "name": "B cannot settle a dispute on A's tournament",
+   "route": "tournament/<str:tournament_id>/matches/<int:match_id>/disputes/<int:dispute_id>/rule/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/matches/1/disputes/1/rule/",
+    "body": {
+     "ruling": "dismissed"
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the right is checked on the tournament before the stage, match or dispute is looked up, so a real and a missing one answer the same 403"
+   }
+  },
+  {
+   "name": "B cannot finish a stage of A's tournament",
+   "route": "tournament/<str:tournament_id>/stages/<int:stage_id>/finish/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/stages/{id}/finish/"
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the right is checked on the tournament before the stage, match or dispute is looked up, so a real and a missing one answer the same 403"
+   }
+  },
+  {
+   "name": "B cannot take the venue copy of A's tournament",
+   "route": "tournament/<str:tournament_id>/venue/snapshot/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/walk-cup-fee/venue/snapshot/"
+   }
+  },
+  {
+   "name": "B cannot send venue results back into A's tournament",
+   "route": "tournament/<str:tournament_id>/venue/results/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/venue/results/",
+    "body": {
+     "results": {},
+     "preview": true
+    }
+   }
+  },
+  {
+   "name": "B cannot fetch a list into A's tournament",
+   "route": "tournament/<str:tournament_id>/intake/fetch/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/intake/fetch/",
+    "body": {
+     "url": "https://example.com/list.csv"
+    }
+   }
+  },
+  {
+   "name": "B cannot read or add A's registration sources",
+   "route": "tournament/<str:tournament_id>/intake/sources/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/walk-cup-fee/intake/sources/"
+   }
+  },
+  {
+   "name": "B cannot change or remove A's registration source",
+   "route": "tournament/<str:tournament_id>/intake/sources/<int:source_id>/",
+   "attempt": {
+    "as": "b",
+    "method": "DELETE",
+    "path": "/tournament/walk-cup-fee/intake/sources/{id}/"
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the right is checked on the tournament before the source is looked up, so a real and a missing one answer the same 403"
+   }
+  },
+  {
+   "name": "B cannot pull A's registration source",
+   "route": "tournament/<str:tournament_id>/intake/sources/<int:source_id>/pull/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/intake/sources/{id}/pull/",
+    "body": {
+     "preview": true
+    }
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the right is checked on the tournament before the source is looked up, so a real and a missing one answer the same 403"
+   }
+  },
+  {
+   "name": "B cannot upload a player picture to A's studio",
+   "route": "tournament/<str:tournament_id>/studio/player-picture/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/studio/player-picture/",
+    "body": {}
+   }
+  },
+  {
+   "name": "B cannot read A's studio match list",
+   "route": "tournament/<str:tournament_id>/studio/matches/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/walk-cup-fee/studio/matches/"
+   }
+  },
+  {
+   "name": "A signed-in person with no partner key cannot send registrations",
+   "route": "tournaments/<str:tournament_ref>/registrations/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/api/v1/tournaments/walk-cup-fee/registrations/",
+    "body": {
+     "records": []
+    },
+    "expect": [
+     401
+    ]
    }
   }
  ]

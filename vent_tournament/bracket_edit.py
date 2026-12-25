@@ -23,11 +23,15 @@ Every function raises `EditError` with a code the screen translates, and runs
 inside the caller's `transaction.atomic()`. Every change writes a
 `BracketEdit` row, so "who moved that player" has an answer afterwards.
 """
+import hashlib
+import json
+
 from django.utils import timezone
 
 from . import formats, match_slots, stage_engine, stage_settings, stages
-from .models import (BracketEdit, BracketGeneration, BracketMatch, TournamentRegistration,
-                     TournamentStage)
+from .models import (BracketEdit, BracketGeneration, BracketMatch, MatchSlot, Progression,
+                     TournamentRegistration, TournamentStage)
+from .services import advance
 from .services import bracket as bracket_service
 
 #: A match nobody has started: free to rearrange.
@@ -56,6 +60,59 @@ def not_finished(tournament):
         raise EditError('TOURNAMENT_FINISHED')
 
 
+#: What an organiser is told when the tournament's own state is the refusal.
+SENTENCES = {
+    'TOURNAMENT_IS_DRAFT': 'This tournament is still a draft. Publish it first.',
+    'TOURNAMENT_CANCELLED': 'This tournament was cancelled, so nothing more can be done to it.',
+    'TOURNAMENT_FINISHED': 'This tournament has finished.',
+    'MATCHES_PLAYED': ('Matches have already been played, so you cannot cancel it yourself. '
+                       'Ask V-ENT support to cancel it.'),
+}
+
+
+def lifecycle_refusal(tournament):
+    """The code for why nothing may be drawn, closed, sent, cancelled or
+    refunded on this tournament, or None. One answer for every door."""
+    if tournament.status == 'cancelled':
+        return 'TOURNAMENT_CANCELLED'
+    if tournament.status == 'completed' or tournament.completed_at is not None:
+        return 'TOURNAMENT_FINISHED'
+    if tournament.is_draft:
+        return 'TOURNAMENT_IS_DRAFT'
+    return None
+
+
+def cancel_refusal(tournament):
+    """Why the organiser cannot cancel and refund, or None."""
+    code = lifecycle_refusal(tournament)
+    if code:
+        return code
+    if tournament.bracket_matches.filter(status='completed').exists():
+        return 'MATCHES_PLAYED'
+    return None
+
+
+def send_refusal(stage, lines):
+    """Why `lines` out of `stage` cannot send, or None. What is being changed is
+    the tournament that receives: a finished qualifier still sends its places
+    into another tournament that is running."""
+    source = stage.tournament if stage is not None else None
+    if source is not None and source.status == 'cancelled':
+        return 'TOURNAMENT_CANCELLED'
+    if source is not None and source.is_draft:
+        return 'TOURNAMENT_IS_DRAFT'
+    for line in lines:
+        code = lifecycle_refusal(line.target.tournament)
+        if code == 'TOURNAMENT_IS_DRAFT' and source is not None \
+                and line.target.tournament_id != source.pk:
+            continue
+        if code:
+            return code
+    if not lines and source is not None:
+        return lifecycle_refusal(source)
+    return None
+
+
 def finished(tournament):
     return tournament.status == 'completed' or tournament.completed_at is not None
 
@@ -71,7 +128,7 @@ def results_editable(tournament, error=EditError):
     ResultError at the result door).
     """
     if tournament.status == 'cancelled':
-        raise error('TOURNAMENT_FINISHED')
+        raise error('TOURNAMENT_CANCELLED')
     if finished(tournament):
         from .models import PrizePayout
         if PrizePayout.objects.filter(tournament=tournament).exists():
@@ -103,6 +160,44 @@ def reopen_finished(tournament, stage):
     return True
 
 
+def reopen_block(stage):
+    """The code for why a stage cannot be opened again, or None when it can.
+    The same answer for every format: until prizes are paid (inbox 521), and
+    while nothing it feeds has been drawn."""
+    tournament = stage.tournament
+    try:
+        results_editable(tournament)
+    except EditError as exc:
+        return exc.code
+    if stage.status != 'complete':
+        return 'STAGE_NOT_CLOSED'
+    if _next_drawn(stage):
+        return 'NEXT_STAGE_DRAWN'
+    return None
+
+
+def closed_stage(stage):
+    """(code, sentence, data) for a change refused because `stage` is closed.
+    Says whether it can be opened again, so the screen can offer it."""
+    block = reopen_block(stage)
+    data = {'stage_id': stage.id, 'stage_label': stage.label, 'can_reopen': block is None}
+    if block is None:
+        return ('STAGE_CLOSED_REOPEN',
+                'This stage is closed. Open it again to change a result.', data)
+    if block == 'PRIZES_PAID':
+        return block, 'Prizes have been paid, so results can no longer change.', data
+    if block in SENTENCES:
+        return block, SENTENCES[block], data
+    return ('STAGE_CLOSED',
+            'This stage is closed and the next one has been drawn from it. Undo that draw, '
+            'then open this stage again.', data)
+
+
+def _closed_error(stage):
+    code, message, data = closed_stage(stage)
+    return EditError(code, message=message, **data)
+
+
 def scope(tournament, stage):
     """The matches an edit works on: a stage's own, or a one-format bracket's."""
     if stage is not None:
@@ -119,11 +214,18 @@ def played_count(tournament, stage):
     return count
 
 
+def _named_by(match):
+    """What `matchName` on the site reads to call a match by its name ("Final")."""
+    return {'is_final': match.is_final, 'winner_place': match.winner_place,
+            'loser_place': match.loser_place}
+
+
 def _brief(match):
     return {'id': match.id, 'round_number': match.round_number,
             'match_number': match.match_number, 'group_number': match.group_number,
-            'bracket_side': match.bracket_side, 'status': match.status,
-            'participant_1': match.participant_1_id, 'participant_2': match.participant_2_id}
+            'bracket_side': match.bracket_side, 'status': match.status, **_named_by(match),
+            'participant_1': match.participant_1_id, 'participant_2': match.participant_2_id,
+            'p1': _who(match.participant_1_id), 'p2': _who(match.participant_2_id)}
 
 
 def _preview(matches=(), cleared=0, entrants=(), **extra):
@@ -245,7 +347,7 @@ def undraw(stage, user, discard_results=False, preview=False):
 
     # Nothing drawn anywhere any more: the tournament is back to waiting for
     # its draw, as it was before the first one.
-    if not tournament.bracket_matches.exists() and tournament.status == 'live':
+    if not tournament.is_drawn and tournament.status == 'live':
         tournament.status = 'registration_closed'
         tournament.save(update_fields=['status'])
     _log(tournament, user, 'undraw', stage, matches=removed, results_discarded=played or None)
@@ -254,21 +356,27 @@ def undraw(stage, user, discard_results=False, preview=False):
 
 def unadvance(stage, user, preview=False):
     """Open a closed stage again, so its results can be corrected and who goes
-    through decided afresh. Only while the next stage is still undrawn."""
+    through decided afresh. Only while the next stage is still undrawn, and on
+    a finished tournament only until prizes are paid (`reopen_block`)."""
     tournament = stage.tournament
-    not_finished(tournament)
-    if stage.status != 'complete':
-        raise EditError('STAGE_NOT_CLOSED')
-    if _next_drawn(stage):
-        raise EditError('NEXT_STAGE_DRAWN')
+    block = reopen_block(stage)
+    if block:
+        raise EditError(block)
     if preview:
         return _preview(entrants=_ids(stage.advanced))
     stage.status = 'running'
     stage.advanced = []
     stage.completed_at = None
-    stage.save(update_fields=['status', 'advanced', 'completed_at'])
+    fields = ['status', 'advanced', 'completed_at']
+    # A ladder that ended on its date would end again at once: it now runs
+    # until the organiser closes it or gives it a new end.
+    if stage.format == 'challenge_ladder' and stage.ends_at and stage.ends_at <= timezone.now():
+        stage.ends_at = None
+        fields.append('ends_at')
+    stage.save(update_fields=fields)
     from . import progressions
     progressions.clear(stage)
+    reopen_finished(tournament, stage)
     _log(tournament, user, 'unadvance', stage)
     return stage
 
@@ -289,17 +397,25 @@ def reformat(stage, user, *, fmt_key, settings=None, groups=None, advances=None,
     tournament = stage.tournament
     not_finished(tournament)
     was_drawn = _is_drawn(stage)
+    from . import progressions
+    # Seeding does nothing on a stage a link feeds, so choosing one is named
+    # as dropped rather than quietly ignored (K61).
+    unseeded = (['seeding'] if seed_strategy not in (None, '', 'registration')
+                and stage.pk in progressions.fed_ids(tournament) else [])
     if preview:
         report = (undraw(stage, user, discard_results=discard_results, preview=True)
                   if was_drawn else _preview(needs_discard_results=False))
-        mine = _planned(stage, fmt_key, settings, groups, advances)
-        report.update(format_from=stage.format, format_to=mine['format'], will_redraw=bool(draw))
+        mine, dropped, _lines = _planned(stage, fmt_key, settings, groups, advances)
+        report.update(format_from=stage.format, format_to=mine['format'], will_redraw=bool(draw),
+                      dropped=dropped + unseeded)
         return report
     if was_drawn:
         undraw(stage, user, discard_results=discard_results)
         stage.refresh_from_db()
 
-    mine = _planned(stage, fmt_key, settings, groups, advances)
+    mine, dropped, moved_lines = _planned(stage, fmt_key, settings, groups, advances)
+    for line_id, place_to in moved_lines:
+        Progression.objects.filter(pk=line_id).update(place_to=place_to)
     old = stage.format
     stage.format = mine['format']
     stage.settings = mine['settings']
@@ -319,25 +435,37 @@ def reformat(stage, user, *, fmt_key, settings=None, groups=None, advances=None,
                 raise EditError(exc.code, exc.field, **(exc.extra or {}))
     _log(tournament, user, 'reformat', stage, old=old, new=stage.format,
          drawn=bool(summary), seeding=seed_strategy if summary else None)
-    return {'stage_id': stage.id, 'format': stage.format, 'draw': summary}
+    return {'stage_id': stage.id, 'format': stage.format, 'draw': summary,
+            'dropped': dropped + unseeded}
 
 
 # ---------------------------------------------------------------------------
 # Inside a drawn bracket: moving people
 # ---------------------------------------------------------------------------
 
+def _line_refusal(exc):
+    return EditError(exc.code, exc.field, line_index=exc.index, message=exc.message,
+                     **exc.counts)
+
+
 def _planned(stage, fmt_key, settings, groups, advances):
-    """The stage's row in the plan once it has this format: the plan as a whole
-    must still hold, checked the way the plan editor checks it."""
+    """(the stage's row in the plan once it has this format, the play settings
+    it loses, [(line id, new place_to)]): the plan as a whole must still hold,
+    checked the way the plan editor checks it, against the plan's own links."""
+    from . import progressions
     tournament = stage.tournament
+    rows = list(tournament.stages.all().order_by('order'))
+    index = next(i for i, s in enumerate(rows) if s.pk == stage.pk)
+    stored = progressions.lines_of(tournament).exists()
+    wanted, dropped = stage_settings.carry(stage.format, stage.settings, fmt_key, settings)
     proposed = []
-    for other in tournament.stages.all().order_by('order'):
+    for other in rows:
         row = {'format': other.format, 'label': other.label, 'advances': other.advances,
                'groups': other.groups, 'settings': other.settings, 'placement': other.placement,
                'direct_entrants': other.direct_entrants or []}
         if other.pk == stage.pk:
             row['format'] = fmt_key
-            row['settings'] = settings if settings is not None else {}
+            row['settings'] = wanted
             if groups is not None:
                 row['groups'] = groups
             if advances is not None:
@@ -345,9 +473,37 @@ def _planned(stage, fmt_key, settings, groups, advances):
             if fmt_key != stage.format and row['label'] == _format_label(stage.format):
                 row['label'] = ''    # the new format's own name, rather than the old one's
         proposed.append(row)
-    cleaned = _checked_plan(proposed)
-    ids = list(tournament.stages.order_by('order').values_list('pk', flat=True))
-    return cleaned[ids.index(stage.pk)]
+    cleaned = _checked_plan(proposed, lines=stored)
+    mine = cleaned[index]
+    if not stored:
+        return mine, dropped, []
+
+    lines = progressions.plan_lines(tournament, rows)
+    out = [l for l in lines if l['source'] == index]
+    moved = []
+    if out and not stage_settings.feeds_into(mine['format'], mine['settings']):
+        label = formats.get(mine['format'])
+        raise EditError(
+            'FORMAT_FEEDS_NOTHING', 'format', stage=stage.label, stage_index=index,
+            message='%s decides a tournament on its own, so nothing can follow it.'
+                    % (label.label if label else mine['format']))
+    if advances is not None and advances != stage.advances:
+        # How many go through is what the link carries (K62): one link from the
+        # top of the whole stage moves with it, anything else is refused.
+        if not (len(out) == 1 and out[0]['group'] is None and out[0]['place_from'] == 1
+                and advances >= 1):
+            raise EditError(
+                'ADVANCES_SET_BY_LINKS', 'advances',
+                message='How many go through is set by the links of this plan. '
+                        'Change the links on the plan instead.')
+        out[0]['place_to'] = advances
+        moved.append((out[0]['id'], advances))
+    try:
+        progressions.clean(lines, cleaned)
+    except progressions.LineError as exc:
+        raise _line_refusal(exc)
+    mine['advances'] = max([l['place_to'] for l in out], default=0)
+    return mine, dropped, moved
 
 
 def _stage_for(tournament, stage_id):
@@ -374,7 +530,8 @@ def _touching(matches, rid):
 def _movable(match):
     """A match a person can be moved out of or into: not started, or a bye
     (nobody played a bye; it only carried somebody on)."""
-    return match.status in OPEN or match.status == 'bye'
+    from . import results
+    return match.status in OPEN or (match.status == 'bye' and not results.neither_recorded(match))
 
 
 def _rewrite(match, mapping):
@@ -482,6 +639,7 @@ def _result_of(match):
     record with who had entered it, so a correction never loses the old one."""
     return {
         'match': match.id, 'round_number': match.round_number, 'match_number': match.match_number,
+        'bracket_side': match.bracket_side, 'group_number': match.group_number, **_named_by(match),
         'p1': _who(match.participant_1_id), 'p2': _who(match.participant_2_id),
         'score': [match.score_p1, match.score_p2],
         'penalties': ([match.penalties_p1, match.penalties_p2]
@@ -492,22 +650,99 @@ def _result_of(match):
     }
 
 
-def built_on(match):
+def _links(match, get):
+    """[(target, seats)] this match sends somebody into. Both seats of a reset
+    grand final come from the first one."""
+    out = []
+    for target_id, slot, winner in ((match.winner_to_match_id, match.winner_to_slot, True),
+                                    (match.loser_to_match_id, match.loser_to_slot, False)):
+        if not target_id:
+            continue
+        target = get(target_id)
+        reset = (winner and match.bracket_side == 'grand_final'
+                 and target.bracket_side == 'grand_final'
+                 and advance._is_replay(match, target))
+        out.append((target, [1, 2] if reset else [slot or 1]))
+    return out
+
+
+def _downstream(match, lock=True):
+    """(seats, played): everything that rests on this match's outcome.
+
+    `seats` is {match id: [match, {seats filled from here}]}, followed through
+    every walkover the bracket settled by itself, since a match can only have
+    been settled once what feeds it was. `played` is the matches among them
+    that hold a result or a decision, nearest first (B10)."""
+    from . import results
+    found = {}
+    rows = BracketMatch.objects.select_for_update() if lock else BracketMatch.objects
+
+    def get(pk):
+        return found[pk][0] if pk in found else rows.get(pk=pk)
+
+    seats, played, queue, seen = {}, [], [match], {match.id}
+    while queue:
+        here = queue.pop(0)
+        links = _links(here, get)
+        for target, slots in list(links):
+            # A repechage is seated from the finalists (P3 W2b).
+            for row in MatchSlot.objects.filter(kind='lost_to', source_match_id=target.id,
+                                                source_group__in=slots):
+                links.append((get(row.match_id), [row.slot]))
+        for target, slots in links:
+            found.setdefault(target.id, [target, set()])[1].update(slots)
+            if target.id in seen:
+                continue
+            seen.add(target.id)
+            if results.recorded(target):
+                played.append(target)
+                queue.append(target)
+            elif target.status == 'bye':
+                queue.append(target)
+    seats.update(found)
+    return seats, played
+
+
+def built_on(match, lock=True):
     """The played matches this result sent somebody into, and the ones
     those sent on, nearest first (B10). Taking the result back takes these
     back too."""
-    out, queue, seen = [], [match], {match.id}
-    while queue:
-        here = queue.pop(0)
-        for target_id in (here.winner_to_match_id, here.loser_to_match_id):
-            if not target_id or target_id in seen:
-                continue
-            seen.add(target_id)
-            target = BracketMatch.objects.select_for_update().get(pk=target_id)
-            if not _movable(target):
-                out.append(target)
-                queue.append(target)
-    return out
+    return _downstream(match, lock)[1]
+
+
+def withdraw(match):
+    """Take what `match` sent on back out of the bracket: every seat filled
+    from it, and every walkover that was settled because of it. Refused when a
+    played result rests on it."""
+    seats, played = _downstream(match)
+    if played:
+        # Say how many results one press would take back with it (B10).
+        raise EditError('NEXT_MATCH_ALREADY_PLAYED', next_match=played[0].id,
+                        built_on=len(played))
+    for target, slots in seats.values():
+        update = {}
+        for slot in slots:
+            update['participant_%d_id' % slot] = None
+            update['checked_in_p%d_at' % slot] = None
+        update['check_in_deadline'] = None
+        if target.status == 'bye':
+            update.update(status='scheduled', winner_id=None, completed_at=None)
+        BracketMatch.objects.filter(pk=target.pk).update(**update)
+    return [target for target, _slots in seats.values()]
+
+
+def reopen_refusal(match):
+    """Why no result can come off this match at all, or None: the prizes are
+    paid, the tournament is cancelled, or its stage has sent players on. The
+    match room says it before anybody presses (K97)."""
+    try:
+        results_editable(match.tournament)
+    except EditError as exc:
+        return exc
+    stage = match.stage
+    if stage is not None and stage.status == 'complete' and sent_on(stage):
+        return _closed_error(stage)
+    return None
 
 
 def reopen(match, user, preview=False, cascade=False, because=None):
@@ -534,57 +769,62 @@ def reopen(match, user, preview=False, cascade=False, because=None):
             reopened.cascaded = len(later)
             return reopened
     tournament = match.tournament
-    results_editable(tournament)
-    if match.status not in ('completed', 'walkover_p1', 'walkover_p2', 'pending_opponent_confirm',
-                            'disputed', 'in_progress'):
+    refused = reopen_refusal(match)
+    if refused:
+        raise refused
+    from . import results
+    if not results.neither_recorded(match) and match.status not in (
+            'completed', 'walkover_p1', 'walkover_p2', 'pending_opponent_confirm',
+            'disputed', 'in_progress'):
         raise EditError('NOTHING_TO_REOPEN')
     stage = match.stage
-    if stage is not None and stage.status == 'complete' and sent_on(stage):
-        raise EditError('STAGE_CLOSED')
     if stage is not None and stage.format == 'swiss' and stage.matches.filter(
             round_number__gt=match.round_number).exists():
         raise EditError('NEXT_ROUND_ALREADY_DRAWN')
     if stage is not None and stage.format == 'custom_bracket' and match_slots.repechage_built_on(match):
         raise EditError('NEXT_MATCH_ALREADY_PLAYED')
     reseeded = stage is not None and bool((stage.settings or {}).get('reseed'))
-    if reseeded and stage.matches.filter(round_number=match.round_number + 1,
-                                         slots__kind='reseed',
-                                         status__in=match_slots.PLAYED).exists():
+    if reseeded and any(results.recorded(m) for m in stage.matches.filter(
+            round_number=match.round_number + 1, slots__kind='reseed')):
         # The next round was paired from this one and has been played.
         raise EditError('NEXT_MATCH_ALREADY_PLAYED')
-    if tournament.disputes.filter(match=match, status__in=('open', 'under_review')).exists():
+    # Taking the result off is a ruling on any open dispute, so whoever plays
+    # in the match cannot make it unless they also run the tournament.
+    open_disputes = list(tournament.disputes.filter(match=match,
+                                                    status__in=results.OPEN_DISPUTE))
+    if open_disputes and results.only_reads(match, user):
         raise EditError('DISPUTES_OPEN')
 
-    targets = []
-    for target_id, slot, who in ((match.winner_to_match_id, match.winner_to_slot, match.winner_id),
-                                 (match.loser_to_match_id, match.loser_to_slot, None)):
-        if not target_id:
-            continue
-        target = BracketMatch.objects.select_for_update().get(pk=target_id)
-        if not _movable(target):
-            # Say how many results one press would take back with it (B10).
-            raise EditError('NEXT_MATCH_ALREADY_PLAYED', next_match=target.id, built_on=len(built_on(match)))
-        targets.append((target, slot))
+    seats, played = _downstream(match)
+    if played:
+        raise EditError('NEXT_MATCH_ALREADY_PLAYED', next_match=played[0].id,
+                        built_on=len(played))
 
     if preview:
-        return _preview([match] + [t for t, _slot in targets], 1,
+        return _preview([match] + [t for t, _slots in seats.values()], 1,
                         [match.winner_id] if match.winner_id else [],
                         results_taken=[_result_of(match)] if match.winner_id or match.status != 'scheduled' else [])
 
     was = _result_of(match)
 
-    for target, slot in targets:
-        field = 'participant_%d_id' % (slot or 1)
-        update = {field: None}
-        if target.status == 'bye':
-            update.update(status='scheduled', winner_id=None, completed_at=None)
-        BracketMatch.objects.filter(pk=target.pk).update(**update)
+    withdraw(match)
 
     BracketMatch.objects.filter(pk=match.pk).update(
         status='scheduled', winner_id=None, score_p1=0, score_p2=0,
         penalties_p1=None, penalties_p2=None, games=[], completed_at=None,
-        forfeit_reason='', recorded_by=None, recorded_at=None)
+        forfeit_reason='', recorded_by=None, recorded_at=None,
+        # No automatic forfeit on a match somebody took back, and nobody is
+        # held to a check-in made for the result that is gone.
+        check_in_deadline=None, checked_in_p1_at=None, checked_in_p2_at=None)
     match.score_submissions.all().delete()
+    if open_disputes:
+        note = 'Upheld: %s took the result off.' % user.username
+        tournament.disputes.filter(pk__in=[d.pk for d in open_disputes]).update(
+            status='resolved', resolved_at=timezone.now(), resolution_note=note)
+        results.announce_ruling(match, open_disputes, 'upheld', user, note)
+    if stage is not None and stage.format == 'custom_bracket':
+        # Seats the other half of a repechage again.
+        match_slots.sync_lost_to(stage)
     if reseeded:
         # Its round is undecided again, so the pairing made from it comes out.
         match_slots.sync_reseeded(stage)
@@ -726,7 +966,7 @@ def _last_unplayed_round(stage, round_number):
         raise EditError('FORMAT_NOT_SUPPORTED', 'format')
     not_finished(stage.tournament)
     if stage.status == 'complete':
-        raise EditError('STAGE_CLOSED')
+        raise _closed_error(stage)
     rounds = sorted(set(stage.matches.values_list('round_number', flat=True)))
     if round_number not in rounds:
         raise EditError('ROUND_NOT_FOUND', 'round')
@@ -758,9 +998,46 @@ def delete_round(stage, round_number, user, preview=False):
     return {'round': round_number, 'matches_removed': len(rows)}
 
 
+#: Entrants a round is paired again without.
+GONE = TournamentRegistration.GONE
+
+
+def _gone(people):
+    return list(TournamentRegistration.objects.filter(id__in=people, status__in=GONE)
+                .values_list('id', flat=True))
+
+
+def round_repairs(stage):
+    """What can be done to a Swiss stage's rounds right now, so a screen offers
+    only what would work: the round that can be paired (after the last one was
+    deleted), and the rounds that may be deleted or paired again."""
+    out = {'pair_next': None, 'delete': [], 'regenerate': []}
+    if stage.format != 'swiss' or stage.drawn_at is None:
+        return out
+    if lifecycle_refusal(stage.tournament) or stage.status == 'complete':
+        return out
+    rounds = sorted(set(stage.matches.values_list('round_number', flat=True)))
+    if not rounds:
+        return out
+    if stage_engine.pair_due(stage):
+        out['pair_next'] = rounds[-1] + 1
+    if len(rounds) < 2:
+        return out
+    try:
+        matches = _last_unplayed_round(stage, rounds[-1])
+    except EditError:
+        return out
+    out['delete'] = [rounds[-1]]
+    people = [i for pair in matches.values_list('participant_1_id', 'participant_2_id')
+              for i in pair if i]
+    if _gone(people):
+        out['regenerate'] = [rounds[-1]]
+    return out
+
+
 def regenerate_round(stage, round_number, user, preview=False):
-    """Pair the last Swiss round again without an entrant who withdrew, while
-    none of its matches has a result."""
+    """Pair the last Swiss round again without an entrant who withdrew or was
+    disqualified, while none of its matches has a result."""
     matches = _last_unplayed_round(stage, round_number)
     if round_number == min(stage.matches.values_list('round_number', flat=True)):
         raise EditError('FIRST_ROUND', 'round')
@@ -769,8 +1046,7 @@ def regenerate_round(stage, round_number, user, preview=False):
     for m in rows:
         people += [i for i in (m.participant_1_id, m.participant_2_id, m.winner_id)
                    if i and i not in people]
-    gone = list(TournamentRegistration.objects.filter(id__in=people, status='withdrawn')
-                .values_list('id', flat=True))
+    gone = _gone(people)
     if not gone:
         raise EditError('NOTHING_TO_REGENERATE', 'round')
     if preview:
@@ -797,7 +1073,30 @@ def _drawn(stage):
     return stage.drawn_at is not None or stage.status != 'pending'
 
 
-def save_plan(tournament, raw_stages, user, participants=None, raw_lines=None):
+PLAN_FIELDS = ('id', 'format', 'label', 'advances', 'groups', 'rules', 'settings',
+               'game_settings', 'placement', 'direct_entrants', 'starts_at', 'ends_at',
+               'place_type', 'location', 'virtual_link')
+
+
+def plan_version(tournament):
+    """A short name for the plan as it is stored now: what the organiser
+    wrote, not how far it has been played. The planner sends back the one it
+    opened with, so a plan somebody else changed meanwhile is not lost."""
+    from . import progressions
+    rows = list(tournament.stages.all().order_by('order'))
+    at = {s.id: i for i, s in enumerate(rows)}
+    stored = list(progressions.lines_of(tournament))
+    # Lines nobody stored yet are the chain the engine will follow, so storing
+    # that chain does not read as a change.
+    lines = ([(at.get(l.source_id), at.get(l.target_id), l.group, l.place_from, l.place_to,
+               l.side, l.carry_points, l.fire) for l in stored] if stored else
+             [(l['source'], l['target'], l['group'], l['place_from'], l['place_to'],
+               l['side'], l['carry_points'], l['fire']) for l in progressions.chain(rows)])
+    said = [[[getattr(s, f) for f in PLAN_FIELDS] for s in rows], lines]
+    return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def save_plan(tournament, raw_stages, user, participants=None, raw_lines=None, version=None):
     """Save the stage plan at any point before the tournament ends.
 
     Stages already drawn stay first, in their order, with their format, groups,
@@ -808,6 +1107,13 @@ def save_plan(tournament, raw_stages, user, participants=None, raw_lines=None):
     not_finished(tournament)
     if not isinstance(raw_stages, list):
         raise EditError('NOT_A_LIST', 'stages')
+    # One save at a time, so two people saving together cannot both be told
+    # their version is the current one.
+    type(tournament).objects.select_for_update().only('pk').get(pk=tournament.pk)
+    if version and version != plan_version(tournament):
+        raise EditError('PLAN_CHANGED', message=(
+            'Somebody else changed this plan while you had it open. '
+            'Look at their version before you save yours.'))
     existing = list(tournament.stages.all().order_by('order'))
     drawn = [s for s in existing if _drawn(s)]
     by_id = {s.id: s for s in existing}
@@ -827,7 +1133,7 @@ def save_plan(tournament, raw_stages, user, participants=None, raw_lines=None):
     merged = []
     for index, raw in enumerate(raw_stages):
         raw = dict(raw) if isinstance(raw, dict) else {}
-        stage = by_id.get(int(raw.get('id') or 0)) if str(raw.get('id') or '').isdigit() else None
+        stage = by_id.get(int(raw.get('id') or 0)) if str(raw.get('id') or '').isdecimal() else None
         if stage is not None and _drawn(stage):
             # Its shape is what was played. A different format or group count is
             # refused rather than ignored, because the screen offers a way to
@@ -869,7 +1175,7 @@ def save_plan(tournament, raw_stages, user, participants=None, raw_lines=None):
             lines = progressions.clean(raw_lines, cleaned,
                                        participants=participants if not drawn else None)
         except progressions.LineError as exc:
-            raise EditError(exc.code, exc.field, line_index=exc.index)
+            raise _line_refusal(exc)
         # `advances` stays meaningful for every reader that still asks it: the
         # most places any line takes out of the stage.
         for index, stage in enumerate(cleaned):
@@ -888,16 +1194,25 @@ def save_plan(tournament, raw_stages, user, participants=None, raw_lines=None):
     # anything is written.
     from django.db.models import Q
     from .models import Progression
-    keeping = {int(r['id']) for r in merged if str(r.get('id') or '').isdigit()}
+    keeping = {int(r['id']) for r in merged if str(r.get('id') or '').isdecimal()}
     leaving = [s.id for s in existing if s.id not in keeping]
     if leaving and Progression.objects.filter(
             Q(source_id__in=leaving) & ~Q(target__tournament=tournament)
             | Q(target_id__in=leaving) & ~Q(source__tournament=tournament)).exists():
         raise EditError('STAGE_HAS_FEED', 'stages')
 
+    # Two stages cannot hold one place, even halfway through a save: a stage
+    # taken out or moved up still held the number the next one needed, and the
+    # save failed. They step aside first (B5 review 2).
+    from django.db.models import F
+    if existing:
+        aside = 1 + max(max(s.order for s in existing), len(cleaned))
+        for stage in reversed(existing):
+            TournamentStage.objects.filter(pk=stage.pk).update(order=F('order') + aside)
+
     kept = set()
     for order, (raw, row) in enumerate(zip(merged, cleaned)):
-        stage = by_id.get(int(raw.get('id') or 0)) if str(raw.get('id') or '').isdigit() else None
+        stage = by_id.get(int(raw.get('id') or 0)) if str(raw.get('id') or '').isdecimal() else None
         if stage is not None and _drawn(stage):
             for field in DRAWN_FREE:
                 setattr(stage, field, row[field])
@@ -920,6 +1235,8 @@ def save_plan(tournament, raw_stages, user, participants=None, raw_lines=None):
     removed = [s.id for s in existing if s.id not in kept]
     TournamentStage.objects.filter(pk__in=removed).delete()
     _save_lines(tournament, lines)
+    if removed:
+        stage_engine.complete_if_over(tournament, user)
     if drawn or removed:
         _log(tournament, user, 'plan', None, stages=len(cleaned), removed=len(removed) or None)
     return list(tournament.stages.all().order_by('order'))
@@ -927,8 +1244,15 @@ def save_plan(tournament, raw_stages, user, participants=None, raw_lines=None):
 
 def _save_lines(tournament, lines):
     """Write the plan's lines. A line that already sent people is what
-    happened: it must come back unchanged, and it is kept as it was."""
-    from .models import Progression
+    happened: it must come back unchanged, and it is kept as it was.
+
+    A line sent again as it was keeps its row. A knockout drawn early has seats
+    waiting on that row (`MatchSlot.progression`); replacing it emptied them, and
+    the Cup's knockout started with nobody in it (inbox 708, 11 December 2026).
+    So the lines into a stage with waiting seats stay as drawn until its draw is
+    undone: another line would send people no seat waits for.
+    """
+    from .models import MatchSlot, Progression
     saved = list(tournament.stages.all().order_by('order'))
     wanted = [(saved[l['source']].id, saved[l['target']].id, l['group'], l['place_from'],
                l['place_to'], l['side']) for l in lines]
@@ -938,10 +1262,21 @@ def _save_lines(tournament, lines):
              for l in existing if l.fired_at is not None}
     if any(shape not in wanted for shape in fired):
         raise EditError('PROGRESSION_FIRED_LOCKED', 'progressions')
-    Progression.objects.filter(pk__in=[l.id for l in existing if l.fired_at is None]).delete()
+    open_lines = {(l.source_id, l.target_id, l.group, l.place_from, l.place_to, l.side): l
+                  for l in existing if l.fired_at is None}
+    seated = {}
+    for slot in (MatchSlot.objects.filter(kind='place', progression__in=list(open_lines.values()))
+                 .select_related('match__stage')):
+        seated[slot.match.stage_id] = slot.match.stage
+    for target_id, stage in seated.items():
+        if ({s for s in open_lines if s[1] == target_id}
+                != {s for s in wanted if s[1] == target_id and s not in fired}):
+            raise EditError('SEATS_WAIT_ON_LINK', 'progressions', stage=stage.label or stage.order + 1)
+    Progression.objects.filter(
+        pk__in=[l.id for shape, l in open_lines.items() if shape not in wanted]).delete()
     for line, shape in zip(lines, wanted):
-        if shape in fired:
-            kept = fired[shape]
+        if shape in fired or shape in open_lines:
+            kept = fired.get(shape) or open_lines[shape]
             kept.fire, kept.carry_points, kept.order = line['fire'], line['carry_points'], line['order']
             kept.save(update_fields=['fire', 'carry_points', 'order'])
             continue

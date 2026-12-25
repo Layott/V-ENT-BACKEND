@@ -48,7 +48,7 @@ def verify(secret_b32, code, last_used_step=None, at=None):
     if not secret_b32 or not code:
         return None
     code = str(code).strip().replace(' ', '')
-    if len(code) != DIGITS or not code.isdigit():
+    if len(code) != DIGITS or not code.isdecimal():
         return None
 
     now_step = current_step(at)

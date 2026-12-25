@@ -555,16 +555,14 @@ class RivalryWithNoLeagueRulesTests(TestCase):
             12, 'four sides meeting once is six ties of two seats')
 
     def test_rivalry_is_enabled_from_the_draw_alone(self):
+        from unittest import mock
         from .services import bracket
 
-        # The old guard's answer, asserted rather than described. It is 1 here,
-        # so a guard reading it would switch every graphic off, and this test
-        # fails the moment anybody puts it back.
-        self.assertEqual(bracket._seats_for(self.tournament), 1,
-                         'the settings row stopped being the wrong answer; '
-                         'this test no longer proves anything')
-
-        rivalry = self.feed()['rivalry']
+        # The settings answered 1 here once, and a guard reading them switched
+        # every graphic off. They are made to answer 1 again: only the draw may
+        # decide, so this fails the moment anybody puts that guard back.
+        with mock.patch.object(bracket, '_seats_for', return_value=1):
+            rivalry = self.feed()['rivalry']
         self.assertTrue(rivalry['enabled'],
                         'an aggregate draw with no settings row read as not a league')
         self.assertEqual(rivalry['seats'], 2)

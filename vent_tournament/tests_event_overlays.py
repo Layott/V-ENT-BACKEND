@@ -104,7 +104,7 @@ class EventOverlayTests(TestCase):
         like a broken overlay rather than a static one."""
         res = self.upload(markup='<html><body><h1>Hello</h1></body></html>')
         warnings = ' '.join(res.json()['data']['warnings'])
-        self.assertIn('data-vent', warnings)
+        self.assertIn('Nothing in this file is connected yet', warnings)
 
     def test_only_html_is_accepted(self):
         bad = SimpleUploadedFile('overlay.png', b'\x89PNG', content_type='image/png')
@@ -167,24 +167,7 @@ class EventOverlayTests(TestCase):
         res = self.client.get(self.url(), **self.stranger_auth)
         self.assertEqual(res.status_code, 403)
 
-    # ------------------------------------------------- the address is a key
-
-    def test_rotating_issues_a_new_address(self):
-        """OBS opens a browser source with no session and no header, so the
-        URL is the credential. If it leaks the only remedy is a new one."""
-        overlay_id = self.upload().json()['data']['overlay']['id']
-        before = TournamentOverlay.objects.get(pk=overlay_id).token
-
-        res = self.client.post(self.url('%d/rotate/' % overlay_id), **self.auth)
-        self.assertEqual(res.status_code, 200, res.content[:300])
-        after = TournamentOverlay.objects.get(pk=overlay_id).token
-        self.assertNotEqual(before, after)
-
-    def test_a_stranger_cannot_rotate_it(self):
-        overlay_id = self.upload().json()['data']['overlay']['id']
-        res = self.client.post(self.url('%d/rotate/' % overlay_id),
-                               **self.stranger_auth)
-        self.assertEqual(res.status_code, 403)
+    # ------------------------------------------------------- taking one off
 
     def test_removing_one(self):
         overlay_id = self.upload().json()['data']['overlay']['id']

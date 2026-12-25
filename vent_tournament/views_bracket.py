@@ -10,7 +10,6 @@ from vent_auth.views_helpers import session_timeout_minutes
 
 from django.db import transaction
 from django.db.models import Q
-from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status as http
 from rest_framework.decorators import api_view
@@ -19,8 +18,9 @@ from rest_framework.response import Response
 from .models import (
     Tournament, TournamentRegistration, BracketMatch, TournamentDispute, MatchScore,
 )
-from . import results
+from . import bracket_edit, formats, results
 from . import match_shape
+from .access import match_for
 from .services import bracket as bracket_service
 from .services import prizes as prize_service
 from .services import wallet as wallet_service
@@ -74,15 +74,6 @@ def _match_number_label(match):
             'bracket_side': match.bracket_side}
 
 
-def _screenshot_required(tournament):
-    """The tournament's mode, or the `require_screenshot` option the wizard
-    saves, which nothing read before 27 September 2026."""
-    if tournament.score_confirmation_mode == 'screenshot_required':
-        return True
-    from . import options as tournament_options
-    return bool(tournament_options.clean(tournament.options).get('require_screenshot'))
-
-
 def _participant_brief(reg):
     # Through the shared accessors: a hand-built branch here knew teams and
     # lone players only, so a squad came back as 'unknown' with no name.
@@ -92,7 +83,7 @@ def _participant_brief(reg):
             'id': reg.entrant_id, 'name': match_shape.names(reg)[0]}
 
 
-def _notify_dispute_raised(tournament):
+def _notify_dispute_raised(tournament, match):
     """Fire-and-forget: tell the tournament organizer a dispute was opened.
     Never breaks the dispute flow if the notification insert fails."""
     try:
@@ -100,8 +91,11 @@ def _notify_dispute_raised(tournament):
         create_notification(
             tournament.tournament_creator_id, 'dispute',
             f'New dispute on {tournament.tournament_title}',
-            link='/admin/disputes',
-            metadata={'tournament_id': tournament.tournament_id},
+            # The match in the organiser's own console, which they can open;
+            # the admin queue is V-ENT's.
+            link='/tournaments/%s/manage?tab=match-control&match=%s' % (
+                tournament.slug or tournament.tournament_id, match.id),
+            metadata={'tournament_id': tournament.tournament_id, 'match_id': match.id},
         )
     except Exception:
         pass
@@ -160,10 +154,22 @@ def generate_bracket(request, tournament_id):
     from .access import may
     if not may(user, tournament, 'place'):
         return _err('Only the tournament organizer can generate the bracket', 'FORBIDDEN', http.HTTP_403_FORBIDDEN)
-    if tournament.is_draft:
-        return _err('Publish the tournament before generating a bracket', 'STATE_CONFLICT', http.HTTP_409_CONFLICT)
-    if tournament.status in ('completed', 'cancelled'):
-        return _err(f'Cannot generate a bracket for a {tournament.status} tournament', 'STATE_CONFLICT', http.HTTP_409_CONFLICT)
+    refusal = bracket_edit.lifecycle_refusal(tournament)
+    if refusal:
+        return _err(bracket_edit.SENTENCES[refusal], refusal, http.HTTP_409_CONFLICT)
+
+    # A format that needs a stage's own settings, or ends with several winners,
+    # is played in stages (brackets 720, K3). The catalogue says which.
+    bracket_service.drop_stale_one_format_stage(tournament)
+    # A vote whose moment has come is settled here as it is on Brackets (K55).
+    from . import format_later
+    format_later.sweep(tournament)
+    first = tournament.stages.order_by('order').first()
+    if first is None:
+        fmt = formats.get(bracket_service.normalize_bracket_type(tournament.bracket_type))
+        if fmt is not None and not fmt.runs_alone:
+            return _err(f'{fmt.label} is set up in stages. Open Brackets and press '
+                        'Run this in stages.', 'FORMAT_NEEDS_STAGES', http.HTTP_409_CONFLICT)
 
     # A check-in window that nobody closes is a check-in window that does
     # nothing. If entrants have not checked in and the window has passed, say
@@ -193,7 +199,6 @@ def generate_bracket(request, tournament_id):
     # A tournament in stages draws its FIRST stage here; the rest are drawn as
     # each one is advanced. Drawing the whole tournament as one format when it
     # had a plan would have thrown the plan away.
-    first = tournament.stages.order_by('order').first()
     if first is not None:
         from . import stage_engine
         try:
@@ -205,8 +210,9 @@ def generate_bracket(request, tournament_id):
         except stage_engine.StageEngineError as e:
             code_map = {'STAGE_ALREADY_DRAWN': http.HTTP_409_CONFLICT,
                         'NOT_ENOUGH_ENTRANTS': http.HTTP_422_UNPROCESSABLE_ENTITY}
-            return _err('The first stage cannot be drawn.', e.code,
-                        code_map.get(e.code, http.HTTP_400_BAD_REQUEST))
+            extra = dict(e.extra or {})
+            return _err(extra.pop('message', None) or 'The first stage cannot be drawn.', e.code,
+                        code_map.get(e.code, http.HTTP_400_BAD_REQUEST), data=extra or None)
         return _ok(summary, 'First stage drawn.', http_status=http.HTTP_201_CREATED)
 
     try:
@@ -224,9 +230,14 @@ def generate_bracket(request, tournament_id):
             'bracket_already_generated': http.HTTP_409_CONFLICT,
             'not_enough_participants': http.HTTP_422_UNPROCESSABLE_ENTITY,
         }
-        return _err(e.message, e.code.upper(), code_map.get(e.code, http.HTTP_400_BAD_REQUEST))
+        return _err(e.message, e.code.upper(), code_map.get(e.code, http.HTTP_400_BAD_REQUEST),
+                    data=e.counts or None)
 
     return _ok(summary, 'Bracket generated.', http_status=http.HTTP_201_CREATED)
+
+
+def _no_such_match():
+    return _err('No such match.', 'MATCH_NOT_FOUND', http.HTTP_404_NOT_FOUND)
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +251,9 @@ def report_match_score(request, match_id):
     if err:
         return err
 
-    match = get_object_or_404(BracketMatch.objects.select_related('tournament', 'participant_1', 'participant_2'), id=match_id)
+    match = match_for(match_id, user, BracketMatch.objects.select_related('tournament', 'participant_1', 'participant_2'))
+    if match is None:
+        return _no_such_match()
     tournament = match.tournament
 
     # Whose match it is first (R88): a stranger is refused the same way
@@ -249,7 +262,7 @@ def report_match_score(request, match_id):
     if slot is None:
         return _err('You are not a participant in this match', 'FORBIDDEN', http.HTTP_403_FORBIDDEN)
 
-    if tournament.score_confirmation_mode == 'organizer_only':
+    if not results.players_report(tournament):
         return _err('This tournament records results via the organizer', 'ORGANIZER_ONLY_MODE', http.HTTP_409_CONFLICT)
 
     if match.status in ('completed', 'bye'):
@@ -287,7 +300,7 @@ def report_match_score(request, match_id):
         return _err('That result cannot stand for this match.', exc.code,
                     http.HTTP_400_BAD_REQUEST,
                     field_errors={exc.field or 'score_p1': [exc.code]})
-    if _screenshot_required(tournament) and not evidence_url:
+    if results.screenshot_required(tournament) and not evidence_url:
         return _err('A screenshot URL is required for this tournament', 'SCREENSHOT_REQUIRED', http.HTTP_400_BAD_REQUEST,
                     field_errors={'screenshot_url': ['required']})
 
@@ -333,14 +346,16 @@ def confirm_match_score(request, match_id):
     if err:
         return err
 
-    match = get_object_or_404(BracketMatch.objects.select_related('tournament', 'participant_1', 'participant_2'), id=match_id)
+    match = match_for(match_id, user, BracketMatch.objects.select_related('tournament', 'participant_1', 'participant_2'))
+    if match is None:
+        return _no_such_match()
     tournament = match.tournament
 
     slot = match.participant_owned_by(user)
     if slot is None:
         return _err('You are not a participant in this match', 'FORBIDDEN', http.HTTP_403_FORBIDDEN)
 
-    if tournament.score_confirmation_mode == 'organizer_only':
+    if not results.players_report(tournament):
         return _err('This tournament records results via the organizer', 'ORGANIZER_ONLY_MODE', http.HTTP_409_CONFLICT)
     if match.status != 'pending_opponent_confirm':
         return _err('No score is awaiting confirmation on this match', 'STATE_CONFLICT', http.HTTP_409_CONFLICT)
@@ -372,7 +387,7 @@ def confirm_match_score(request, match_id):
             )
             locked.status = 'disputed'
             locked.save(update_fields=['status'])
-        _notify_dispute_raised(tournament)
+        _notify_dispute_raised(tournament, locked)
         return _ok({'match_id': match.id, 'status': 'disputed', 'dispute_id': dispute.id},
                    'Score rejected - dispute opened.')
 
@@ -416,7 +431,9 @@ def raise_dispute(request, match_id):
     if err:
         return err
 
-    match = get_object_or_404(BracketMatch.objects.select_related('tournament'), id=match_id)
+    match = match_for(match_id, user, BracketMatch.objects.select_related('tournament'))
+    if match is None:
+        return _no_such_match()
     tournament = match.tournament
 
     slot = match.participant_owned_by(user)
@@ -464,7 +481,7 @@ def raise_dispute(request, match_id):
             locked.status = 'disputed'
             locked.save(update_fields=['status'])
 
-    _notify_dispute_raised(tournament)
+    _notify_dispute_raised(tournament, match)
 
     return _ok({'dispute_id': dispute.id, 'status': 'open', 'created_at': dispute.created_at},
                'Dispute filed.', http_status=http.HTTP_201_CREATED)
@@ -481,13 +498,14 @@ def match_detail(request, match_id):
     if err:
         return err
 
-    match = get_object_or_404(
+    match = match_for(
+        match_id, user,
         BracketMatch.objects.select_related(
             'tournament', 'participant_1__user', 'participant_1__team',
             'participant_2__user', 'participant_2__team', 'winner',
-        ),
-        id=match_id,
-    )
+        ))
+    if match is None:
+        return _no_such_match()
     from .access import may_manage, may_record_results, permissions_list, permissions_of
     is_staff = may_record_results(user, match.tournament)
     if match.side_of(user) is None and not is_staff:
@@ -500,6 +518,8 @@ def match_detail(request, match_id):
             # Whether the viewer sent it: the side that sent a score waits,
             # the other side confirms, and the dialog needs only this.
             'mine': s.submitted_by_id == user.user_id,
+            # Which side it came from, so a team mate reads who they wait on.
+            'side': match.side_of(s.submitted_by) if s.submitted_by_id else None,
             'score_p1': s.score_p1,
             'score_p2': s.score_p2,
             'penalties_p1': s.penalties_p1,
@@ -509,7 +529,7 @@ def match_detail(request, match_id):
             'confirmed': s.confirmed,
             'submitted_at': s.submitted_at,
         }
-        for s in match.score_submissions.filter(superseded_by__isnull=True)
+        for s in match.score_submissions.filter(superseded_by__isnull=True).select_related('submitted_by')
     ]
 
     from . import match_shape, stage_engine, stage_settings
@@ -523,8 +543,28 @@ def match_detail(request, match_id):
     from .game_settings import for_match
     body['game_settings'] = for_match(match, everyone=not is_staff)
     settings = stage_settings.of_match(match)
+    manages = bool(may_manage(user, match.tournament))
+    neither = results.neither_refusal(match)
+    from .bracket_edit import reopen_refusal
+    fixed = reopen_refusal(match) if manages else None
     body.update({
         'score_submissions': submissions,
+        # Who records, so the room offers Report only where it works.
+        'score_confirmation_mode': match.tournament.score_confirmation_mode,
+        'players_report': results.players_report(match.tournament),
+        'screenshot_required': results.screenshot_required(match.tournament),
+        # What each side wrote, and its pictures. This door already refuses
+        # anybody who is neither a side of the match nor its results staff.
+        'disputes': [results.dispute_row(d) for d in
+                     match.disputes.select_related('raised_by', 'match').order_by('created_at', 'id')],
+        'can_rule_disputes': is_staff and not results.only_reads(match, user),
+        'can_record_neither': is_staff and neither is None,
+        # Why "neither turned up" is not offered, said before anybody presses.
+        'neither_refusal': ({'code': neither[0], 'message': neither[1]}
+                            if is_staff and neither else None),
+        # Why this result can no longer be taken off, for whoever runs it.
+        'reopen_refusal': ({'code': fixed.code, 'message': fixed.extra.get('message')
+                            or 'This result can no longer be changed.'} if fixed else None),
         # Acts for a side (reports, confirms, disputes).
         'your_slot': match.participant_owned_by(user),
         # Plays on a side without acting for it: a club's member.
@@ -554,7 +594,7 @@ def match_detail(request, match_id):
         # Taking a result back off and changing how the match is played
         # (inbox 452) belong to whoever runs the tournament, not to a
         # scorekeeper: the same question the bracket-edit doors ask.
-        'can_manage': bool(may_manage(user, match.tournament)),
+        'can_manage': manages,
         # What this viewer may do to the match (P7): 'report' takes a result
         # back, 'structure' changes how it is played.
         'permissions': permissions_list(permissions_of(user, match.tournament)),
@@ -659,11 +699,9 @@ def cancel_tournament(request, tournament_id):
         return _err('Tournament not found', 'NOT_FOUND', http.HTTP_404_NOT_FOUND)
     if tournament.tournament_creator_id != user.user_id:
         return _err('Only the organizer can cancel this tournament', 'FORBIDDEN', http.HTTP_403_FORBIDDEN)
-    if tournament.status in ('completed', 'cancelled'):
-        return _err(f'Tournament is already {tournament.status}', 'STATE_CONFLICT', http.HTTP_409_CONFLICT)
-    if tournament.bracket_matches.filter(status='completed').exists():
-        return _err('Matches have already been played - an admin must cancel this tournament',
-                    'STATE_CONFLICT', http.HTTP_409_CONFLICT)
+    refusal = bracket_edit.cancel_refusal(tournament)
+    if refusal:
+        return _err(bracket_edit.SENTENCES[refusal], refusal, http.HTTP_409_CONFLICT)
 
     reason = inputs.read_text(request.data, 'reason', max_length=inputs.LONGEST_TEXT)[:500]
     entry_fee_coins = int(tournament.entry_fee_price) if tournament.entry_fee == 'Paid' else 0
@@ -674,33 +712,19 @@ def cancel_tournament(request, tournament_id):
         locked = Tournament.objects.select_for_update().get(pk=tournament.pk)
         if entry_fee_coins > 0:
             regs = list(locked.registrations
-                        .filter(status='confirmed', entry_fee_paid=True)
+                        .filter(status__in=('pending', 'confirmed'), entry_fee_paid=True)
                         .select_related('user', 'team'))
             # Lock every recipient wallet up front in PK order (deadlock avoidance).
             locked_wallets = wallet_service.lock_wallets_for_registrations(regs)
-            from vent_event import ledger as money_ledger
             for reg in regs:
-                wallet = wallet_service.wallet_for_registration(reg, locked_wallets)
-                if wallet is None:
-                    continue
-                # What this entry actually cost, from its own ledger lines,
-                # which also reverses the organiser's take and the fee. An
-                # entry from before the ledger has no lines and is refunded
-                # at the price, which is what was taken then.
-                _reversed, paid = money_ledger.reverse_entry(reg, 'Tournament cancelled')
-                refund = paid if paid is not None else entry_fee_coins
-                wallet_service.credit(
-                    wallet, refund,
-                    tx_type='refund',
-                    description=f'Refund - cancelled tournament: {locked.tournament_title}',
-                    tournament=locked,
-                )
-                reg.status = 'withdrawn'
-                reg.entry_fee_paid = False
-                reg.save(update_fields=['status', 'entry_fee_paid'])
-                refunded_count += 1
-                total_refunded += refund
-        locked.registrations.filter(status='confirmed').update(status='withdrawn')
+                refund = wallet_service.refund_entry(
+                    reg, locked_wallets, reason='Tournament cancelled',
+                    description=f'Refund - cancelled tournament: {locked.tournament_title}')
+                if refund:
+                    refunded_count += 1
+                    total_refunded += refund
+        # Everybody still in, the ones waiting for an answer with them.
+        locked.registrations.filter(status__in=('pending', 'confirmed')).update(status='withdrawn')
         locked.status = 'cancelled'
         locked.cancelled_at = timezone.now()
         locked.cancelled_reason = reason

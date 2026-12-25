@@ -16,10 +16,14 @@ from rest_framework.response import Response
 from vent_auth import inputs
 from vent_auth.actors import actor_from_request
 from vent_auth.throttle import limited
+from vent_auth.uploads import file_refusal
 
 from . import venue
 from .access import MANAGE, may
 from .lookup import find
+
+#: The biggest results file taken.
+MAX_RESULTS_BYTES = 5 * 1024 * 1024
 
 
 def _ok(data, message=''):
@@ -34,6 +38,7 @@ _SAY = {
     'NOT_A_VENUE_COPY': 'That is not a V-ENT venue copy.',
     'NOT_A_RESULTS_FILE': 'That is not a results file from a V-ENT venue copy.',
     'OTHER_TOURNAMENT': 'That results file is for another tournament.',
+    'FILE_TOO_LARGE': 'That file is too large to be a results file. Send the one the venue copy made.',
 }
 
 
@@ -70,6 +75,12 @@ def send_back(request, tournament_id):
         return error
     body = request.data if isinstance(request.data, dict) else {}
     upload = request.FILES.get('file') if hasattr(request, 'FILES') else None
+    if upload is not None:
+        # Its bytes and its size before a character of it is read (R70).
+        code = file_refusal(upload, MAX_RESULTS_BYTES, ('text',))
+        if code:
+            code = 'FILE_TOO_LARGE' if code == 'FILE_TOO_LARGE' else 'NOT_A_RESULTS_FILE'
+            return _err(_SAY[code], code)
     try:
         if upload is not None:
             data = json.loads(upload.read().decode('utf-8'))

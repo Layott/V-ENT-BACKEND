@@ -78,6 +78,20 @@ class LiveListTests(TestCase):
         self.assertEqual([m.match_number for m in done], [3])
         self.assertEqual(rows[-1].status, 'completed')
 
+    def test_a_match_nobody_came_to_is_listed_and_a_free_pass_is_not(self):
+        for m in self.first[2:]:
+            play(m, 2, 0)
+        missed, free = self.first[:2]
+        now = timezone.now()
+        BracketMatch.objects.filter(pk=missed.pk).update(status='bye', forfeit_reason='both_no_show', completed_at=now)
+        BracketMatch.objects.filter(pk=free.pk).update(
+            status='bye', participant_2=None, completed_at=now + timedelta(minutes=1))
+        ids = [m.pk for m in live_matches_for(self.t, limit=30)]
+        self.assertIn(missed.pk, ids)
+        self.assertNotIn(free.pk, ids)
+        row = next(r for r in _feed(self.t) if (r['round'], r['match']) == (1, missed.match_number))
+        self.assertEqual(row['state'], 'Nobody turned up')
+
     def test_the_schedule_order_is_one_answer(self):
         """The running order screen, the export, the fixture list and `live`
         read the same constant, so the desk and the stream agree."""

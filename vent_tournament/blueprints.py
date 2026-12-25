@@ -216,6 +216,9 @@ def make_edition(bp, starts_at, *, scheduled=False):
             # Another run made this one while we waited for the lock.
             raise BlueprintError('EDITION_ALREADY_MADE')
         number = locked.next_number
+        if source.start_date_and_time is None:
+            # A draft saved with a name only has no date to repeat from.
+            raise BlueprintError('BLUEPRINT_SOURCE_NO_DATE')
         edition = duplicate(source, locked.owner, title=edition_title(locked, number))
         moved = starts_at - source.start_date_and_time
         fields = _move(edition, MOVED['tournament'], moved)

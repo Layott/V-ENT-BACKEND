@@ -46,7 +46,7 @@ def stall_by_ref(user, ref, roles=('owner',)):
     """A stall this person holds one of `roles` on, by slug or key, or None."""
     ref = str(ref)
     stall = Vendor.objects.select_related('event').filter(slug=ref).first()
-    if stall is None and ref.isdigit():
+    if stall is None and ref.isdecimal():
         stall = Vendor.objects.select_related('event').filter(id=int(ref)).first()
     if stall is None or stall_role(user, stall) not in roles:
         return None

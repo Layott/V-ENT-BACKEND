@@ -49,6 +49,35 @@ class ConversionTests(TestCase):
         self.assertEqual(line.fired_at, groups.completed_at)
         self.assertEqual(progressions.convert(t), 0)
 
+    def test_two_requests_at_once_write_one_chain(self):
+        """The plan and the to-do list of one page both found no lines and both
+        wrote the chain (24 December 2026): the second looks again and stops."""
+        from unittest import mock
+        t, _creator, _regs = field(8, 'round_robin')
+        add_stage(t, 0, 'round_robin', advances=2, groups=2)
+        add_stage(t, 1, 'single_elimination')
+        self.assertEqual(progressions.convert(t), 1)
+        with mock.patch.object(progressions, 'lines_of', lambda _t: Progression.objects.none()):
+            self.assertEqual(progressions.convert(t), 0)
+        self.assertEqual(Progression.objects.filter(source__tournament=t).count(), 1)
+
+    def test_somebody_sent_by_two_lines_takes_one_seat(self):
+        t, creator, _regs = field(8, 'round_robin')
+        groups = add_stage(t, 0, 'round_robin', advances=2, groups=2)
+        playoff = add_stage(t, 1, 'single_elimination')
+        draw(groups, creator)
+        play_out(groups)
+        progressions.convert(t)
+        line = Progression.objects.get(source=groups)
+        line.pk = None
+        line.save()
+        with transaction.atomic():
+            stage_engine.advance(groups, creator, draw_next=False)
+        ordered, lower = stage_engine.entrants_and_lower(playoff)
+        self.assertEqual(len(ordered), 4)
+        self.assertEqual(len({r.id for r in ordered}), 4)
+        self.assertEqual(lower, [])
+
     def test_a_single_stage_has_no_lines(self):
         t, _creator, _regs = field(4, 'single_elimination')
         add_stage(t, 0, 'single_elimination')

@@ -420,10 +420,14 @@ def admin_resolve_dispute_by_id(request, dispute_id):
         )
 
     dispute = get_object_or_404(TournamentDispute, id=dispute_id)
-    dispute.status = resolution
-    dispute.resolution_note = note
-    dispute.resolved_at = timezone.now()
-    dispute.save(update_fields=['status', 'resolution_note', 'resolved_at'])
+    # The organiser's door and this one close a dispute the same way, so a
+    # match the dispute was holding does not stay 'disputed' for ever.
+    from vent_tournament.results import ResultError, rule_on_dispute
+    try:
+        rule_on_dispute(dispute, resolution, note, request.admin_user)
+    except ResultError as exc:
+        return Response({'status': 'error', 'code': exc.code, 'message': exc.message},
+                        status=status.HTTP_409_CONFLICT)
 
     _log_action(request.admin_user, 'resolve_dispute', 'TournamentDispute', dispute_id,
                 reason=note, metadata={'resolution': resolution})

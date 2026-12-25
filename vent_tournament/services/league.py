@@ -100,7 +100,7 @@ def _settle_crew(tie, fixtures):
     """
     from .bracket import _seats_for
 
-    crew = _seats_for(tie.tournament)
+    crew = _seats_for(tie.tournament, tie.stage)
     one = two = 0
     decided_at = None
     for f in sorted(fixtures, key=lambda f: f.slot):

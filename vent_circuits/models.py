@@ -29,6 +29,7 @@ circuits across seasons"):
   listed from the first day; ending a season moves them.
 """
 from django.db import models
+from vent_auth.deletion import CASCADE_IN_ORDER
 
 from vent_auth.models import Games, Organization, Teams, Users
 
@@ -173,9 +174,9 @@ class CircuitMember(models.Model):
             ('stayed', 'Stayed'))
 
     circuit = models.ForeignKey(Circuit, on_delete=models.CASCADE, related_name='members')
-    user = models.ForeignKey(Users, on_delete=models.CASCADE, null=True, blank=True,
+    user = models.ForeignKey(Users, on_delete=CASCADE_IN_ORDER, null=True, blank=True,
                              related_name='circuit_memberships')
-    team = models.ForeignKey(Teams, on_delete=models.CASCADE, null=True, blank=True,
+    team = models.ForeignKey(Teams, on_delete=CASCADE_IN_ORDER, null=True, blank=True,
                              related_name='circuit_memberships')
     came = models.CharField(max_length=10, choices=CAME, default='start')
     #: The division they were in the season before, when a season end put them here.

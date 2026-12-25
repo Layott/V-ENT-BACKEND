@@ -37,6 +37,7 @@ from .views_stages import _err, _find, _manager, _ok, _row, _stage
 STATUS = {
     'TOURNAMENT_FINISHED': status.HTTP_409_CONFLICT,
     'PRIZES_PAID': status.HTTP_409_CONFLICT,
+    'PLAN_CHANGED': status.HTTP_409_CONFLICT,
     'STAGE_ORDER_LOCKED': status.HTTP_409_CONFLICT,
     'DRAWN_STAGE_REMOVED': status.HTTP_409_CONFLICT,
     'STAGE_DRAWN_FIELD': status.HTTP_409_CONFLICT,
@@ -48,6 +49,8 @@ STATUS = {
     'STAGE_HAS_RESULTS': status.HTTP_409_CONFLICT,
     'STAGE_NOT_CLOSED': status.HTTP_409_CONFLICT,
     'STAGE_CLOSED': status.HTTP_409_CONFLICT,
+    'STAGE_CLOSED_REOPEN': status.HTTP_409_CONFLICT,
+    'TOURNAMENT_CANCELLED': status.HTTP_409_CONFLICT,
     'ENTRANT_HAS_PLAYED': status.HTTP_409_CONFLICT,
     'NEXT_MATCH_ALREADY_PLAYED': status.HTTP_409_CONFLICT,
     'NEXT_ROUND_ALREADY_DRAWN': status.HTTP_409_CONFLICT,
@@ -192,7 +195,8 @@ def reformat(request, tournament_id, stage_id):
     if preview:
         return _ok(summary, 'Preview.')
     stage.refresh_from_db()
-    return _ok({'stage': _row(stage), 'draw': summary['draw']}, 'Format changed.')
+    return _ok({'stage': _row(stage), 'draw': summary['draw'],
+                'dropped': summary['dropped']}, 'Format changed.')
 
 
 @api_view(['POST'])

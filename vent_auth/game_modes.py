@@ -48,6 +48,8 @@ Anything not researched to that level is marked GENERIC below and gets the
 plain best-of ladder, which is honest rather than invented.
 """
 
+import re
+
 # Formats, defined once so the same words mean the same thing everywhere.
 BEST_OF = ['Bo1', 'Bo3', 'Bo5', 'Bo7']
 
@@ -74,6 +76,30 @@ def is_football(game_title):
     title = str(game_title or '').lower()
     words = title.replace('-', ' ').replace(':', ' ').split()
     return any(word in words for word in FOOTBALL_WORDS) or 'football' in title or 'fifa' in title
+
+
+#: What kind of game a title is, by words in it. Football is `is_football`.
+#: Used to open the overlay shelf on designs made for that kind of game.
+GAME_KINDS = (
+    ('battle_royale', ('free fire', 'pubg', 'fortnite', 'warzone', 'apex legends', 'blood strike')),
+    ('fighting', ('tekken', 'street fighter', 'mortal kombat', 'guilty gear', 'smash bros', 'king of fighters',
+                  'dragon ball fighterz', 'dragon ball sparking', 'injustice', 'brawlhalla')),
+    ('shooter', ('call of duty', 'codm', 'valorant', 'counter-strike', 'counter strike', 'cs2', 'csgo',
+                 'rainbow six', 'overwatch', 'halo', 'crossfire')),
+    ('board_card', ('chess', 'ludo', 'draughts', 'checkers', 'scrabble', 'whot', 'uno', 'ayo', 'monopoly')),
+)
+
+
+def kind_of_game(game_title):
+    """football, battle_royale, fighting, shooter, board_card, or '' when the
+    title says none of them. Whole words, so "Uno" is not found in "Bruno"."""
+    if is_football(game_title):
+        return 'football'
+    title = str(game_title or '').lower()
+    for kind, names in GAME_KINDS:
+        if any(re.search(r'(?<![a-z0-9])%s(?![a-z])' % re.escape(name), title) for name in names):
+            return kind
+    return ''
 
 
 def _mode(mode_id, label, sizes, formats, blurb='', asks=None):

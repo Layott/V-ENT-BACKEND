@@ -230,6 +230,14 @@ CATCHERS = [
     ('studio groups self-test',
      'the catcher catches a kind with no group, no label or no drawing',
      FRONTEND, ['node', 'scripts/check-studio-groups.mjs', '--self-test'], True),
+    # Production audit 715 (P6): a graphic loaded into a layer is restacked on
+    # Program, never drawn again from nothing.
+    ('program stack',
+     'nothing on air is mounted again when it is loaded into or out of a layer',
+     FRONTEND, ['node', 'scripts/check-program-stack.mjs'], True),
+    ('program stack self-test',
+     'the catcher catches layers drawn apart from the stack',
+     FRONTEND, ['node', 'scripts/check-program-stack.mjs', '--self-test'], True),
     # Inbox 476 (CEO, 16 October 2026): a video explainer for every format.
     # A format added with no explainer, or an explainer whose words exist in
     # English only, falls back silently; this is what notices.
@@ -638,6 +646,15 @@ CATCHERS = [
     ('font families self-test',
      'the font family catcher still finds a name with no face',
      FRONTEND, ['node', 'scripts/check-font-families.mjs', '--self-test'], True),
+
+    # 24 December 2026 (inbox 724): the root and then 65 page wrappers hid their
+    # sideways overflow, which made each a scroll box, and nothing sticky stuck.
+    ('sticky wrappers',
+     'no page wrapper stops the sticky bars inside it',
+     FRONTEND, ['node', 'scripts/check-sticky.mjs'], True),
+    ('sticky wrappers self-test',
+     'the sticky catcher still tells a wrapper from a real scroller',
+     FRONTEND, ['node', 'scripts/check-sticky.mjs', '--self-test'], True),
 
     ('stale coming soon',
      'no coming-soon copy in front of something that is built',

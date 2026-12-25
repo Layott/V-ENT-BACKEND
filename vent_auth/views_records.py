@@ -131,7 +131,7 @@ def admin_records_list(request, key):
         if fields:
             qs = fuzzy.filter(qs, q, fields)
         else:
-            qs = qs.filter(pk=q) if q.isdigit() or model._meta.pk.get_internal_type() == 'CharField' else qs.none()  # exact-match: a record with no name is found by its number
+            qs = qs.filter(pk=q) if q.isdecimal() or model._meta.pk.get_internal_type() == 'CharField' else qs.none()  # exact-match: a record with no name is found by its number
     else:
         qs = qs.order_by('-pk')
     page = max(1, inputs.read_int(request.GET, 'page', default=1))

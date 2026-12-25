@@ -167,7 +167,8 @@ class ItReachesTheUploaderTests(TestCase):
     def test_the_upload_path_runs_the_audit(self):
         import inspect
         from vent_tournament import views_overlays
-        source = inspect.getsource(views_overlays._create_overlay)
+        self.assertIn('_warnings(', inspect.getsource(views_overlays._create_overlay))
+        source = inspect.getsource(views_overlays._warnings)
         self.assertIn('overlay_audit.review', source)
         self.assertIn('WARNING', source)
 

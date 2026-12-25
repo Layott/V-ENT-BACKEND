@@ -58,7 +58,7 @@ def _err(message, code, http=status.HTTP_400_BAD_REQUEST):
 
 
 def _org(ref):
-    if str(ref).isdigit():
+    if str(ref).isdecimal():
         return Organization.objects.filter(org_id=int(ref)).first()
     return Organization.objects.filter(slug=str(ref)).first()
 

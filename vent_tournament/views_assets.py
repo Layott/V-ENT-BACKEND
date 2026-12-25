@@ -17,6 +17,7 @@ the only thing they share is the studio they belong to.
 import os
 import re
 
+from django.db import transaction
 from rest_framework import status
 from rest_framework.decorators import api_view, parser_classes
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
@@ -24,6 +25,7 @@ from rest_framework.response import Response
 
 from vent_auth.models import Users
 
+from . import production_kit
 from .models import StudioAsset
 from .production_access import find_owner, may_run_production, viewer as _viewer
 from vent_auth import uploads
@@ -100,6 +102,13 @@ def serialize(asset, request):
     }
 
 
+def _rows(rows, owner, request):
+    """The library's file rows, each with `used_by`: the places an overlay or the
+    kit names the file, to be said before it is deleted."""
+    used = production_kit.uses(owner)
+    return [dict(serialize(a, request), used_by=used.get(a.id, [])) for a in rows]
+
+
 def library_for(owner, kind):
     field = 'event' if kind == 'event' else 'tournament'
     return StudioAsset.objects.filter(**{field: owner}).select_related('player')
@@ -138,7 +147,7 @@ def _assets(request, owner, kind):
     if request.method == 'GET':
         used = sum(a.size_bytes for a in rows)
         return _ok({
-            'assets': [serialize(a, request) for a in rows],
+            'assets': _rows(rows, owner, request),
             'used_bytes': used,
             'limit_bytes': MAX_LIBRARY_BYTES,
             'max_file_bytes': MAX_FILE_BYTES,
@@ -221,7 +230,7 @@ def _create_asset(request, owner, kind, user, rows, accepted=None, full=True):
         # back the picture they added, not the whole library.
         return _ok({'added': serialize(asset, request)}, 'Added.')
     rows = library_for(owner, kind)
-    return _ok({'assets': [serialize(a, request) for a in rows],
+    return _ok({'assets': _rows(rows, owner, request),
                 'added': serialize(asset, request),
                 'used_bytes': sum(a.size_bytes for a in rows),
                 'limit_bytes': MAX_LIBRARY_BYTES,
@@ -240,9 +249,15 @@ def _asset_delete(request, owner, kind, asset_id):
         return _err('Only the organiser can manage the media for this %s.' % noun,
                     'NOT_ORGANIZER' if kind == 'event' else 'NOT_TOURNAMENT_ORGANIZER',
                     status.HTTP_403_FORBIDDEN)
-    library_for(owner, kind).filter(pk=asset_id).delete()
+    cleared = []
+    with transaction.atomic():
+        found = library_for(owner, kind).filter(pk=asset_id)
+        if found.exists():
+            cleared = production_kit.forget_asset(owner, int(asset_id))
+            found.delete()
     rows = library_for(owner, kind)
-    return _ok({'assets': [serialize(a, request) for a in rows],
+    return _ok({'assets': _rows(rows, owner, request),
+                'cleared': cleared,
                 'used_bytes': sum(a.size_bytes for a in rows),
                 'limit_bytes': MAX_LIBRARY_BYTES,
                 'max_file_bytes': MAX_FILE_BYTES,

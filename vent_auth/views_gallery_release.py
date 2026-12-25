@@ -211,7 +211,7 @@ def public_gallery(request, user_id):
 
     who = str(user_id).strip()
     owner = Users.objects.filter(username__iexact=who, is_active=True).first()
-    if owner is None and who.isdigit():
+    if owner is None and who.isdecimal():
         owner = Users.objects.filter(user_id=int(who), is_active=True).first()
     if owner is None:
         return _error('No such profile.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)

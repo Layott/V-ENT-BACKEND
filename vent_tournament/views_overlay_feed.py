@@ -25,11 +25,14 @@ machine at a venue, often over a phone hotspot, and polled every few seconds for
 hours. It carries nothing that is not already on the public tournament page.
 """
 
+import json
+
 from django.db.models import Count, F, Q
 from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
+from . import place_clock
 from .models import (
     BracketMatch, TieFixture, Tournament, TournamentRegistration,
 )
@@ -818,6 +821,34 @@ BLANK_RUN_OF_SHOW = {
 }
 
 
+def _starts(value, zone):
+    """`starts_time` and `starts_date` beside a raw start."""
+    time, date = place_clock.parts(value, zone)
+    return {'starts_time': time, 'starts_date': date}
+
+
+def cue_rows(cues, zone):
+    """A run sheet's cues as programme rows, for the public and studio feeds.
+
+    Their times are already the venue's wall clock, and the cues are today's."""
+    from django.utils import timezone
+
+    today = place_clock.date_words(timezone.now().astimezone(zone))
+    return [
+        {
+            'title': cue.get('activity') or '',
+            'room': cue.get('owner') or '',
+            'speaker': cue.get('match') or '',
+            'starts_at': cue.get('starts_at'),
+            'ends_at': cue.get('ends_at'),
+            'starts_time': cue.get('starts_at') or '',
+            'starts_date': today,
+            'ends_time': cue.get('ends_at') or '',
+        }
+        for cue in cues
+    ]
+
+
 def _sheet_for_tournament(tournament):
     """This tournament's run of show, or the one belonging to its event.
 
@@ -986,7 +1017,16 @@ def _run_of_show_from_sheet(sheet, include_private=False):
 
 #: The block a tournament with no battle royale stage carries, every key
 #: present, so the standings graphic falls through to its other tables.
-BLANK_BATTLE_ROYALE = {'enabled': False, 'stage': '', 'rows': []}
+BLANK_BATTLE_ROYALE = {'enabled': False, 'stage': '', 'rows': [], 'score_by': 'points',
+                       'lobbies': 0, 'maps_played': 0, 'next_match': 0}
+
+
+def _clock(ms):
+    """A finishing time as 1:23.456, empty when there is none."""
+    if not ms:
+        return ''
+    minutes, rest = divmod(int(ms), 60000)
+    return '%d:%06.3f' % (minutes, rest / 1000)
 
 
 def battle_royale_for(tournament, logos):
@@ -1003,7 +1043,9 @@ def battle_royale_for(tournament, logos):
     stages = [s for s in tournament.stages.order_by('order', 'id') if br_engine.is_br(s)]
     if not stages:
         return dict(BLANK_BATTLE_ROYALE), ''
+    # A stage whose lobbies are drawn is the one being played, results or not.
     stage = (next((s for s in stages if s.status == 'running'), None)
+             or next((s for s in stages if s.drawn_at and s.status != 'complete'), None)
              or next((s for s in reversed(stages) if s.status == 'complete'), None)
              or stages[0])
     try:
@@ -1016,21 +1058,40 @@ def battle_royale_for(tournament, logos):
         'rank': r['rank'],
         'name': r['name'],
         'logo': logos.get(r['registration_id'], ''),
-        'lobby': r['lobby_name'] or '',
+        # A lobby nobody named is called by its number, as on the site.
+        'lobby': r['lobby_name'] or 'Lobby %s' % r['lobby'],
+        'lobby_number': r['lobby'],
         'maps_played': r['maps_played'],
         'booyahs': r['booyahs'],
         'kills': r['kills'],
         'placement_points': r['placement_points'],
         'kill_points': r['kill_points'],
+        # What the total holds besides placing and kills: placing, kills and
+        # this add up to `points`.
+        'other_points': round(r['bonus'] - r['penalty'] + r['carried'], 2),
+        'bonus': r['bonus'], 'penalty': r['penalty'], 'carried': r['carried'],
         'points': r['points'],
+        # The figure this stage is ranked by, ready to print.
+        'score': _clock(r['time_ms']) if r['score_by'] == 'time' else r['points'],
         'champion': bool(r['champion']),
     } for r in ranked]
-    stamp = '%s:%s:%s:%s' % (stage.id, len(rows), sum(r['points'] for r in rows),
-                             sum(r['kills'] for r in rows))
-    return {'enabled': True, 'stage': stage.label, 'rows': rows}, stamp
+    # The next one to play, and 0 once every match of the stage is in: a graphic
+    # saying "Match 4" after the last of three announces one nobody will play.
+    won = {r['lobby'] for r in ranked if r['champion']}
+    waiting = [m.number for lobby in stage.br_lobbies.prefetch_related('maps')
+               if stage.status != 'complete' and not br_engine.lobby_finished(lobby, won)
+               for m in lobby.maps.all() if m.status != 'entered']
+    next_match = min(waiting, default=0) if stage.drawn_at else 1
+    stamp = '%s:%s:%s:%s:%s:%s' % (stage.id, next_match, len(rows), sum(r['points'] for r in rows),
+                                sum(r['kills'] for r in rows), sum(r['time_ms'] for r in ranked))
+    return {'enabled': True, 'stage': stage.label, 'rows': rows,
+            'score_by': ranked[0]['score_by'] if ranked else 'points',
+            'lobbies': len({r['lobby'] for r in ranked}),
+            'maps_played': max((r['maps_played'] for r in ranked), default=0),
+            'next_match': next_match}, stamp
 
 
-def bracket_for(tournament, request=None, shots=None, book=None):
+def bracket_for(tournament, request=None, shots=None, book=None, labels=None):
     """Every drawn stage's matches, as the public bracket describes them (P1e).
 
     CEO, 16 October 2026: "i aprove the design". Section 14b: "Brackets on
@@ -1058,15 +1119,14 @@ def bracket_for(tournament, request=None, shots=None, book=None):
             out.append({'stage_id': s.id, 'label': s.label, 'format': s.format,
                         'status': s.status, 'rounds': found})
     _attach_pictures(tournament, out, request, shots, book)
-    # The match for third carries no marker of its own in the bracket rows (it
-    # is a winners-side match in the final's round that is not the final), so a
-    # graphic could not title it. Both its seats are fed by semi-final losers.
+    # The match for third carries no marker of its own in the bracket rows, so
+    # the one rule in `knockout_feed.Labels` marks it.
+    from .knockout_feed import Labels
+    labels = labels or Labels(tournament.pk)
     for stage in out:
         for rnd in stage['rounds']:
             for m in rnd['matches']:
-                kinds = [x['kind'] for x in m.get('slots') or []]
-                m['is_third_place'] = bool(
-                    not m['is_final'] and len(kinds) == 2 and set(kinds) == {'loser'})
+                m['is_third_place'] = m['match_id'] in labels.third_ids
     return out
 
 
@@ -1135,14 +1195,22 @@ def groups_for(tournament, request, shots=None, book=None):
     without knowing the rule. Always a list, empty when there is no group stage.
     """
     from . import stage_engine
+    from .stage_settings import is_table
 
     out = []
     for stage in tournament.stages.order_by('order', 'id'):
         if stage.drawn_at is None:
             continue
+        only = ''
         rows = [r for r in stage_engine.standings(stage) if r.get('group')]
+        if not rows and is_table(stage.format):
+            # A league, or groups of one, is one table and reads as one.
+            rows = [dict(r, group=1) for r in stage_engine.standings(stage) if 'points' in r]
+            only = stage.label or 'Table'
         if not rows:
             continue
+        open_groups = set(stage.matches.exclude(status__in=stage_engine.TERMINAL)
+                          .values_list('group_number', flat=True))
         regs = {r.id: r for r in TournamentRegistration.objects
                 .filter(id__in=[r['registration_id'] for r in rows])
                 .select_related('team', 'user', 'squad')}
@@ -1153,6 +1221,10 @@ def groups_for(tournament, request, shots=None, book=None):
         tables = []
         for number in sorted(by_group):
             table = []
+            # Nobody holds a qualifying place before a ball is kicked, and
+            # nobody has qualified until the group is over.
+            started = any(r['played'] for r in by_group[number])
+            over = started and not open_groups & {number, None}
             for position, row in enumerate(by_group[number], start=1):
                 identity = side_identity(regs.get(row['registration_id']), request) or {}
                 table.append({
@@ -1160,7 +1232,7 @@ def groups_for(tournament, request, shots=None, book=None):
                     'won': row['wins'],
                     'drawn': row['draws'],
                     'lost': row['losses'],
-                    'qualified': position <= through,
+                    'qualified': over and position <= through,
                     'position': position,
                     'registration_id': row['registration_id'],
                     'tag': identity.get('tag', ''),
@@ -1177,9 +1249,10 @@ def groups_for(tournament, request, shots=None, book=None):
                     'goals_against': row['goals_against'],
                     'goal_difference': row['goal_difference'],
                     'points': row['points'],
-                    'qualifying': position <= through,
+                    'qualifying': started and position <= through,
                 })
-            tables.append({'group_number': number, 'name': _group_name(number), 'rows': table})
+            tables.append({'group_number': number, 'name': only or _group_name(number),
+                           'finished': over, 'rows': table})
         out.append({'stage_id': stage.id, 'label': stage.label, 'format': stage.format,
                     'status': stage.status, 'through_per_group': through, 'groups': tables})
     return out
@@ -1190,8 +1263,28 @@ def flat_groups(group_stages):
     `{group_number, name, stage_id, rows}` (what the group table overlays read).
     The per-stage blocks stay available as `group_stages`."""
     return [{'group_number': g['group_number'], 'name': g['name'],
-             'stage_id': block['stage_id'], 'rows': g['rows']}
+             'stage_id': block['stage_id'], 'finished': g['finished'], 'rows': g['rows']}
             for block in group_stages for g in block['groups']]
+
+
+def group_records(flat):
+    """Each entrant's group stage standing, from the rows of `flat_groups`:
+    `{registration_id: row + group, group_name, place, record}`. The one source
+    of the numbers for head to head and for the sides of `match` and `next`, so
+    the two can never differ."""
+    out = {}
+    for g in flat:
+        for r in g['rows']:
+            record = {k: r[k] for k in (
+                'played', 'wins', 'draws', 'losses', 'goals_for', 'goals_against',
+                'goal_difference', 'points', 'qualifying', 'qualified')}
+            record.update({'won': r['wins'], 'drawn': r['draws'], 'lost': r['losses'],
+                           'group': g['group_number'], 'group_number': g['group_number'],
+                           'place': r['position']})
+            out[r['registration_id']] = dict(
+                r, group=g['group_number'], group_name=g['name'], place=r['position'],
+                record=record)
+    return out
 
 
 def head_to_head_for(tournament, groups):
@@ -1205,14 +1298,8 @@ def head_to_head_for(tournament, groups):
     """
     from .models import BracketMatch
 
-    record = {}
-    group_stage_ids = set()
-    for block in groups:
-        group_stage_ids.add(block['stage_id'])
-        for g in block['groups']:
-            for r in g['rows']:
-                record[r['registration_id']] = dict(
-                    r, group=g['group_number'], group_name=g['name'], place=r['position'])
+    record = group_records(flat_groups(groups))
+    group_stage_ids = {block['stage_id'] for block in groups}
     if not record:
         return []
 
@@ -1231,11 +1318,7 @@ def head_to_head_for(tournament, groups):
         # The GROUP STAGE record, never a league or player record. `won`,
         # `drawn`, `lost` are the same numbers as `wins`, `draws`, `losses`,
         # under the names the overlays read. `group_record` is the same dict.
-        rec = {k: r[k] for k in (
-            'played', 'wins', 'draws', 'losses', 'goals_for', 'goals_against',
-            'goal_difference', 'points', 'qualifying', 'qualified')}
-        rec.update({'won': r['wins'], 'drawn': r['draws'], 'lost': r['losses'],
-                    'group': r['group'], 'group_number': r['group'], 'place': r['place']})
+        rec = r['record']
         return {
             'registration_id': registration_id, 'name': r['name'], 'tag': r['tag'],
             'handle': r['handle'], 'logo': r['logo'], 'picture': r['picture'],
@@ -1326,7 +1409,10 @@ def live_matches_for(tournament, limit=LIVE_ROWS):
         if len(out) < limit:
             out += list(part.order_by(*BracketMatch.SCHEDULE_ORDER)[:limit - len(out)])
     if len(out) < limit:
-        out += list(rows.filter(status='completed')
+        # A walkover, and a match neither side came to, ended too. A free pass
+        # (one side only) is no result.
+        ended = Q(status='completed') | (Q(status__in=('walkover_p1', 'walkover_p2', 'bye')) & both_known)
+        out += list(rows.filter(ended)
                     .order_by(F('completed_at').desc(nulls_last=True),
                               '-round_number', '-match_number')[:limit - len(out)])
     return out
@@ -1421,11 +1507,16 @@ def overlay_feed(request, tournament_id):
     def _slot(m, side):
         return next((row for row in match_shape.slot_rows(m) if row['slot'] == side), None)
 
+    from . import knockout_feed
+    # What each match is called, asked once and handed to every block below.
+    labels = knockout_feed.Labels(tournament.pk)
     live_matches = live_matches_for(tournament)
     match_shape.attach_slots(live_matches)
     live = [
         {
             'round': m.round_number,
+            'round_label': labels.label(m),
+            'group_name': _group_name(m.group_number) if m.group_number else '',
             'match': m.match_number,
             'status': m.status,
             'home': _side(m.participant_1),
@@ -1433,7 +1524,20 @@ def overlay_feed(request, tournament_id):
             # Where an empty side comes from, for the placeholder (P1e).
             'home_slot': _slot(m, 1),
             'away_slot': _slot(m, 2),
+            'home_shown': match_shape.side_shown(m, 1),
+            'away_shown': match_shape.side_shown(m, 2),
             'score': [m.score_p1 or 0, m.score_p2 or 0],
+            # The same score with nothing in it until the match starts, and a
+            # word for where the match is: a list drew "0 : 0" beside every
+            # match nobody had played (overlay packs, 24 December 2026).
+            'score_now': ([m.score_p1 or 0, m.score_p2 or 0]
+                          if match_shape.has_score(m) else []),
+            'penalties': ([m.penalties_p1 or 0, m.penalties_p2 or 0]
+                          if m.penalties_p1 or m.penalties_p2 else []),
+            'winner': ('' if not m.winner_id else 'home' if m.winner_id == m.participant_1_id
+                       else 'away' if m.winner_id == m.participant_2_id else ''),
+            'note': match_shape.outcome_note(m),
+            'state': match_shape.state_word(m),
         }
         for m in live_matches
     ]
@@ -1448,10 +1552,8 @@ def overlay_feed(request, tournament_id):
 
     battle_royale, br_stamp = battle_royale_for(tournament, logos)
 
-    from . import knockout_feed
     from . import on_air as on_air_rules
-    knockout = knockout_feed.block(tournament, request)
-    on_air_data = on_air_rules.for_tournament(tournament, request)
+    knockout = knockout_feed.block(tournament, request, labels)
     # Whether a broadcast of this tournament is live, and nothing else about it:
     # a page following the broadcast (opened with no `?s=`) reloads when this
     # turns on, and the server then hands it that broadcast's own feed. The
@@ -1464,12 +1566,14 @@ def overlay_feed(request, tournament_id):
     # The bracket drawn from its seats, and the one list of what happened
     # (P1e). Both are public facts; the list never says who recorded a result.
     from . import happenings
-    bracket = bracket_for(tournament, request, extra_shots, book)
+    bracket = bracket_for(tournament, request, extra_shots, book, labels)
     happened = happenings.rows(tournament)
     groups = groups_for(tournament, request, extra_shots, book)
     head_to_head = head_to_head_for(tournament, groups)
+    records = group_records(flat_groups(groups))
+    on_air_data = on_air_rules.for_tournament(tournament, request, records, labels)
 
-    return Response({'status': 'success', 'data': {
+    response = Response({'status': 'success', 'data': {
         'tournament': {
             'title': tournament.tournament_title,
             'slug': tournament.slug,
@@ -1480,6 +1584,8 @@ def overlay_feed(request, tournament_id):
             # design wired to the prize pool.
             'prize_pool': _prize_pool_label(tournament),
             'starts_at': tournament.start_date_and_time,
+            # The same, as a design prints it, on the clock of the place.
+            **_starts(tournament.start_date_and_time, place_clock.zone_of(tournament)),
             # Where it is being played. Under the same name the event feed
             # already answers to, so a graphic that draws a venue does not have
             # to know which of the two it is looking at. The play area frame
@@ -1577,6 +1683,16 @@ def overlay_feed(request, tournament_id):
         + ('-L' if broadcast_live else ''),
     }, 'message': ''})
 
+    # The match THIS link shows, attached after the shared document so a pin
+    # changes nothing anybody else reads. The studio feed asks for its own.
+    if not getattr(request._request, '_vent_no_link', False):
+        live = BroadcastSession.objects.filter(tournament=tournament, status='live').order_by('-id').first()
+        link = on_air_rules.for_link(tournament, request, live, records, labels)
+        data = response.data['data']
+        data.update(link)
+        data['version'] += '-' + on_air_rules.link_stamp(link)
+    return response
+
 
 # ---------------------------------------------------------------------------
 # The same feed, for an event
@@ -1637,6 +1753,7 @@ def event_overlay_feed(request, event_id):
         {'name': s.name, 'logo': _url(request, s.logo)}
         for s in Sponsor.objects.filter(event=event)
     ]
+    zone = place_clock.zone_of(event)
     programme = [
         {
             'title': s.title,
@@ -1644,6 +1761,8 @@ def event_overlay_feed(request, event_id):
             'speaker': s.description or '',
             'starts_at': s.starts_at,
             'ends_at': s.ends_at,
+            **_starts(s.starts_at, zone),
+            'ends_time': place_clock.parts(s.ends_at, zone)[0],
         }
         for s in sessions
     ]
@@ -1660,18 +1779,9 @@ def event_overlay_feed(request, event_id):
     # second. Reading the sheet when there are no sessions is what makes the
     # programme and the now and next bar work at all on those.
     if not programme and run_of_show.get('items'):
-        programme = [
-            {
-                'title': cue.get('activity') or '',
-                'room': cue.get('owner') or '',
-                'speaker': cue.get('match') or '',
-                'starts_at': cue.get('starts_at'),
-                'ends_at': cue.get('ends_at'),
-            }
-            for cue in run_of_show['items']
-        ]
+        programme = cue_rows(run_of_show['items'], zone)
 
-    return Response({'status': 'success', 'data': {
+    feed = {
         # Nested under `event` for the same reason a tournament feed nests
         # under `tournament`: the runtime resolves a dotted path against a
         # named root, and a flat key at the top level resolves to nothing.
@@ -1679,6 +1789,7 @@ def event_overlay_feed(request, event_id):
             'name': event.name,
             'venue': event.venue_name or event.location or '',
             'starts_at': event.start_date,
+            **_starts(event.start_date, zone),
             # A published session wins when there is one, because that is
             # the schedule the audience is holding. The run of show answers
             # when there is not, which on a smaller event is always.
@@ -1704,12 +1815,12 @@ def event_overlay_feed(request, event_id):
         # Fonts the organiser uploaded, each named by its slot. The
         # runtime turns these into @font-face rules.
         'fonts': fonts,
-        # What a polling overlay compares to know whether to redraw. Without
-        # it every poll after the first sees `undefined === undefined`, decides
-        # nothing moved, and the overlay freezes at its first frame for the
-        # rest of the broadcast.
-        # The run stamp is in here deliberately: the sheet does not change
-        # when the clock rolls past 14:00, but the graphic has to.
-        'version': '%s-%s-%s-%s-%s-%s' % (len(asset_list),
-            len(programme), len(sponsors), attending, sold, run_stamp),
-    }, 'message': 'Overlay feed'})
+    }
+    # What a polling overlay compares to know whether to redraw. Without it the
+    # overlay freezes at its first frame for the rest of the broadcast. A
+    # digest of everything sent, not counts: what is on now changes when the
+    # clock passes a session, and a renamed event changes no count.
+    # The run stamp is in here too: the sheet does not change when the clock
+    # rolls past 14:00, but the graphic has to.
+    feed['version'] = _digest(json.dumps([feed, run_stamp], sort_keys=True, default=str))
+    return Response({'status': 'success', 'data': feed, 'message': 'Overlay feed'})

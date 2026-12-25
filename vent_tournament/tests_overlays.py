@@ -23,6 +23,11 @@ from vent_tournament.models import (Tournament, TournamentOverlay,
                                     TournamentRegistration)
 
 
+def version_of(client, base):
+    """What a wiring or looks save says it was made from; nothing for somebody refused."""
+    return (client.get(base + 'elements/').json().get('data') or {}).get('version', 'refused')
+
+
 def a_user(name):
     user = Users.objects.create(
         username=name, email='%s@vent.test' % name, full_name=name.title(),
@@ -159,22 +164,6 @@ class OverlayUploadTests(TestCase):
         self.assertEqual(page.status_code, 404)
         self.assertIn('not valid any more', page.content.decode('utf-8'))
 
-    def test_rotating_changes_the_url_and_kills_the_old_one(self):
-        first = self._upload().data['data']['overlay']
-        old_token = TournamentOverlay.objects.get(pk=first['id']).token
-        self._as(self.organiser)
-        rotated = self.client.post(
-            '/tournament/%s/overlays/%d/rotate/' % (self._key(), first['id']))
-        self.assertEqual(rotated.status_code, 200, rotated.data)
-        # The short address is permanent by design (inbox 679): rotating no
-        # longer changes the URL the organiser pastes, it only retires the
-        # old token address.
-        self.assertEqual(rotated.data['data']['overlay']['url'], first['url'])
-
-        self.client.credentials()
-        self.assertEqual(self.client.get(first['url'].split('testserver', 1)[-1]).status_code, 200)
-        self.assertEqual(self.client.get('/overlay/%s/' % old_token).status_code, 404)
-
     # ------------------------------------------------------- what was uploaded
 
     def test_an_unmarked_file_uploads_with_a_warning_rather_than_silently(self):
@@ -194,8 +183,8 @@ class OverlayUploadTests(TestCase):
         self._upload(PLAIN, 'b.html')
         rows = self.client.get("/tournament/%s/overlays/" % self._key()).data['data']['overlays']
         by_name = {r['name']: [n['code'] for n in r['notes']] for r in rows}
-        self.assertEqual(by_name['a.html'], [])
-        self.assertEqual(by_name['b.html'], ['not_driven'])
+        self.assertEqual(by_name['a'], [])
+        self.assertEqual(by_name['b'], ['not_driven'])
 
     def test_notes_are_cached_per_file_and_not_reread(self):
         from unittest import mock

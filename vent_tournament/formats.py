@@ -103,7 +103,27 @@ class Format:
     # and the one-format wizard does not (P3 W1).
     stage_only: bool = False
 
+    # Whether a tournament can be this format from start to finish: the
+    # one-format Generate draws matches that end in one winner. False for a
+    # format that needs a stage's own settings, or ends with several winners
+    # (brackets 720, K3).
+    runs_alone: bool = True
+    # The planner sends `draws: allowed` for this format untouched and offers
+    # no choice for it, so that value means nothing was chosen (K4).
+    allowed_draws_is_unset: bool = False
+
     notes: str = ''
+
+    @property
+    def needs_winner(self):
+        """Whether a match of this format cannot be left level."""
+        return self.advancement not in ('table', 'swiss', 'points')
+
+    @property
+    def paired_by_round(self):
+        """Whether each round is paired from the results of the one before.
+        Only a stage can do that, so the one-format Generate draws one."""
+        return self.advancement == 'swiss'
 
     def count_problem(self, n):
         """Why this number of participants will not work, or None."""
@@ -236,9 +256,10 @@ FORMATS = {
         can_feed_into=('single_elimination', 'double_elimination', 'gsl',
                        'round_robin', 'stepladder', 'page_playoff'),
         notes=(
-            'Rounds are usually enough to separate the field: 5 rounds for 16, '
-            '6 for 32. Teams reaching three wins advance and three losses are '
-            'out, which is the shape a Counter-Strike major runs.'
+            'Everybody plays the same number of rounds and nobody is knocked '
+            'out: 4 rounds settle 16 players, 5 settle 32. As a stage it can '
+            'also send people through at a number of wins, and out at a number '
+            'of losses.'
         ),
     ),
     'gsl': Format(
@@ -255,6 +276,8 @@ FORMATS = {
         scoring='match_win',
         tiebreakers=('head_to_head', 'rounds_difference'),
         can_feed_into=('single_elimination', 'double_elimination'),
+        # Two groups at least, so two group winners and no match between them.
+        runs_alone=False,
         notes=(
             'Five matches per group of four: two openers, a winners match, a '
             'losers match, and a decider. It feeds a knockout stage.'
@@ -278,6 +301,7 @@ FORMATS = {
         scoring='match_win',
         tiebreakers=('head_to_head',),
         stage_only=True,
+        runs_alone=False,
         can_feed_into=('single_elimination', 'double_elimination', 'stepladder',
                        'page_playoff', 'round_robin', 'swiss'),
         notes=(
@@ -301,6 +325,7 @@ FORMATS = {
         scoring='match_win',
         tiebreakers=('head_to_head',),
         stage_only=True,
+        runs_alone=False,
         can_feed_into=('single_elimination', 'double_elimination', 'round_robin', 'league',
                        'swiss', 'stepladder', 'page_playoff', 'gsl', 'bracket_groups'),
         notes=(
@@ -409,6 +434,8 @@ FORMATS = {
         can_feed_into=('single_elimination', 'double_elimination', 'stepladder',
                        'page_playoff'),
         stage_only=True,
+        runs_alone=False,
+        allowed_draws_is_unset=True,
         notes=(
             'Drawn in seed order with no matches; each challenge is one match. '
             'A pyramid is the same ladder in levels: challenge your own level '
@@ -513,14 +540,38 @@ def _ranking():
     return ranking
 
 
+def _default_settings(key):
+    """The untouched settings of a format, or None when it has none and needs
+    something written first (a custom bracket)."""
+    from . import stage_settings    # stage_settings imports this module
+    try:
+        return stage_settings.clean(key, {})
+    except stage_settings.SettingsError:
+        return None
+
+
+def smallest_field(f, settings=None):
+    """The fewest entrants `f` can be drawn with, on untouched settings unless
+    some are given. A league phase holds eight in smaller pots, and needs twelve
+    in its default ones."""
+    from .services import bracket
+    settings = settings or _default_settings(f.key) or {}
+    n = f.min_participants
+    while f.count_problem(n) or (f.key == 'league_phase' and bracket.league_phase_problem(
+            n, int(settings.get('pots') or 4), int(settings.get('per_pot') or 2))):
+        n += 1
+    return n
+
+
 def catalogue():
     """Every format, for the wizard and for the admin console."""
+    from . import stage_settings    # stage_settings imports this module
     return [
         {
             'key': f.key,
             'label': f.label,
             'summary': f.summary,
-            'min_participants': f.min_participants,
+            'min_participants': smallest_field(f),
             'max_participants': f.max_participants or None,
             'even_only': f.even_only,
             'power_of_two_preferred': f.power_of_two_preferred,
@@ -536,6 +587,10 @@ def catalogue():
             ],
             'can_feed_into': list(f.can_feed_into),
             'stage_only': f.stage_only,
+            'runs_alone': f.runs_alone,
+            'needs_winner': f.needs_winner,
+            # Which options this format reads; a screen shows no others.
+            'uses': stage_settings.uses_of(f.key, _default_settings(f.key)),
             'notes': f.notes,
         }
         for f in FORMATS.values()

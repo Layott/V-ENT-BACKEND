@@ -28,10 +28,16 @@ from .models import BRLobby, BRMap, BROcrJob
 from .views_stages import _err, _ok, _row, _viewer
 from vent_auth import inputs
 
+from . import bracket_edit
+
 
 STATUS_FOR = {
     'STAGE_ALREADY_DRAWN': status.HTTP_409_CONFLICT,
     'STAGE_CLOSED': status.HTTP_409_CONFLICT,
+    'STAGE_CLOSED_REOPEN': status.HTTP_409_CONFLICT,
+    'PRIZES_PAID': status.HTTP_409_CONFLICT,
+    'TOURNAMENT_FINISHED': status.HTTP_409_CONFLICT,
+    'TOURNAMENT_CANCELLED': status.HTTP_409_CONFLICT,
     'LOBBY_HAS_RESULTS': status.HTTP_409_CONFLICT,
     'MATCH_HAS_RESULTS': status.HTTP_409_CONFLICT,
     'STAGE_NOT_FINISHED': status.HTTP_409_CONFLICT,
@@ -45,10 +51,16 @@ STATUS_FOR = {
 
 
 def _refuse(exc):
-    extra = getattr(exc, 'extra', None) or None
-    return _err('That cannot be done now.', exc.code,
+    extra = dict(getattr(exc, 'extra', None) or {})
+    message = extra.pop('message', None) or 'That cannot be done now.'
+    return _err(message, exc.code,
                 STATUS_FOR.get(exc.code, status.HTTP_400_BAD_REQUEST),
-                field=getattr(exc, 'field', None), detail=extra)
+                field=getattr(exc, 'field', None), detail=extra or None)
+
+
+def _closed(stage):
+    code, message, data = bracket_edit.closed_stage(stage)
+    return _err(message, code, status.HTTP_409_CONFLICT, detail=data)
 
 
 def _find(ref):
@@ -211,7 +223,7 @@ def set_settings(request, tournament_id, stage_id):
     if err:
         return err
     if stage.status == 'complete':
-        return _err('This stage is finished.', 'STAGE_CLOSED', status.HTTP_409_CONFLICT)
+        return _closed(stage)
     is_admin = may_override(user, 'cancel_tournament')
     if br_engine.has_results(stage) and not is_admin:
         return _err('Matches have been played under these settings. An admin can '
@@ -436,7 +448,7 @@ def ocr_upload(request, tournament_id, map_id):
     if err:
         return err
     if br_map.lobby.stage.status == 'complete':
-        return _err('This stage is finished.', 'STAGE_CLOSED', status.HTTP_409_CONFLICT)
+        return _closed(br_map.lobby.stage)
     if not br_ocr.available(tournament):
         return _err('Reading screenshots uses your own AI key. Connect one in Settings, or type the results in.',
                     'OCR_KEY_REQUIRED', status.HTTP_409_CONFLICT)

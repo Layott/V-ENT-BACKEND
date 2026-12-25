@@ -99,6 +99,48 @@ def slot_rows(m):
     return rows
 
 
+def side_shown(m, side):
+    """The name to print for a side: who it is, or where they will come from.
+    An overlay file prints one name and works nothing out."""
+    registration = m.participant_1 if side == 1 else m.participant_2
+    if registration is not None:
+        return names(registration)[0] or 'To be decided'
+    slot = next((row for row in slot_rows(m) if row['slot'] == side), {})
+    src, place = slot.get('from'), slot.get('from_place')
+    if slot.get('kind') in ('winner', 'loser') and src:
+        return '%s of round %s, match %s' % (slot['kind'].capitalize(), src['round'], src['number'])
+    if place and place['stage'] and place['place']:
+        return '%s, place %s' % (place['stage'], place['place'])
+    return 'Bye' if slot.get('kind') == 'bye' else 'To be decided'
+
+
+def outcome_note(m):
+    """How a match ended when nobody played it, in words, or ''. A graphic
+    reads this rather than guessing from an empty score: a match neither side
+    came to was drawn as a win for the home side (overlay packs, 24 December
+    2026)."""
+    if m.forfeit_reason == 'both_no_show':
+        return 'Nobody turned up'
+    if m.status == 'bye':
+        return 'Bye'
+    if m.status in ('walkover_p1', 'walkover_p2') or (m.forfeit_reason and m.winner_id):
+        return 'Walkover'
+    return 'Cancelled' if m.status == 'cancelled' else ''
+
+
+def has_score(m):
+    """Whether there is a score to print: not before kick off, and not for a
+    match given away or missed with nothing on the board."""
+    if m.status == 'scheduled':
+        return False
+    return not outcome_note(m) or bool(m.score_p1 or m.score_p2)
+
+
+def state_word(m):
+    """Where a match is, in the words a graphic prints."""
+    return {'scheduled': 'Next', 'completed': 'Full time'}.get(m.status) or outcome_note(m) or 'Live'
+
+
 def _rules(m):
     from .match_rules import rules_of
     return rules_of(m)
@@ -121,7 +163,21 @@ def _qualifies(m):
     return bool(threshold_of(stage.settings))
 
 
+def _settles(m, slots):
+    """(winner's place, loser's place) this match decides. A knockout's match for
+    third stores neither, so the console called it "Final, match 2": it is the
+    winners-side match both beaten semi-finalists are sent to."""
+    if m.winner_place or m.loser_place or m.is_final or m.group_number:
+        return m.winner_place, m.loser_place
+    if m.bracket_side != 'winners' or m.winner_to_match_id or m.branch or len(slots) != 2:
+        return None, None
+    sent = all(s['kind'] == 'loser' and s['from'] and s['from']['side'] == 'winners' for s in slots)
+    return (3, 4) if sent else (None, None)
+
+
 def match_row(m, *, private=False, staff=False):
+    slots = slot_rows(m)
+    winner_place, loser_place = _settles(m, slots)
     row = {
         'match_id': m.id,
         'stage_id': m.stage_id,
@@ -134,8 +190,8 @@ def match_row(m, *, private=False, staff=False):
         'is_final': m.is_final,
         # The final place this match settles, when it settles one (a
         # stepladder rung, a match for fifth).
-        'winner_place': m.winner_place,
-        'loser_place': m.loser_place,
+        'winner_place': winner_place,
+        'loser_place': loser_place,
         # Its winner goes through a stage that stops at a threshold.
         'qualifies': _qualifies(m),
         'participant_1': entrant(m.participant_1),
@@ -166,7 +222,7 @@ def match_row(m, *, private=False, staff=False):
         # Whether there is a room yet, which a stranger may know; never what
         # it is.
         'has_room': bool(m.room_code),
-        'slots': slot_rows(m),
+        'slots': slots,
         # How it is played and where each rule comes from (P1c).
         'rules': _rules(m),
         # The organiser's game settings for this match (B5): what players may

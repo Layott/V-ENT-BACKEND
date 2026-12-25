@@ -119,15 +119,16 @@ class DescribeTests(TestCase):
             struct.describe('round_robin', participants=12)['shape']['problem'])
 
     def test_it_says_when_the_bracket_drawn_is_not_the_format_named(self):
-        """Swiss and GSL were drawn as knockouts until 27 September 2026. They
-        are drawn as themselves now; a ladder is still scheduled as a table and
-        battle royale is not drawn at all, and it says so."""
+        """Every format is drawn by its own rule, so none is said to differ
+        (brackets 720, K114: the screen said a league was "drawn as Round
+        robin" and a battle royale "is -"). Battle royale is not drawn."""
         self.assertFalse(struct.describe('swiss')['drawn_as_differs'])
         self.assertEqual(struct.describe('swiss')['drawn_as'], 'swiss')
         self.assertEqual(struct.describe('gsl')['drawn_as'], 'gsl')
         self.assertIsNone(struct.describe('battle_royale')['drawn_as'])
-        self.assertTrue(struct.describe('ladder')['drawn_as_differs'])
-        self.assertEqual(struct.describe('ladder')['drawn_as'], 'round_robin')
+        self.assertFalse(struct.describe('ladder')['drawn_as_differs'])
+        self.assertEqual(struct.describe('ladder')['drawn_as'], 'ladder')
+        self.assertFalse(struct.describe('battle_royale')['drawn_as_differs'])
         self.assertFalse(struct.describe('round_robin')['drawn_as_differs'])
         self.assertFalse(struct.describe('single_elimination')['drawn_as_differs'])
 
@@ -184,14 +185,14 @@ class AgreesWithTheGeneratorTests(TestCase):
         self.assertEqual(summary['rounds_count'], shape['rounds'])
 
     def test_drawn_as_is_the_branch_the_generator_takes(self):
-        """A ladder is drawn as a round robin, and the numbers prove it.
+        """A ladder is scheduled as a table, and the numbers prove it.
 
         Asserted against the match count rather than against the summary's
         `bracket_type`, which reports the format that was ASKED for. The
         question here is which shape got built, and only the counts answer it.
         """
         summary = self._build('ladder', 4)
-        self.assertEqual(struct.drawn_as('ladder'), 'round_robin')
+        self.assertEqual(struct.drawn_as('ladder'), 'ladder')
         self.assertEqual(summary['matches_created'], 6)     # a table: 4*3/2
         self.assertEqual(summary['rounds_count'], 3)
 

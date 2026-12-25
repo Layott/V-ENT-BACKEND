@@ -306,7 +306,8 @@ class MatchFlowTests(TestCase):
         r = client_for(outsider).post(
             f'/tournament/match/{m.id}/report-score/',
             {'score_p1': 2, 'score_p2': 1}, format='json')
-        self.assertEqual(r.status_code, 403, r.content)
+        # Not theirs reads the same as not there (R88).
+        self.assertEqual(r.status_code, 404, r.content)
 
     def test_organizer_only_mode_blocks_participant_report(self):
         org = make_user(0)
@@ -439,8 +440,11 @@ class CancelRefundTests(TestCase):
         for i in range(1, 4):
             u = make_user(i, kyc=True)
             reg = register(t, u, paid=True)
-            # Simulate they already paid: their balance was debited at registration.
+            # They already paid: the charge a real registration writes.
             wallets.append(UserWallet.objects.get(user=u))
+            Transaction.objects.create(
+                wallet=wallets[-1], type='deduction', amount=-100, status='completed',
+                tournament=t, description=f'Registration fee - {t.tournament_title}')
 
         resp = client_for(org).post(f'/tournament/{t.tournament_id}/cancel/',
                                     {'reason': 'Not enough players'}, format='json')
@@ -665,6 +669,7 @@ class MissingGameTests(TestCase):
     def test_no_game_is_a_400_that_says_so(self):
         res = self.client_.post('/tournament/create-tournament/', {
             'tournament_title': 'Gameless', 'tournament_type': 'online',
+            'tournament_access': 'individual', 'is_draft': '0',
         }, format='multipart')
         self.assertEqual(res.status_code, 400, res.content)
         self.assertEqual(res.json()['code'], 'GAME_REQUIRED')

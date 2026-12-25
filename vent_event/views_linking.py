@@ -301,6 +301,23 @@ def link_tournament(request, event_id):
                status.HTTP_201_CREATED)
 
 
+def link_on_publish(tournament, user, event_ref):
+    """The create wizard's linked event, made when the tournament goes public.
+
+    Same rule as the link door: the person runs the event and created the
+    tournament. Returns a refusal code, or None."""
+    from .permissions import may_run_event
+
+    event = _event_by_ref(event_ref)
+    if event is None:
+        return 'EVENT_NOT_FOUND'
+    if tournament.tournament_creator_id != user.user_id or not may_run_event(user, event):
+        return 'EVENT_NOT_YOURS'
+    if link_for_tournament(tournament.tournament_id) is None:
+        EventTournamentLink.objects.create(event=event, tournament=tournament, linked_by=user)
+    return None
+
+
 @api_view(['POST'])
 def unlink_tournament(request, event_id):
     """Organizer only: detach a tournament from this event."""

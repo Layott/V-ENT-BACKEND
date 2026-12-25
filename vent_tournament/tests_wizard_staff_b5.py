@@ -46,7 +46,7 @@ class WizardStaffTests(TestCase):
         self.assertFalse(Tournament.objects.filter(tournament_title='Draft Probe').exists())
 
     def test_a_draft_with_no_dates_is_a_refusal_not_a_crash(self):
-        body = dict(self.payload)
+        body = dict(self.payload, is_draft='0')
         body.pop('start_date_and_time')
         body.pop('end_date_and_time')
         res = self.client.post('/tournament/create-tournament/', body, **self.auth)

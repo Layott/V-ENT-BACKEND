@@ -547,7 +547,7 @@ def games_vote(request, event_id):
     for item in raw:
         if isinstance(item, bool):
             return _error('That is not a game.', 'UNKNOWN_GAME')
-        if isinstance(item, int) or (isinstance(item, str) and item.isdigit()):
+        if isinstance(item, int) or (isinstance(item, str) and item.isdecimal()):
             game = EventGame.objects.filter(event=event, pk=int(item)).exclude(
                 status=EventGame.OFF).first()
             if game is None:

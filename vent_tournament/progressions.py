@@ -15,6 +15,9 @@ planner.
 """
 
 
+from django.db import transaction
+
+
 def _get(stage, name, default=None):
     if isinstance(stage, dict):
         return stage.get(name, default)
@@ -46,9 +49,23 @@ def lines_of(tournament):
 
 def convert(tournament):
     """Write the chain lines of a tournament that has none; return how many."""
-    from .models import Progression
     stages = list(tournament.stages.all().order_by('order'))
     if len(stages) < 2 or lines_of(tournament).exists():
+        return 0
+    with transaction.atomic():
+        return _write_chain(tournament, stages)
+
+
+def _write_chain(tournament, stages):
+    """Two requests asking at once (the plan and the to-do list of one page)
+    each found no lines and each wrote the chain, and the knockout after it was
+    drawn with everybody in it twice (walk, 24 December 2026). One waits for the
+    other on the tournament's row, then looks again with a locking read, which
+    sees what the other just wrote."""
+    from .models import Progression, Tournament
+    list(Tournament.objects.select_for_update().filter(pk=tournament.pk).values_list('pk'))
+    if list(Progression.objects.select_for_update()
+            .filter(source__in=stages, target__in=stages).values_list('pk')):
         return 0
     made = 0
     for line in chain(stages):
@@ -79,13 +96,16 @@ FIRES = ('after_preview', 'on_close', 'manual')
 
 class LineError(ValueError):
     """Why a plan's lines cannot be saved: a code the screen translates, the
-    field, and which line (`index`)."""
+    field, and which line (`index`). A count refusal also carries how many
+    there are and how many are needed, and a sentence saying so."""
 
-    def __init__(self, code, field='progressions', index=None):
+    def __init__(self, code, field='progressions', index=None, message=None, **counts):
         super().__init__(code)
         self.code = code
         self.field = field
         self.index = index
+        self.message = message
+        self.counts = counts
 
 
 def _whole(raw, name, index, default=None):
@@ -98,9 +118,21 @@ def _whole(raw, name, index, default=None):
         raise LineError('PROGRESSION_NOT_A_NUMBER', name, index)
 
 
-def _groups_covered(line, stages):
-    groups = int(_get(stages[line['source']], 'groups') or 0)
-    return 1 if line['group'] is not None else max(groups, 1)
+def _source_groups(lines, stages, source, participants):
+    """(groups, size) of stage `source`: how many groups it plays in, counted
+    the way its draw counts them, and how many reach it. Either may be None
+    when it cannot be known yet."""
+    from . import formats, stage_settings
+    stage = stages[source]
+    fmt = formats.get(_get(stage, 'format'))
+    size = inflow(lines, stages, source, participants)
+    key = fmt.key if fmt else ''
+    counted = size
+    if key in ('gsl', 'bracket_groups') and size is not None:
+        counted = max(size, fmt.min_participants)
+    groups = stage_settings.group_count(key, _get(stage, 'settings'),
+                                        _get(stage, 'groups'), counted)
+    return groups, counted
 
 
 def inflow(lines, stages, target, participants=None):
@@ -110,8 +142,17 @@ def inflow(lines, stages, target, participants=None):
     direct = len(_get(stages[target], 'direct_entrants') or [])
     feeding = [l for l in lines if l['target'] == target]
     if feeding:
-        return sum((l['place_to'] - l['place_from'] + 1) * _groups_covered(l, stages)
-                   for l in feeding) + direct
+        total = direct
+        for l in feeding:
+            covered = 1
+            if l['group'] is None:
+                covered = max(int(_get(stages[l['source']], 'groups') or 0), 1)
+                if _get(stages[l['source']], 'format') in ('gsl', 'bracket_groups'):
+                    covered = _source_groups(lines, stages, l['source'], participants)[0]
+            if covered is None:
+                return None
+            total += (l['place_to'] - l['place_from'] + 1) * covered
+        return total
     if direct:
         return direct
     if participants is None:
@@ -141,7 +182,7 @@ def clean(lines, stages, participants=None):
     `stages` are the cleaned stages in plan order; a line names its source and
     target by their index. Raises `LineError`.
     """
-    from . import formats, stage_settings
+    from . import formats, format_later
 
     if not isinstance(lines, list):
         raise LineError('PROGRESSION_NOT_A_LIST')
@@ -168,15 +209,10 @@ def clean(lines, stages, participants=None):
         if fire not in FIRES:
             raise LineError('PROGRESSION_FIRE_UNKNOWN', 'fire', index)
         groups = int(_get(stages[source], 'groups') or 0)
-        if group is not None and not (1 <= group <= max(groups, 1)):
+        if group is not None and _get(stages[source], 'format') not in ('gsl', 'bracket_groups') \
+                and not (1 <= group <= max(groups, 1)):
             raise LineError('PROGRESSION_GROUP_UNKNOWN', 'group', index)
-        src_fmt = formats.get(_get(stages[source], 'format'))
-        tgt_fmt = formats.get(_get(stages[target], 'format'))
-        if src_fmt is None or tgt_fmt is None or tgt_fmt.key not in stage_settings.feeds_into(
-                src_fmt.key, _get(stages[source], 'settings')):
-            raise LineError('PROGRESSION_FORMAT_CANNOT_FOLLOW', 'target', index)
-        if side != 'any' and tgt_fmt.key != 'double_elimination':
-            raise LineError('PROGRESSION_LOSERS_SIDE_NEEDS_DOUBLE_ELIMINATION', 'side', index)
+        _check_follow(stages, source, target, side, index)
         out.append({'source': source, 'target': target, 'group': group,
                     'place_from': place_from, 'place_to': place_to, 'side': side,
                     'carry_points': bool(raw.get('carry_points')), 'fire': fire,
@@ -194,20 +230,87 @@ def clean(lines, stages, participants=None):
                 raise LineError('PROGRESSION_PLACE_TWICE', 'place_from', out.index(b))
 
     for index, line in enumerate(out):
-        size = inflow(out, stages, line['source'], participants)
-        groups = int(_get(stages[line['source']], 'groups') or 0)
-        if size is not None and line['place_to'] > size // max(groups, 1):
-            raise LineError('PROGRESSION_MORE_THAN_A_GROUP_HOLDS', 'place_to', index)
+        groups, size = _source_groups(out, stages, line['source'], participants)
+        if line['group'] is not None and groups is not None and line['group'] > groups:
+            raise LineError('PROGRESSION_GROUP_UNKNOWN', 'group', index)
+        if size is not None and groups is not None and line['place_to'] > size // groups:
+            raise LineError(
+                'PROGRESSION_MORE_THAN_A_GROUP_HOLDS', 'place_to', index,
+                message='A group holds %d and the link takes place %d.'
+                        % (size // groups, line['place_to']),
+                have=size // groups, need=line['place_to'])
 
     for target in sorted({l['target'] for l in out}):
-        fmt = formats.get(_get(stages[target], 'format'))
         reaching = inflow(out, stages, target, participants)
+        if reaching is None:
+            continue        # checked at the draw
         where = next(i for i, l in enumerate(out) if l['target'] == target)
-        if reaching < fmt.min_participants:
-            raise LineError('PROGRESSION_TARGET_TOO_FEW', 'place_to', where)
-        if fmt.max_participants and reaching > fmt.max_participants:
-            raise LineError('PROGRESSION_TARGET_TOO_MANY', 'place_to', where)
+        stage = stages[target]
+        for key in format_later.could_become(_get(stage, 'format'), _get(stage, 'settings')):
+            fmt = formats.get(key)
+            if reaching < fmt.min_participants:
+                raise LineError(
+                    'PROGRESSION_TARGET_TOO_FEW', 'place_to', where,
+                    message='%s needs at least %d entrants and the links send %d.'
+                            % (fmt.label, fmt.min_participants, reaching),
+                    have=reaching, need=fmt.min_participants)
+            if fmt.max_participants and reaching > fmt.max_participants:
+                raise LineError(
+                    'PROGRESSION_TARGET_TOO_MANY', 'place_to', where,
+                    message='%s takes at most %d entrants and the links send %d.'
+                            % (fmt.label, fmt.max_participants, reaching),
+                    have=reaching, need=fmt.max_participants)
     return out
+
+
+def _check_follow(stages, source, target, side, index):
+    """The target may follow the source. A stage still to be decided is held
+    to every format it could become; one with nothing offered yet is checked
+    when its format is chosen, by the same rule."""
+    from . import formats, format_later, stage_settings
+
+    ends = [_get(stages[i], 'format') for i in (source, target)]
+    if any(f != format_later.UNDECIDED and formats.get(f) is None for f in ends):
+        raise LineError('PROGRESSION_FORMAT_CANNOT_FOLLOW', 'target', index)
+    sources = format_later.could_become(ends[0], _get(stages[source], 'settings'))
+    targets = format_later.could_become(ends[1], _get(stages[target], 'settings'))
+    for key in sources:
+        # An option saved before it was refused, with nothing written for it,
+        # can never be settled, so it holds the plan to nothing.
+        if ends[0] == format_later.UNDECIDED and stage_settings.needs_settings(key):
+            continue
+        settings = (_get(stages[source], 'settings') if ends[0] != format_later.UNDECIDED
+                    else stage_settings.clean(key, {}))
+        feeds = stage_settings.feeds_into(key, settings)
+        if not feeds or any(t not in feeds for t in targets):
+            raise LineError('PROGRESSION_FORMAT_CANNOT_FOLLOW', 'target', index)
+    if side != 'any' and any(t != 'double_elimination' for t in targets):
+        raise LineError('PROGRESSION_LOSERS_SIDE_NEEDS_DOUBLE_ELIMINATION', 'side', index)
+
+
+def plan_lines(tournament, rows):
+    """The plan's own lines as `clean` reads them, `source` and `target` as
+    indices into `rows`: the stored ones, else the chain. Writes nothing."""
+    stored = list(lines_of(tournament))
+    if not stored:
+        return chain(rows)
+    at = {s.id: i for i, s in enumerate(rows)}
+    return [{'id': l.id, 'source': at[l.source_id], 'target': at[l.target_id], 'group': l.group,
+             'place_from': l.place_from, 'place_to': l.place_to, 'side': l.side,
+             'carry_points': l.carry_points, 'fire': l.fire, 'order': l.order}
+            for l in stored]
+
+
+def fed_ids(tournament):
+    """The stages whose field is not seeded by the organiser's choice: a link
+    sends into them, or people were placed straight into them. Writes nothing."""
+    from .models import Progression
+    rows = list(tournament.stages.all().order_by('order'))
+    fed = {rows[l['target']].id for l in plan_lines(tournament, rows)}
+    fed.update(Progression.objects.filter(target__tournament=tournament)
+               .values_list('target_id', flat=True))
+    fed.update(s.id for s in rows if s.direct_entrants)
+    return fed
 
 
 # ---------------------------------------------------------------------------
@@ -269,8 +372,9 @@ def rows_for(line, rows=None):
 
 def sending(line):
     """The rows this line would send now, in the order the stage it feeds
-    takes them: what the preview shows and what `fire` sends."""
-    return _by_record(line, rows_for(line))
+    takes them: what the preview shows and what `fire` sends. A side that
+    never turned up, or played nothing in its table, is not sent."""
+    return _by_record(line, [r for r in rows_for(line) if not r.get('absent')])
 
 
 def _by_record(line, rows):
@@ -311,7 +415,12 @@ def fire(line, user, order=None):
         raise stage_engine.StageEngineError('NOT_IN_THIS_STAGE', 'order')
     if order:
         allowed = set(line.source.entrants or [])
-        wanted = [int(i) for i in order]
+        try:
+            wanted = [int(i) for i in order]
+        except (TypeError, ValueError):
+            # ["abc"] or [null] was a 500 on both doors that send an order
+            # (review of inbox 705): a coded refusal instead.
+            raise stage_engine.StageEngineError('NOT_A_NUMBER', 'order')
         if any(i not in allowed for i in wanted):
             raise stage_engine.StageEngineError('NOT_IN_THIS_STAGE', 'order')
         if len(set(wanted)) != len(wanted):
@@ -364,8 +473,9 @@ def clear(stage):
     stage.outgoing.update(sent=[], fired_at=None)
 
 
-def pull(line, user):
-    """The organiser sends a line that waits to be pressed."""
+def pull(line, user, order=None):
+    """The organiser sends a line that waits to be pressed, in `order` when
+    they placed its people by hand (inbox 705)."""
     from . import stage_engine
     source = line.source
     if line.fired_at is not None:
@@ -377,7 +487,7 @@ def pull(line, user):
         return stage_engine.fill_targets(user, [line])
     if not stage_engine.stage_finished(source):
         raise stage_engine.StageEngineError('STAGE_NOT_FINISHED', open=stage_engine.open_count(source))
-    fire(line, user)
+    fire(line, user, order or None)
     return stage_engine.after_fire(source, user, [line])
 
 
