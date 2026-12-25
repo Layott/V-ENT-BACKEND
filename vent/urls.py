@@ -51,6 +51,7 @@ urlpatterns = [
     path("s/<str:token>/", short_link_views.resolve_short_link,
          name="resolve_short_link"),
     # What a browser source reads. Public by token: OBS cannot sign in.
+    path("studio/kinds/", studio_views.catalogue, name="studio_kinds"),
     path("studio/<str:token>/feed/", studio_views.feed, name="studio_feed"),
     # The run of show, at its share address. Root-mounted and short because
     # it is sent to a crew in a message and read on a phone, and public by

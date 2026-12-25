@@ -18,14 +18,17 @@ A level score in a knockout needs a decider. In football that is a penalty
 shoot-out, recorded as its own score beside the goals, because "2-2, won 4-3 on
 penalties" is two facts and writing 3-2 would be a lie about the goals.
 """
+import json
 from dataclasses import dataclass
 
 
 class ResultError(ValueError):
-    def __init__(self, code, field=None):
+    def __init__(self, code, field=None, message=None, **extra):
         super().__init__(code)
         self.code = code
         self.field = field
+        self.message = message
+        self.extra = extra
 
 
 @dataclass
@@ -72,6 +75,14 @@ def _clean_games(raw, best_of, legs):
     """Per-game or per-leg scores, or [] when only the headline was sent."""
     if raw in (None, '', []):
         return []
+    if isinstance(raw, str):
+        # A result sent with a picture is a form, and a form holds only text.
+        try:
+            raw = json.loads(raw[:4000])
+        except ValueError:
+            raise ResultError('NOT_A_LIST', 'games')
+        if raw == []:
+            return []
     if not isinstance(raw, list):
         raise ResultError('NOT_A_LIST', 'games')
     ceiling = max(best_of or 1, legs or 1)
@@ -99,6 +110,10 @@ def decide(match, score_p1, score_p2, *, penalties_p1=None, penalties_p2=None,
     """
     from . import stage_settings
 
+    if neither_recorded(match):
+        # A result over it would leave the walkovers it caused standing.
+        raise ResultError('NEITHER_RECORDED', message=(
+            'This match is recorded as neither side turned up. Take that off first.'))
     if match.participant_1_id is None or match.participant_2_id is None:
         raise ResultError('PARTICIPANTS_NOT_SET')
 
@@ -214,16 +229,20 @@ def _still_free_to_change(match, winner):
     # tournament) can still change: its final places follow (`apply`).
     closed = stage is not None and stage.status == 'complete' and bracket_edit.sent_on(stage)
     new_winner_id = winner.id if winner is not None else None
+    def refuse_closed():
+        code, message, data = bracket_edit.closed_stage(stage)
+        raise ResultError(code, message=message, **data)
+
     if (match.winner_id or None) == new_winner_id:
         # A corrected score, same outcome. Harmless in a knockout; in a table
         # the goals ARE the standings, and a closed stage's table has been
         # read and its qualifiers or final places set from it.
         if closed and (stage_settings.is_table(stage.format)
                        or stage.format in ('swiss', 'gsl', 'bracket_groups')):
-            raise ResultError('STAGE_CLOSED')
+            refuse_closed()
         return
-    later = [pk for pk in (match.winner_to_match_id, match.loser_to_match_id) if pk]
-    if later and BracketMatch.objects.filter(pk__in=later, status__in=PLAYED_STATUSES).exists():
+    # Through the walkovers too: a match settled by one passed the old winner on.
+    if bracket_edit.built_on(match, lock=False):
         raise ResultError('NEXT_MATCH_ALREADY_PLAYED')
     if (stage is not None and stage.format == 'swiss'
             and stage.matches.filter(round_number__gt=match.round_number).exists()):
@@ -239,7 +258,296 @@ def _still_free_to_change(match, winner):
         # A reseeded round is paired from the whole round before (P3 W1).
         raise ResultError('NEXT_MATCH_ALREADY_PLAYED')
     if closed:
-        raise ResultError('STAGE_CLOSED')
+        refuse_closed()
+
+
+# ---------------------------------------------------------------------------
+# Who records a result
+# ---------------------------------------------------------------------------
+
+def players_report(tournament):
+    """Whether the two sides report and confirm results themselves. Every door
+    and every screen asks this: the report and confirm endpoints, the next
+    actions and the match detail."""
+    return tournament.score_confirmation_mode != 'organizer_only'
+
+
+def screenshot_required(tournament):
+    """The tournament's mode, or the `require_screenshot` option the wizard
+    saves, which nothing read before 27 September 2026."""
+    if tournament.score_confirmation_mode == 'screenshot_required':
+        return True
+    from . import options as tournament_options
+    return bool(tournament_options.clean(tournament.options).get('require_screenshot'))
+
+
+# ---------------------------------------------------------------------------
+# Neither side turned up
+# ---------------------------------------------------------------------------
+
+#: `BracketMatch.forfeit_reason` of a match neither side came to. The match is
+#: a 'bye' with no winner: nobody goes through, and whoever was waiting for
+#: its winner gets a walkover.
+BOTH_NO_SHOW = 'both_no_show'
+
+
+def neither_recorded(match):
+    return match.status == 'bye' and match.forfeit_reason == BOTH_NO_SHOW
+
+
+def recorded(match):
+    """Whether somebody's result or decision stands on `match`. A walkover the
+    bracket settled by itself is not one: it is undone with what caused it."""
+    from .match_slots import PLAYED
+    return match.status in PLAYED or neither_recorded(match)
+
+
+def _by_table(match):
+    from . import stage_settings
+    from .services.bracket import decided_by_table, normalize_bracket_type
+    if match.stage_id:
+        return stage_settings.is_table(match.stage.format) or match.stage.format == 'swiss'
+    key = normalize_bracket_type(match.tournament.bracket_type)
+    return decided_by_table(key) or key == 'swiss'
+
+
+def decides_first(match):
+    """Whether winning `match` is winning first place: the final (the last
+    stepladder or page playoff match, a custom bracket's deciding match), or a
+    grand final that only its own replay can come after."""
+    from .services import advance
+    if _by_table(match):
+        return False
+    if match.is_final or match.winner_place == 1:
+        return True
+    if match.bracket_side != 'grand_final' or not match.winner_to_match_id:
+        return False
+    after = match.winner_to_match
+    return (after.bracket_side == 'grand_final' and advance._is_replay(match, after)
+            and decides_first(after))
+
+
+def reaches_from_neither(matches):
+    """Ids of the matches somebody "neither" emptied: the neither matches and
+    everything their winner and loser would have gone on into."""
+    by_id = {m.id: m for m in matches}
+    queue = [m for m in matches if neither_recorded(m)]
+    out = {m.id for m in queue}
+    while queue:
+        here = queue.pop()
+        for target in (here.winner_to_match_id, here.loser_to_match_id):
+            if target in by_id and target not in out:
+                out.add(target)
+                queue.append(by_id[target])
+    return out
+
+
+def never_came(matches):
+    """Registration ids of the sides of a knockout's neither matches: they
+    finish with no place. A table counts such a match for nobody instead."""
+    return {pid for m in matches if neither_recorded(m) and not _by_table(m)
+            for pid in (m.participant_1_id, m.participant_2_id) if pid}
+
+
+def only_reads(match, user):
+    """Whether `user` plays for a side of `match` and does not run the
+    tournament: they never settle that side's dispute, captain or not."""
+    from .access import may_manage
+    return match.side_of(user) is not None and not may_manage(user, match.tournament)
+
+
+def neither_refusal(match, now=None):
+    """(code, sentence) when "neither turned up" cannot be recorded on `match`,
+    else None."""
+    from django.utils import timezone
+    from . import bracket_edit, stage_engine
+
+    lifecycle = bracket_edit.lifecycle_refusal(match.tournament)
+    if lifecycle:
+        return lifecycle, bracket_edit.SENTENCES[lifecycle]
+    if match.status != 'scheduled':
+        return 'MATCH_NOT_OPEN', 'This match already has a result or one is waiting.'
+    if not (match.participant_1_id and match.participant_2_id):
+        return 'SIDES_NOT_KNOWN', 'Both sides must be known first.'
+    if decides_first(match):
+        return ('NEITHER_ON_FINAL',
+                'This match decides first place, and nobody can be placed by a match nobody '
+                'played. Record who won, or disqualify a side.')
+    fmt = match.stage.format if match.stage_id else match.tournament.bracket_type
+    from .services.bracket import normalize_bracket_type
+    if normalize_bracket_type(fmt) == 'winner_stays_on':
+        return ('NEITHER_NOT_FOR_THIS_FORMAT',
+                'Winner stays on needs a winner to go on. Record who stays.')
+    now = now or timezone.now()
+    if match.check_in_deadline and match.check_in_deadline > now:
+        return 'CHECK_IN_STILL_OPEN', 'Check-in is still open. Wait for it to close.'
+    if stage_engine.on_time(match, 1) or stage_engine.on_time(match, 2):
+        return ('SIDE_CHECKED_IN',
+                'One side checked in. Record the result for the side that turned up.')
+    return None
+
+
+def record_neither(match, user):
+    """Close a locked match neither side came to, without inventing a score."""
+    from django.utils import timezone
+
+    refusal = neither_refusal(match)
+    if refusal:
+        raise ResultError(refusal[0], message=refusal[1])
+    now = timezone.now()
+    match.status = 'bye'
+    match.winner = None
+    match.forfeit_reason = BOTH_NO_SHOW
+    match.completed_at = now
+    match.recorded_by = user
+    match.recorded_at = now
+    # Saving to a terminal status fires the cascade.
+    match.save(update_fields=['status', 'winner', 'forfeit_reason', 'completed_at',
+                              'recorded_by', 'recorded_at'])
+    _settle_open_disputes(match, user, now)
+    return match
+
+
+# ---------------------------------------------------------------------------
+# Disputes
+# ---------------------------------------------------------------------------
+
+OPEN_DISPUTE = ('open', 'under_review')
+RULINGS = {'upheld': 'resolved', 'dismissed': 'dismissed'}
+
+
+def _safe_link(value):
+    from django.conf import settings
+    return isinstance(value, str) and value.startswith(
+        ('http://', 'https://', settings.MEDIA_URL))
+
+
+def dispute_row(dispute):
+    """One dispute as the people who may read it see it: the organiser's side
+    and the two sides of the match. The door decides who that is."""
+    match = dispute.match
+    return {
+        'dispute_id': dispute.id,
+        'status': dispute.status,
+        'raised_by': dispute.raised_by.username,
+        'side': match.side_of(dispute.raised_by) if match is not None else None,
+        'description': dispute.description,
+        'evidence': [v for v in (dispute.evidence or []) if _safe_link(v)],
+        'created_at': dispute.created_at,
+        'resolution_note': dispute.resolution_note,
+        'resolved_at': dispute.resolved_at,
+    }
+
+
+def rule_on_dispute(dispute, status, note, user):
+    """Close a dispute ('resolved' upholds it, 'dismissed' throws it out) and
+    move a match it was holding. A match that is 'disputed' and has no other
+    open dispute goes on: thrown out, the reported score stands; upheld, or
+    with no report to stand, it goes back to be played or entered again. A
+    completed match keeps its result: correcting it is the result door.
+
+    ResultError DISPUTE_SETTLED when somebody else settled it first."""
+    from django.db import transaction
+    from django.utils import timezone
+    from . import bracket_edit
+    from .models import BracketMatch
+
+    with transaction.atomic():
+        # Read again under a lock: two people ruling at once settle it once.
+        held = type(dispute).objects.select_for_update().get(pk=dispute.pk)
+        if held.status not in OPEN_DISPUTE:
+            raise ResultError('DISPUTE_SETTLED', message='This dispute is already settled.')
+        dispute.status = status
+        dispute.resolution_note = note
+        dispute.resolved_at = timezone.now()
+        dispute.save(update_fields=['status', 'resolution_note', 'resolved_at'])
+        if dispute.match_id is None:
+            return dispute
+        match = BracketMatch.objects.select_for_update().get(pk=dispute.match_id)
+        announce_ruling(match, [dispute], 'upheld' if status == 'resolved' else 'dismissed',
+                        user, note)
+        if match.status != 'disputed' or match.disputes.filter(status__in=OPEN_DISPUTE).exists():
+            return dispute
+        submission = (match.score_submissions
+                      .filter(confirmed=False, superseded_by__isnull=True)
+                      .order_by('-submitted_at').first())
+        if status == 'dismissed' and submission is not None:
+            try:
+                decision = decide(
+                    match, submission.score_p1, submission.score_p2,
+                    penalties_p1=submission.penalties_p1,
+                    penalties_p2=submission.penalties_p2, games=submission.games)
+            except ResultError:
+                pass                       # the report cannot stand: play it again
+            else:
+                apply(match, decision, recorded_by=user)
+                submission.confirmed = True
+                submission.confirmed_by = user
+                submission.confirmed_at = timezone.now()
+                submission.save(update_fields=['confirmed', 'confirmed_by', 'confirmed_at'])
+                return dispute
+        if status == 'dismissed' and submission is None:
+            # Thrown out with nothing reported: the match stands as it was, its
+            # check-ins, its deadline and its live score with it. Clearing them
+            # let the side that never came dispute its way out of the forfeit.
+            match.status = 'in_progress' if match.score_p1 or match.score_p2 else 'scheduled'
+            match.save(update_fields=['status'])
+            return dispute
+        try:
+            bracket_edit.reopen(match, user)
+        except bracket_edit.EditError:
+            # Something is built on it: it stays for the result door.
+            pass
+    return dispute
+
+
+def announce_ruling(match, disputes, ruling, user, note=''):
+    """Tell both sides how a dispute on their match ended, and keep in the
+    bracket's history who ruled. Every way of ruling calls it."""
+    from vent_auth.views_notifications import create_notification
+    from .models import BracketEdit
+
+    BracketEdit.objects.create(
+        tournament=match.tournament, stage=match.stage if match.stage_id else None,
+        user=user, kind='dispute',
+        detail={'match': match.id, 'ruling': ruling, 'disputes': [d.id for d in disputes],
+                'note': note or ''})
+    raisers = {d.raised_by_id for d in disputes}
+    people = set(raisers)
+    for side in (match.participant_1, match.participant_2):
+        person = side.acting_user if side is not None else None
+        if person is not None:
+            people.add(person.user_id)
+    people.discard(getattr(user, 'user_id', None))
+    for person in sorted(people):
+        create_notification(
+            person, 'dispute',
+            ('Your dispute was %s' if person in raisers
+             else 'A dispute on your match was %s') % ruling,
+            body=match.tournament.tournament_title, link='/disputes',
+            metadata={'dispute_id': disputes[0].id, 'match_id': match.id})
+
+
+def standing_against(match, decision):
+    """The result already on `match` when `decision` says something else, else
+    None: what somebody about to write over it has to be shown first."""
+    if match.status != 'completed':
+        return None
+    winner = decision.winner.id if decision.winner is not None else None
+    now = (match.score_p1, match.score_p2, match.penalties_p1, match.penalties_p2,
+           match.winner_id, match.games or [])
+    if now == (decision.score_p1, decision.score_p2, decision.penalties_p1,
+               decision.penalties_p2, winner, decision.games or []):
+        return None
+    from .match_shape import names
+    return {
+        'result': describe(match),
+        'score': [match.score_p1, match.score_p2],
+        'penalties': [match.penalties_p1, match.penalties_p2],
+        'winner': names(match.winner)[0] if match.winner_id else '',
+        # Nobody running it entered it: the two sides agreed it.
+        'by_players': match.recorded_by_id is None,
+    }
 
 
 def apply(match, decision, *, recorded_by=None, forfeit_reason=''):
@@ -250,6 +558,14 @@ def apply(match, decision, *, recorded_by=None, forfeit_reason=''):
     from django.utils import timezone
 
     now = timezone.now()
+    was_finished = match.tournament.completed_at is not None
+    was_open = _open_ids(match.tournament) if was_finished else set()
+    new_winner = decision.winner.id if decision.winner is not None else None
+    if match.winner_id and match.winner_id != new_winner:
+        # The old winner comes back out of everything after this match, the
+        # walkovers too; saving sends the new one on.
+        from . import bracket_edit
+        bracket_edit.withdraw(match)
     match.score_p1 = decision.score_p1
     match.score_p2 = decision.score_p2
     match.penalties_p1 = decision.penalties_p1
@@ -270,12 +586,25 @@ def apply(match, decision, *, recorded_by=None, forfeit_reason=''):
     # closed a stage must come before "finished" in the list (walk, 17 Oct).
     from . import happenings
     happenings.result(match)
-    was_finished = match.tournament.completed_at is not None
     match.save(update_fields=fields)
     _settle_open_disputes(match, recorded_by, now)
     if was_finished:
-        _refresh_final_places(match.tournament)
+        if _open_ids(match.tournament) - was_open:
+            # The correction put a match back to be played (a grand final's
+            # reset): nothing is decided until it is, so nobody holds a place.
+            from . import bracket_edit
+            match.tournament.refresh_from_db(fields=['completed_at', 'status'])
+            bracket_edit.reopen_finished(match.tournament, match.stage if match.stage_id else None)
+        else:
+            _refresh_final_places(match.tournament)
     return match
+
+
+def _open_ids(tournament):
+    """Ids of the matches still to be settled."""
+    from .services.advance import NON_TERMINAL_STATUSES
+    return set(tournament.bracket_matches.filter(status__in=NON_TERMINAL_STATUSES)
+               .values_list('id', flat=True))
 
 
 def confirm_report(match, submission, *, confirmed_by=None, automatic=False):
@@ -341,10 +670,10 @@ def _settle_open_disputes(match, recorded_by, now):
     decision; leaving the dispute open kept it in the admin queue for good
     (second bracket walk, 28 September 2026). A player confirming their own
     match settles nothing here: that is not a ruling on anybody's dispute."""
-    if recorded_by is None or match.participant_owned_by(recorded_by) is not None:
+    if recorded_by is None or only_reads(match, recorded_by):
         return
     from .models import TournamentDispute
-    TournamentDispute.objects.filter(match=match, status__in=('open', 'under_review')).update(
+    TournamentDispute.objects.filter(match=match, status__in=OPEN_DISPUTE).update(
         status='resolved', resolved_at=now,
         resolution_note='Settled by the result %s recorded: %s.' % (
             recorded_by.username, describe(match)))

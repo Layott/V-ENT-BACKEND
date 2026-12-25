@@ -1,4 +1,5 @@
 from django.db import models
+from vent_auth.deletion import CASCADE_IN_ORDER
 from django.contrib.auth.models import AbstractUser
 from .premium import PremiumMixin
 from django.core.exceptions import ValidationError
@@ -1310,15 +1311,15 @@ class Transaction(models.Model):
     # keeps working, and nothing has to be migrated. The constraint below is
     # what stops this becoming three half-filled columns.
     wallet = models.ForeignKey(
-        UserWallet, related_name='transactions', on_delete=models.CASCADE,
+        UserWallet, related_name='transactions', on_delete=CASCADE_IN_ORDER,
         null=True, blank=True,
     )
     team_wallet = models.ForeignKey(
-        'TeamWallet', related_name='transactions', on_delete=models.CASCADE,
+        'TeamWallet', related_name='transactions', on_delete=CASCADE_IN_ORDER,
         null=True, blank=True,
     )
     org_wallet = models.ForeignKey(
-        'OrgWallet', related_name='transactions', on_delete=models.CASCADE,
+        'OrgWallet', related_name='transactions', on_delete=CASCADE_IN_ORDER,
         null=True, blank=True,
     )
     type = models.CharField(max_length=20, choices=TYPE_CHOICES)

@@ -30,6 +30,7 @@ from vent_auth import placeholders
 from vent_auth.models import Users
 
 from . import stage_engine, stage_settings
+from . import overlay_looks, production_kit
 from .duplicate import TITLE_LIMIT, duplicate
 from .models import (
     StudioAsset, Tournament, TournamentOverlay, TournamentRegistration, TournamentStage,
@@ -125,13 +126,22 @@ def make(source, *, players=32, title=None, dry_run=False, out=None):
 
         stage_engine.draw(stages[0], source.tournament_creator)
 
+        # Assets first: the looks and kit name them by id, and the copies
+        # have their own.
+        asset_ids = {}
+        for asset in assets:
+            new_asset = _copy_simple(asset, tournament=copy, event=None)
+            new_asset.save()
+            asset_ids[asset.pk] = new_asset.pk
         made_overlays = []
         for overlay in overlays:
             new = _copy_simple(overlay, tournament=copy, event=None)
+            new.looks = overlay_looks.remap_assets(overlay.looks or {}, asset_ids)
             new.save()
             made_overlays.append(new)
-        for asset in assets:
-            _copy_simple(asset, tournament=copy, event=None).save()
+        kit = production_kit.row_of(source)
+        if kit is not None and kit.data:
+            production_kit.save(copy, production_kit.remap_assets(kit.data, asset_ids))
 
     return {'tournament': copy, 'overlays': made_overlays, 'players': players,
             'stages': stages, 'assets': len(assets)}

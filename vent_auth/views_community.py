@@ -1054,7 +1054,7 @@ def _conversation_by_key(key):
     convo = (Conversation.objects
              .select_related('user_a', 'user_b')
              .filter(slug=str(key)).first())
-    if convo is None and str(key).isdigit():
+    if convo is None and str(key).isdecimal():
         convo = (Conversation.objects
                  .select_related('user_a', 'user_b')
                  .filter(id=int(key)).first())

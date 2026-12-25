@@ -711,7 +711,7 @@ def edit_event(request, event_id):
             event.game = None
         else:
             game = (Games.objects.filter(game_id=raw).first()
-                    if str(raw).isdigit()
+                    if str(raw).isdecimal()
                     else Games.objects.filter(game_title__iexact=str(raw).strip()).first())
             if game is None:
                 return _error('That game is not one we know.', 'GAME_NOT_FOUND',
@@ -730,7 +730,7 @@ def edit_event(request, event_id):
             event.series = None
         else:
             series = (GameSeries.objects.filter(series_id=raw, game=event.game).first()
-                      if str(raw).isdigit() and event.game is not None else None)
+                      if str(raw).isdecimal() and event.game is not None else None)
             if series is None:
                 return _error('That edition is not one of this game.',
                               'SERIES_NOT_OF_GAME', status.HTTP_400_BAD_REQUEST)

@@ -107,12 +107,18 @@ class EditTournamentTests(TestCase):
         self.assertEqual(self.t.tournament_title, 'Edit Probe Cup')
 
     def test_an_empty_number_is_left_alone_rather_than_zeroed(self):
-        """Clearing a cap is a different request from not touching it, and a
-        form that sends every field would otherwise zero them."""
+        """A form that sends every field would otherwise zero them. Places are
+        the exception (inbox 720): sent blank they are cleared, meaning no limit."""
+        self.t.entry_fee_price = 5
+        self.t.save(update_fields=['entry_fee_price'])
+        res = self.edit({'entry_fee_price': ''})
+        self.assertEqual(res.status_code, 200, res.content)
+        self.t.refresh_from_db()
+        self.assertEqual((self.t.entry_fee_price, self.t.max_number_of_teams), (5, 16))
         res = self.edit({'max_number_of_teams': ''})
         self.assertEqual(res.status_code, 200, res.content)
         self.t.refresh_from_db()
-        self.assertEqual(self.t.max_number_of_teams, 16)
+        self.assertIsNone(self.t.max_number_of_teams)
 
     # -------------------------------------------------------------- ordering
 

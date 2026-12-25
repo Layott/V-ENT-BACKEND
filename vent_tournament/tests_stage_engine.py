@@ -516,7 +516,7 @@ class ClubSideTests(TestCase):
 
     def test_a_stranger_sees_neither(self):
         res = self.client_for(self.stranger).get('/tournament/match/%s/' % self.match.pk)
-        self.assertEqual(res.status_code, 403)
+        self.assertEqual(res.status_code, 404)
         data = self.client_for(self.stranger).get(
             '/tournament/get-tournament-brackets/%s/' % self.t.slug).json()['data']
         row = next(m for r in data['rounds'] for m in r['matches'] if m['match_id'] == self.match.pk)

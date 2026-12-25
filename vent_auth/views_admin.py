@@ -369,7 +369,7 @@ def _admin_user(key):
     on a name that exists.
     """
     key = str(key)
-    if key.isdigit():
+    if key.isdecimal():
         found = Users.objects.filter(user_id=int(key)).first()
         if found:
             return found
@@ -926,10 +926,14 @@ def admin_resolve_dispute(request, tournament_id):
         )
 
     dispute = get_object_or_404(TournamentDispute, id=dispute_id, tournament_id=tournament_id)
-    dispute.status = resolution
-    dispute.resolution_note = note
-    dispute.resolved_at = timezone.now()
-    dispute.save(update_fields=['status', 'resolution_note', 'resolved_at'])
+    # The organiser's door and this one close a dispute the same way, so a
+    # match the dispute was holding does not stay 'disputed' for ever.
+    from vent_tournament.results import ResultError, rule_on_dispute
+    try:
+        rule_on_dispute(dispute, resolution, note, admin)
+    except ResultError as exc:
+        return Response({'status': 'error', 'code': exc.code, 'message': exc.message},
+                        status=status.HTTP_409_CONFLICT)
 
     _log_action(admin, 'resolve_dispute', 'TournamentDispute', dispute_id,
                 reason=note, metadata={'resolution': resolution})
@@ -1001,35 +1005,28 @@ def admin_cancel_tournament(request, tournament_id):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    # Refund entry fees for all confirmed paid registrations.
+    # Refund entry fees for everybody still in, waiting for an answer or not.
     # Whole cancel + refund must be atomic (F2): either every refund lands or
     # none do. Each wallet row is locked before crediting (F12).
     refunded = 0
     entry_fee_coins = int(float(tournament.entry_fee_price))
     with transaction.atomic():
         if entry_fee_coins > 0:
-            from vent_event import ledger as money_ledger
             from vent_tournament.services import wallet as wallet_service
             paid_regs = list(
                 tournament.registrations
                 .select_for_update()
-                .filter(status='confirmed', entry_fee_paid=True)
+                .filter(status__in=('pending', 'confirmed'), entry_fee_paid=True)
                 .select_related('user', 'team')
             )
             # A team entry is paid by its owner and refunded to them; this
             # used to skip every registration with no user on it.
             locked_wallets = wallet_service.lock_wallets_for_registrations(paid_regs)
             for reg in paid_regs:
-                wallet = wallet_service.wallet_for_registration(reg, locked_wallets)
-                if wallet is None:
-                    continue
-                _reversed, paid = money_ledger.reverse_entry(reg, 'Tournament cancelled by an admin')
-                refund = paid if paid is not None else entry_fee_coins
-                wallet_service.credit(
-                    wallet, refund, tx_type='refund',
-                    description=f'Refund - cancelled tournament: {tournament.tournament_title}',
-                    tournament=tournament)
-                refunded += 1
+                if wallet_service.refund_entry(
+                        reg, locked_wallets, reason='Tournament cancelled by an admin',
+                        description=f'Refund - cancelled tournament: {tournament.tournament_title}'):
+                    refunded += 1
 
             tournament.registrations.update(status='withdrawn')
 
@@ -1509,8 +1506,8 @@ def _audit_log_queryset(request):
     # Actor (accept `actor` / FE's `admin_username` / `admin`; ids or usernames)
     actors = _audit_multi(request, ['actor', 'admin_username', 'admin'])
     if actors:
-        ids = [a for a in actors if a.isdigit()]
-        names = [a for a in actors if not a.isdigit()]
+        ids = [a for a in actors if a.isdecimal()]
+        names = [a for a in actors if not a.isdecimal()]
         cond = Q()
         if ids:
             cond |= Q(admin__user_id__in=ids)

@@ -42,6 +42,7 @@ class TakeItAllBackTests(TestCase):
         data = res.json()['data']
         self.assertTrue(data['cascade'])
         taken = data['results_taken']
+        self.assertTrue(any(r['is_final'] for r in taken) or all('is_final' in r for r in taken))
         self.assertEqual([r['match'] for r in taken], [self.semis[0].id, self.final.id])
         self.assertEqual(taken[0]['score'], [2, 0])
         self.assertTrue(taken[0]['winner'])

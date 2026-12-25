@@ -55,7 +55,7 @@ def resolve(value, user):
         return None, None
 
     org = None
-    if raw.isdigit():
+    if raw.isdecimal():
         org = Organization.objects.filter(org_id=int(raw)).first()
     if org is None:
         org = Organization.objects.filter(slug=raw).first()

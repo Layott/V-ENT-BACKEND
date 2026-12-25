@@ -159,6 +159,33 @@ def may_record_results(user, tournament):
     return may(user, tournament, 'report')
 
 
+def match_for(match_id, user, matches):
+    """The match when `user` plays in it or helps run its tournament, else None.
+
+    A match that is not there and one that is nothing to do with them give the
+    same None, and every door answers it with one MATCH_NOT_FOUND, so ids
+    cannot be walked to learn which exist (R88)."""
+    match = matches.filter(pk=match_id).first()
+    if match is None or (match.side_of(user) is None
+                         and role_of(user, match.tournament) is None):
+        return None
+    return match
+
+
+def places_of(user, tournament):
+    """Every place `user` is part of here, whatever its status: their own, a
+    club's they own or play for, a squad's. The same people as
+    `TournamentRegistration.plays_for`, asked in one query instead of one per
+    entrant."""
+    from django.db.models import Q
+    return (tournament.registrations.filter(
+        Q(user_id=user.user_id)
+        | Q(team__team_owner_id=user.user_id)
+        | Q(team__teammembers__user_id=user.user_id)
+        | Q(squad__members__user_id=user.user_id))
+        .select_related('user', 'team', 'squad').order_by('pk').distinct())
+
+
 def plays_in(user, tournament):
     """Whether `user` plays in this tournament: a place of their own, or a place
     for a team, club or squad they are part of (`plays_for`). A withdrawn or
@@ -171,18 +198,47 @@ def plays_in(user, tournament):
     """
     if user is None or tournament is None:
         return False
-    places = tournament.registrations.exclude(status__in=('withdrawn', 'disqualified'))
-    if places.filter(user_id=user.user_id).exists():
-        return True
-    return any(reg.plays_for(user) for reg in places.exclude(user_id=user.user_id)
-               .select_related('team', 'squad', 'user'))
+    return places_of(user, tournament).exclude(status__in=tournament.registrations.model.GONE).exists()
+
+
+def my_entry(user, tournament):
+    """The place `user` plays under here, whether or not they act for it, or
+    None. A squad or club member who is not the captain is in too."""
+    if user is None or tournament is None:
+        return None
+    from .match_shape import names
+    reg = places_of(user, tournament).exclude(status__in=tournament.registrations.model.GONE).first()
+    if reg is None:
+        return None
+    actor = reg.acting_user
+    return {'registration_id': reg.id, 'type': reg.entrant_kind,
+            'name': names(reg)[0], 'status': reg.status,
+            # Whether they are the one who reports, confirms and checks in.
+            'you_act': actor is not None and actor.user_id == user.user_id}
+
+
+def place_ended(user, tournament):
+    """Why somebody who had a place here no longer has one, or None: the page
+    says it and offers no Register, which the door would refuse.
+    'not_accepted' (the organiser declined the entry) or 'place_given_up' (a
+    qualifier's place, declined by them or taken back)."""
+    if user is None or tournament.status == 'cancelled':
+        return None
+    places = list(places_of(user, tournament))
+    if not places or any(r.status not in ('withdrawn', 'declined') for r in places):
+        return None
+    return 'place_given_up' if any(r.qualified_via_id for r in places) else 'not_accepted'
 
 
 def access_payload(user, tournament):
     """What the interface renders from. 200 for everybody; false for a stranger."""
     role = role_of(user, tournament)
     held = permissions_of(user, tournament)
+    from .bracket_edit import cancel_refusal
+    refusal = cancel_refusal(tournament) if role == 'organiser' else None
     return {
+        # Sent to the organiser only when Cancel and refund would be refused.
+        **({'cancel_refusal': refusal} if refusal else {}),
         'role': role,
         'can_manage': role in ('organiser', 'admin'),
         'can_record_results': 'report' in held,

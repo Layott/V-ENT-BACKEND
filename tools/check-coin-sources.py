@@ -46,7 +46,8 @@ ALLOWED = {
     ('vent_tournament/services/wallet.py', 'credit'): 'the transfer primitive: every caller is listed here too',
     ('vent_tournament/services/prizes.py', 'distribute'): 'a prize from the entry-fee pool or the organiser\'s own wallet',
     ('vent_tournament/views_bracket.py', 'cancel_tournament'): 'paid entry fees refunded',
-    ('vent_tournament/views_checkin.py', '_refund_no_show'): 'a paid entry fee refunded (organiser option)',
+    ('vent_tournament/views_checkin.py', 'close_check_in'): 'a paid entry fee refunded (organiser option)',
+    ('vent_tournament/views_access.py', 'registrations'): 'the fee of a declined entry given back',
     ('vent_auth/views_admin.py', 'admin_cancel_tournament'): 'paid entry fees refunded',
     ('vent_anime/money.py', '_move'): 'a reader\'s payment, less the fee, to the author',
     ('vent_marketplace/holds.py', 'release'): 'an escrowed payment released to the seller',
@@ -80,7 +81,7 @@ def sites_in(tree, rel):
                   and not _cannot_raise(node.value)):
                 # The seeder minted this way: `wallet.wallet_balance = 2500`.
                 found.append((rel, fn.name, node.lineno, 'wallet_balance ='))
-            elif (isinstance(node, ast.Call) and getattr(node.func, 'attr', '') == 'credit'
+            elif (isinstance(node, ast.Call) and getattr(node.func, 'attr', '') in ('credit', 'refund_entry')
                   and isinstance(node.func, ast.Attribute)):
                 found.append((rel, fn.name, node.lineno, '.credit('))
     # An inner function is walked twice (as itself and inside its parent);
@@ -107,6 +108,7 @@ def self_test():
     cases = [
         ('a balance written up in an unknown function', 'def gift(w):\n    w.wallet_balance += 5\n', 1),
         ('a credit call in an unknown function', 'def bonus(w):\n    svc.credit(w, 2, tx_type="prize")\n', 1),
+        ('an entry refunded from an unknown door', 'def kind(r):\n    svc.refund_entry(r, {})\n', 1),
         ('a balance assigned a number (the seeder)', 'def seed(w):\n    w.wallet_balance = 2500\n', 1),
         ('lowering by assignment is not a mint', 'def take(w, n):\n    w.wallet_balance = w.wallet_balance - n\n', 0),
         ('setting a balance to zero is not a mint', 'def clear(w):\n    w.wallet_balance = 0\n', 0),

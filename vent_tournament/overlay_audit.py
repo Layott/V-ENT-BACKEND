@@ -18,6 +18,7 @@ Each check below is something that has no error message of its own:
   an opaque background    BLACKS OUT THE STREAM, which is the worst of them
   the wrong stage size    the graphic sits in a corner, or is cut off
   an endless loop         only a NOTE: the owner wants graphics that keep moving
+  reduced motion asked    the graphic freezes on a PC with animations off
   no marks at all         a file that will never change (already covered)
 
 They are WARNINGS rather than refusals, deliberately. An organiser knows things
@@ -37,7 +38,9 @@ FONT_SRC = re.compile(r"""@font-face[^}]*?url\(\s*['"]?([^'")]+)['"]?""",
 CSS_URL = re.compile(r"""url\(\s*['"]?([^'")]+)['"]?\s*\)""", re.I)
 
 #: `<img src="...">`, and the lazy-loading spellings.
-IMG_SRC = re.compile(r"""<img[^>]+?(?:src|data-src)\s*=\s*['"]([^'"]+)['"]""",
+#: The lookbehind keeps the `src` at the end of `data-vent-src` out: that holds
+#: a name the runtime fills, not an address.
+IMG_SRC = re.compile(r"""<img[^>]+?(?<![\w-])(?:src|data-src)\s*=\s*['"]([^'"]+)['"]""",
                      re.I)
 
 #: A background on `html` or `body`. An overlay is composited over video.
@@ -51,6 +54,12 @@ STAGE_SIZE = re.compile(r"""(?:width|height)\s*:\s*(\d{3,5})px""", re.I)
 
 #: An animation that never stops.
 ENDLESS = re.compile(r"""animation[^;}]*?\binfinite\b""", re.I)
+
+#: A CSS or HTML comment, which switches nothing off.
+COMMENT = re.compile(r'/\*.*?\*/|<!--.*?-->', re.S)
+
+#: A rule or a script that asks whether the computer has animations turned off.
+REDUCED_MOTION = re.compile(r'prefers-reduced-motion', re.I)
 
 
 def _is_local(url):
@@ -123,7 +132,7 @@ def notes(markup):
         seen.add(src)
         # An `<img>` carrying data-vent-src has its address supplied at runtime.
         if marked and re.search(
-                r'<img[^>]*?%s[^>]*?data-vent-src' % re.escape(src), text, re.I):
+                r'<img(?=[^>]*\sdata-vent-src\s*=)[^>]*?%s' % re.escape(src), text, re.I):
             continue
         found.append(_note('picture_missing', WARNING,
             'This file loads a picture from "%s". There is no folder beside an '
@@ -158,6 +167,14 @@ def notes(markup):
             'Something in this file loops continuously. That suits a graphic '
             'that stays on air, and the preview replays it too.'))
 
+    # 6. An animation that the venue's computer can switch off. On 11 December
+    #    2026 a PC with Windows animations turned off froze a whole pack on air.
+    if REDUCED_MOTION.search(COMMENT.sub(' ', text)):
+        found.append(_note('reduced_motion', WARNING,
+            'This file switches its animation off when the computer has '
+            'animations turned off. Venue PCs often do, and the graphic would '
+            'freeze on air. Remove the prefers-reduced-motion rule.'))
+
     return found
 
 
@@ -175,15 +192,17 @@ def review(markup, known_fields):
     """
     from . import overlay_binding
 
-    binding, fields, warned = overlay_binding.inspect(markup)
+    text = markup if isinstance(markup, str) else markup.decode('utf-8', 'replace')
+    binding, fields, warned = overlay_binding.inspect(text)
     found = []
-    for position, sentence in enumerate(warned):
-        # `inspect` leads with the not-driven sentence when there is one. A file
-        # that defines `window.build` or reads `window.VENT` is driven, so it
-        # never gets that sentence at all.
-        code = 'not_driven' if (binding == overlay_binding.NONE and position == 0) \
-            else 'risky_code'
-        found.append(_note(code, WARNING, sentence))
+    # `inspect` leads with the not-driven sentence when there is one. A file
+    # that defines `window.build` or reads `window.VENT` is driven, so it never
+    # gets that sentence at all.
+    if binding == overlay_binding.NONE:
+        found.append(_note('not_driven', WARNING, warned[0]))
+    for what, reaches, advice in overlay_binding.risks(text):
+        found.append(_note('risky_code', WARNING if reaches else NOTE,
+                           advice or 'This file contains %s.' % what))
     unknown = overlay_binding.unknown_fields(fields, set(known_fields))
     if unknown:
         found.append(_note('unknown_names', WARNING,

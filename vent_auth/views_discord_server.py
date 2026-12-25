@@ -63,7 +63,7 @@ def _org_and_role(request, ref):
         return None, None, err
 
     org = (Organization.objects.filter(org_id=int(ref)).first()
-           if str(ref).isdigit()
+           if str(ref).isdecimal()
            else Organization.objects.filter(slug=str(ref)).first())
     if org is None:
         return None, None, Response(

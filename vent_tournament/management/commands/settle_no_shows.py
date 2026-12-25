@@ -30,7 +30,7 @@ class Command(BaseCommand):
                                           check_in_deadline__lte=now)
         if options['dry_run']:
             for m in due:
-                one_side = (m.checked_in_p1_at is None) != (m.checked_in_p2_at is None)
+                one_side = stage_engine.on_time(m, 1) != stage_engine.on_time(m, 2)
                 self.stdout.write('match %s: %s' % (
                     m.pk, 'would forfeit' if one_side else 'left for the organiser'))
             return
@@ -38,3 +38,5 @@ class Command(BaseCommand):
         confirmed = stage_engine.sweep_auto_confirms(now=now)
         self.stdout.write('%s settled, %s reports confirmed at %s' % (
             settled, confirmed, now.isoformat()))
+        # A challenge ladder ends on a date, so nothing but a sweep ends it.
+        self.stdout.write('%s ladders ended' % stage_engine.sweep_ended_ladders(now=now))

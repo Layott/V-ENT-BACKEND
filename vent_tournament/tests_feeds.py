@@ -383,6 +383,63 @@ class DeclineTests(TestCase):
         picked = TournamentRegistration.objects.get(qualified_via=line, user=fifth.user)
         self.assertIn(picked.id, [r['registration_id'] for r in line.sent])
 
+    def test_declining_a_drawn_place_nobody_takes_ends_the_match(self):
+        """B4 review 2: they stayed registered, kept the match and could
+        still send a result."""
+        from unittest import mock
+        from .access import place_ended
+        q, q_stage, finals, f_stage, line, creator = fired_pair(block_draw=False)
+        second = qualifier_reg(line, 2)
+        match = match_of(f_stage, second)
+        other = match.participant_2 if match.participant_1_id == second.id else match.participant_1
+        self.assertIsNotNone(match.participant_owned_by(second.user))
+        with mock.patch.object(feeds, 'next_placement', return_value=None), transaction.atomic():
+            feeds.decline(second, second.user)
+        match.refresh_from_db()
+        self.assertEqual((match.status, match.winner_id, match.forfeit_reason),
+                         ('completed', other.id, 'withdrawn'))
+        match = type(match).objects.get(pk=match.pk)
+        self.assertIsNone(match.participant_owned_by(second.user))
+        self.assertIsNone(match.side_of(second.user))
+        self.assertEqual(place_ended(second.user, finals), 'place_given_up')
+        page = client_for(second.user).get(
+            '/tournament/view-tournament/%s/' % (finals.slug or finals.pk)).json()['data']
+        self.assertEqual((page['is_registered'], page['place_ended'], page['place_refund_vc']),
+                         (False, 'place_given_up', 0))
+        self.assertEqual(client_for(second.user).post(
+            '/tournament/match/%s/report-score/' % match.pk,
+            {'score_p1': 3, 'score_p2': 0}, format='json').status_code // 100, 4)
+
+    def test_a_place_the_organiser_fills_keeps_its_match(self):
+        q, q_stage, finals, f_stage, line, creator = fired_pair(
+            on_decline='organiser', block_draw=False)
+        second = qualifier_reg(line, 2)
+        match = match_of(f_stage, second)
+        with transaction.atomic():
+            feeds.decline(second, second.user)
+        match.refresh_from_db()
+        self.assertEqual(match.status, 'scheduled')
+        line.refresh_from_db()
+        with transaction.atomic():
+            feeds.pick(line, ranked(q_stage, 5).id, creator)
+        match = type(match).objects.get(pk=match.pk)
+        self.assertNotIn(second.id, (match.participant_1_id, match.participant_2_id))
+        self.assertEqual(match.status, 'scheduled')
+
+    def test_an_opponent_who_arrives_later_has_the_match(self):
+        t, creator, regs = field(3)
+        stage = add_stage(t, 0, 'single_elimination', label='Knockout')
+        draw(stage, creator)
+        final = stage.matches.get(is_final=True)
+        waiting = final.participant_1 or final.participant_2
+        TournamentRegistration.objects.filter(pk=waiting.pk).update(status='declined')
+        semi = stage.matches.get(status='scheduled', round_number=1)
+        win(semi, semi.participant_1)
+        final.refresh_from_db()
+        t.refresh_from_db()
+        self.assertEqual((final.status, final.winner_id, t.status),
+                         ('completed', semi.participant_1_id, 'completed'))
+
     def test_a_pick_must_come_from_the_source_stage(self):
         q, q_stage, finals, f_stage, line, creator = fired_pair(on_decline='organiser')
         second = qualifier_reg(line, 2)

@@ -21,7 +21,7 @@ than one that does nothing.
 
 That is a two-minute edit on an existing design, it survives being opened in any
 editor, and it is exactly the kind of change a person can ask an assistant to
-make. `docs/OVERLAY-PROMPT.md` is the prompt.
+make. The prompt people copy is built in `views_overlays._prompt_for`.
 
 So an upload lands in one of three states, and this module says which:
 
@@ -35,6 +35,8 @@ An overlay that is silently static is discovered on air.
 """
 
 import re
+
+from . import overlay_vocabulary
 
 MARKED = 'marked'
 SCRIPTED = 'scripted'
@@ -62,14 +64,29 @@ def is_scripted(text):
     """Whether the file drives itself through the runtime's scripted route."""
     return bool(_BUILD.search(text) or _READS.search(text))
 
-#: Things that must not be in a file served from our own domain.
+#: Things that must not be in a file served from our own domain:
+#: `(pattern, what it is, whether it can reach an account, what an organiser is
+#: told)`. The last part is None for the ones that cannot, and only those that
+#: can are a warning: a note asking nothing of anybody is not shown (P6).
 _DANGER = [
-    (re.compile(r'<\s*iframe', re.I), 'an iframe'),
-    (re.compile(r'\bdocument\.cookie\b', re.I), 'a read of document.cookie'),
-    (re.compile(r'\blocalStorage\b', re.I), 'localStorage'),
-    (re.compile(r'\bnavigator\.credentials\b', re.I), 'the credentials API'),
-    (re.compile(r'\bXMLHttpRequest\b|\bfetch\s*\(', re.I), 'its own network calls'),
+    (re.compile(r'<\s*iframe', re.I), 'an iframe', False, None),
+    (re.compile(r'\bdocument\.cookie\b', re.I), 'a read of document.cookie', True,
+     'This file reads the browser\'s sign-in cookies. If you did not make it, '
+     'open it only from somebody you trust, or take the file off.'),
+    (re.compile(r'\blocalStorage\b', re.I), 'localStorage', False, None),
+    (re.compile(r'\bnavigator\.credentials\b', re.I), 'the credentials API', True,
+     'This file asks the browser for saved passwords. If you did not make it, '
+     'take it off and ask who did.'),
+    (re.compile(r'\bXMLHttpRequest\b|\bfetch\s*\(', re.I), 'its own network calls', True,
+     'This file talks to the internet on its own, and on v-ent.co it does so '
+     'as whoever opens it. If you did not make it, take it off and ask who did.'),
 ]
+
+
+def risks(text):
+    """The risky things this file does, as `(what, reaches an account, advice)`."""
+    return [(what, reaches, advice) for pattern, what, reaches, advice in _DANGER
+            if pattern.search(text)]
 
 
 def font_problems(markup):
@@ -107,38 +124,17 @@ def inspect(markup):
     warnings = []
     if binding == NONE:
         warnings.append(
-            'Nothing in this file is marked as data, so it will look right and '
-            'never change. Add data-vent="team.name" to the elements that '
-            'should follow the tournament.')
+            'Nothing in this file is connected yet, so it will never change. '
+            'Open Settings and press "Connect to data" to choose what each '
+            'part shows.')
 
-    for pattern, what in _DANGER:
-        if pattern.search(text):
-            warnings.append(
-                'This file contains %s. It still works, but the overlay is '
-                'served from v-ent.co, so anything it does is done as v-ent.co.'
-                % what)
+    for what, _reaches, _advice in risks(text):
+        warnings.append(
+            'This file contains %s. It still works, but the overlay is '
+            'served from v-ent.co, so anything it does is done as v-ent.co.'
+            % what)
 
     return binding, fields, warnings
-
-
-#: Every name the runtime knows how to fill. Reported to the uploader so a typo
-#: in an attribute is caught at upload rather than on air.
-KNOWN_FIELDS = [
-    'tournament.title', 'tournament.game', 'tournament.logo',
-    'team.tag', 'team.name', 'team.logo', 'team.place',
-    'team.played', 'team.won', 'team.lost',
-    'team.points_for', 'team.points_against',
-    'player.ign', 'player.id', 'player.img',
-    # Inside a repeat, the row's own fields are addressed without a prefix.
-    'place', 'tag', 'name', 'logo', 'played', 'won', 'lost',
-    'points_for', 'points_against', 'ign', 'id', 'img', 'website',
-    # Inside a repeat over the studio's media library.
-    'kind', 'url', 'slot', 'team_tag', 'player', 'pictures',
-]
-
-#: What a `data-vent-repeat` may repeat over.
-KNOWN_REPEATS = ['standings', 'teams', 'players', 'live', 'sponsors',
-                 'assets', 'pictures', 'programme']
 
 
 def unknown_fields(fields, known=None):
@@ -154,11 +150,14 @@ def unknown_fields(fields, known=None):
     here it went on telling people their asset names would stay empty, on the
     one screen where anybody reads that warning.
     """
-    allowed = set(known) if known is not None else set(KNOWN_FIELDS) | set(KNOWN_REPEATS)
+    if known is None:
+        known = (overlay_vocabulary.accepted(overlay_vocabulary.TOURNAMENT)
+                 + overlay_vocabulary.accepted(overlay_vocabulary.EVENT))
+    allowed = set(known)
     out = []
     for field in fields:
         bare = field.split('|')[0].strip()
-        if bare in allowed:
+        if bare in allowed or overlay_vocabulary.shape_of_key(bare) in allowed:
             continue
         # `asset.<name>` is whatever the organiser assigned that name to in
         # the studio, so the name half cannot be known here. A designer writes

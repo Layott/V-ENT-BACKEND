@@ -803,7 +803,7 @@ def _gaming_accounts_payload(user):
             # Steam's own page for the account, which is public. Discord has
             # no public profile page to point at.
             'url': ('https://steamcommunity.com/profiles/%s' % row.gamertag
-                    if row.platform == 'steam' and row.gamertag.isdigit() else ''),
+                    if row.platform == 'steam' and row.gamertag.isdecimal() else ''),
         })
     return out
 
@@ -944,7 +944,7 @@ def public_profile(request, user_id):
     # counting; the numeric form stays only so old links keep working.
     who = str(user_id).strip()
     user = Users.objects.filter(username__iexact=who, is_active=True).first()
-    if user is None and who.isdigit():
+    if user is None and who.isdecimal():
         user = Users.objects.filter(user_id=int(who), is_active=True).first()
     if user is None or getattr(user, 'is_deactivated', False):
         return Response(

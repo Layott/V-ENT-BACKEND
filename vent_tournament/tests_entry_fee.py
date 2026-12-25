@@ -101,6 +101,55 @@ class EntryLedgerTests(TestCase):
         reg = TournamentRegistration.objects.get(tournament=self.t)
         self.assertEqual(reg.status, 'withdrawn')
 
+    def _waiting(self):
+        self.t.approve_registrations = True
+        self.t.save(update_fields=['approve_registrations'])
+        join(self.player, self.t)
+        reg = TournamentRegistration.objects.get(tournament=self.t)
+        self.assertEqual((reg.status, balance(self.player)), ('pending', 40))
+        return reg
+
+    def _decide(self, reg, decision):
+        return client_for(self.org).post(
+            '/tournament/%s/registrations/' % self.t.tournament_id,
+            {'decision': decision, 'registration_ids': [reg.pk]}, format='json')
+
+    def test_a_decline_gives_the_fee_back_once_and_says_so(self):
+        from vent_auth.models import Notification
+        reg = self._waiting()
+        self.assertEqual(self._decide(reg, 'decline').data['data']['refunded_vc'], 10)
+        self.assertEqual(balance(self.player), 50)
+        self.assertEqual(ledger.balances(self.t)['organiser_owed_ngn'], Decimal('0'))
+        self.assertTrue(Notification.objects.filter(
+            user=self.player, title__contains='was declined', body__contains='10 VENT COINS').exists())
+        self.assertEqual(self._decide(reg, 'decline').data['data']['refunded_vc'], 0)
+        self.assertEqual(balance(self.player), 50)
+        res = self._decide(reg, 'accept')
+        self.assertEqual((res.status_code, res.data['code']), (409, 'ENTRY_REFUNDED'))
+
+    def test_a_cancel_refunds_somebody_still_waiting(self):
+        reg = self._waiting()
+        client_for(self.org).post('/tournament/%s/cancel/' % self.t.tournament_id, {}, format='json')
+        reg.refresh_from_db()
+        self.assertEqual((balance(self.player), reg.status), (50, 'withdrawn'))
+
+    def test_a_cancel_pays_nothing_to_an_entry_that_cost_nothing(self):
+        # Covered by an event ticket, a membership or a qualifier: the flag is
+        # set and no coin ever left a wallet.
+        TournamentRegistration.objects.create(
+            tournament=self.t, user=self.player, status='confirmed', entry_fee_paid=True)
+        res = client_for(self.org).post('/tournament/%s/cancel/' % self.t.tournament_id, {}, format='json')
+        self.assertEqual(res.data['data']['total_refunded'], 0)
+        self.assertEqual(balance(self.player), 50)
+
+    def test_an_entry_older_than_the_ledger_gets_back_what_was_charged(self):
+        join(self.player, self.t)
+        EventLedgerEntry.objects.filter(tournament=self.t).delete()
+        self.t.entry_fee_price = 25
+        self.t.save(update_fields=['entry_fee_price'])
+        client_for(self.org).post('/tournament/%s/cancel/' % self.t.tournament_id, {}, format='json')
+        self.assertEqual(balance(self.player), 50)
+
     def test_the_quote_is_public_and_matches_the_charge(self):
         from rest_framework.test import APIClient
         res = APIClient().get('/tournament/%s/entry-quote/' % self.t.tournament_id)
@@ -159,6 +208,27 @@ class WhoBearsTheFeeTests(TestCase):
         client_for(self.org).post('/tournament/%s/cancel/' % self.t.tournament_id,
                                   {'reason': 'off'}, format='json')
         self.assertEqual(balance(self.player), 50)
+
+    def test_a_decline_returns_the_service_fee_too(self):
+        """CEO, 24 December 2026: a declined player gets everything back,
+        "including the service fee"."""
+        self.t.fee_bearer = 'player'
+        self.t.approve_registrations = True
+        self.t.save(update_fields=['fee_bearer', 'approve_registrations'])
+        join(self.player, self.t)
+        self.assertEqual(balance(self.player), 19)
+        reg = TournamentRegistration.objects.get(tournament=self.t)
+        res = client_for(self.org).post(
+            '/tournament/%s/registrations/' % self.t.tournament_id,
+            {'decision': 'decline', 'registration_ids': [reg.pk]}, format='json')
+        self.assertEqual(res.data['data']['refunded_vc'], 31)
+        self.assertEqual(balance(self.player), 50)
+        page = client_for(self.player).get(
+            '/tournament/view-tournament/%s/' % self.t.tournament_id).json()['data']
+        self.assertEqual((page['place_ended'], page['place_refund_vc']), ('not_accepted', 31))
+        figures = ledger.balances(self.t)
+        self.assertEqual((figures['organiser_owed_ngn'], figures['platform_fee_ngn']),
+                         (Decimal('0'), Decimal('0')))
 
     def test_the_short_balance_counts_the_fee(self):
         self.t.fee_bearer = 'player'

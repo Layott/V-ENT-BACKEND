@@ -21,7 +21,7 @@ def team_by_ref(ref):
         return None
     team = (Teams.objects.filter(slug=ref).first()
             or Teams.objects.filter(team_name__iexact=ref).first())
-    if team is None and ref.isdigit():
+    if team is None and ref.isdecimal():
         team = Teams.objects.filter(team_id=int(ref)).first()
     return team
 
@@ -33,6 +33,6 @@ def org_by_ref(ref):
         return None
     org = (Organization.objects.filter(slug=ref).first()
            or Organization.objects.filter(org_name__iexact=ref).first())
-    if org is None and ref.isdigit():
+    if org is None and ref.isdecimal():
         org = Organization.objects.filter(org_id=int(ref)).first()
     return org

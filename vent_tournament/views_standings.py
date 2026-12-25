@@ -138,7 +138,7 @@ def tie_detail(request, tie_id):
         # How the tie is decided (P3 W3c): 'goals', 'sub_wins' or 'crew', the
         # players a side has, and whether the last game is the team's own.
         'tie_rule': league.tie_rule(tie),
-        'seats': bracket_seats(tie.tournament),
+        'seats': bracket_seats(tie.tournament, tie.stage),
         'team_game': bool(tie.stage_id and (tie.stage.settings or {}).get('team_game')),
         'fixtures': [
             {

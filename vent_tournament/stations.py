@@ -25,6 +25,8 @@ from . import options as tournament_options
 from .models import BracketMatch, Progression
 
 OPEN = ('scheduled', 'in_progress')
+#: Started and not settled.
+UNSETTLED = ('in_progress', 'pending_opponent_confirm', 'disputed')
 # A chain of feeds longer than this is not a real event, and the walk must end.
 LINKED_AT_MOST = 50
 
@@ -168,7 +170,11 @@ def board(tournament, station, *, private=False):
     from . import match_shape
     here = BracketMatch.objects.filter(tournament=tournament, station=station.name) \
         .select_related('participant_1', 'participant_2', 'winner')
-    playing = list(here.filter(status='in_progress').order_by(*BracketMatch.SCHEDULE_ORDER))
+    # A reported or disputed match is still this station's until it is
+    # settled; each row carries its status so the screen can say which it is.
+    playing = list(here.filter(status__in=UNSETTLED).order_by(*BracketMatch.SCHEDULE_ORDER))
+    # The match being played now comes before one waiting to be settled.
+    playing.sort(key=lambda m: m.status != 'in_progress')
     waiting = list(here.filter(status='scheduled').order_by(*BracketMatch.SCHEDULE_ORDER))
     waiting.sort(key=lambda m: 0 if (m.participant_1_id and m.participant_2_id) else 1)
     done = list(here.filter(status='completed').order_by('-completed_at', '-id')[:5])

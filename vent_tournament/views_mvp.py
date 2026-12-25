@@ -238,7 +238,7 @@ def _resolve_player(ref):
     """A user by id or by username. Organisers type names, screens send ids."""
     if ref in (None, ''):
         return None
-    if isinstance(ref, int) or str(ref).isdigit():
+    if isinstance(ref, int) or str(ref).isdecimal():
         return Users.objects.filter(pk=int(ref)).first()
     return Users.objects.filter(username=str(ref)).first()
 

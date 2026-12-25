@@ -181,7 +181,7 @@ class Command(BaseCommand):
 
     def _tournament(self, ref):
         found = None
-        if str(ref).isdigit():
+        if str(ref).isdecimal():
             found = Tournament.objects.filter(tournament_id=int(ref)).first()
         if found is None:
             found = Tournament.objects.filter(slug=str(ref)).first()

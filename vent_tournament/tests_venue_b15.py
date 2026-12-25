@@ -173,6 +173,16 @@ class VenueTests(TestCase):
                              format='json')
         self.assertTrue(res.json()['data']['committed'])
         self.assertEqual(BracketMatch.objects.filter(tournament=self.t, status='completed').count(), 7)
+        # As a file: read, or refused by its size and its bytes (R70).
+        import json
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        def sent(content):
+            return organiser.post('/tournament/%s/venue/results/' % ref,
+                                  {'file': SimpleUploadedFile('results.json', content)}, format='multipart')
+        self.assertEqual(sent(json.dumps(played, default=str).encode()).status_code, 200)
+        self.assertEqual(sent(b'\x89PNG\r\n\x1a\n' + b'0' * 40).json()['code'], 'NOT_A_RESULTS_FILE')
+        self.assertEqual(sent(b' ' * (5 * 1024 * 1024 + 1)).json()['code'], 'FILE_TOO_LARGE')
         bad = organiser.post('/tournament/%s/venue/results/' % ref, {'results': {'nope': 1}}, format='json')
         self.assertEqual(bad.json()['code'], 'NOT_A_RESULTS_FILE')
 

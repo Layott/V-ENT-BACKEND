@@ -664,6 +664,7 @@ def run_queryset(where):
 def run_rows(events, user, managed_role=None):
     """The rows of a list of events somebody runs: My events, and an
     organisation's console (inbox 643, 10 December 2026). One shape for both."""
+    from vent_tournament.production_access import may_run_production
     if managed_role is None:
         managed_role = dict(
             EventManager.objects.filter(user=user).values_list('event_id', 'role'))
@@ -693,5 +694,7 @@ def run_rows(events, user, managed_role=None):
             'is_owner': e.creator_id == user.user_id,
             'role': ('owner' if e.creator_id == user.user_id
                      else managed_role.get(e.event_id, 'org')),
+            # Said here so no screen repeats the rule (production_access).
+            'may_run_production': may_run_production(user, e),
         })
     return rows

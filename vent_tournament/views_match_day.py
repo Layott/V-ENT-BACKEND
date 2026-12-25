@@ -16,7 +16,6 @@ organiser's word against a player's. Now:
     once unless the organiser says to keep it (stations.py).
 """
 from django.db import transaction
-from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_datetime
 from rest_framework import status
 from rest_framework.decorators import api_view
@@ -24,9 +23,9 @@ from rest_framework.response import Response
 
 from vent_auth.actors import actor_from_request
 
-from . import match_shape, stage_engine, stage_settings, stations
-from .access import may_record_results
-from .models import BracketMatch
+from . import lookup, match_shape, results, stage_engine, stage_settings, stations
+from .access import match_for, may_record_results
+from .models import BracketMatch, TournamentDispute
 from vent_auth import inputs
 
 
@@ -48,10 +47,13 @@ def _clash(found):
                      'code': 'MATCH_CLASH'}, status=status.HTTP_409_CONFLICT)
 
 
-def _match(match_id):
-    return get_object_or_404(
-        match_shape.select_related(BracketMatch.objects.select_related('tournament')),
-        pk=match_id)
+def _match(match_id, user):
+    """(match, None), or (None, the refusal): `access.match_for` says whose it is."""
+    match = match_for(match_id, user, match_shape.select_related(
+        BracketMatch.objects.select_related('tournament')))
+    if match is None:
+        return None, _err('No such match.', 'MATCH_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    return match, None
 
 
 @api_view(['POST'])
@@ -60,13 +62,18 @@ def check_in(request, match_id):
     user, err = actor_from_request(request)
     if err:
         return err
-    match = _match(match_id)
+    match, err = _match(match_id, user)
+    if err:
+        return err
     try:
         slot = stage_engine.check_in(match, user)
     except stage_engine.StageEngineError as exc:
         code_status = {'NOT_IN_THIS_MATCH': status.HTTP_403_FORBIDDEN,
+                       'CHECK_IN_MISSED': status.HTTP_409_CONFLICT,
                        'MATCH_NOT_OPEN': status.HTTP_409_CONFLICT}
-        return _err('You cannot check in to this match.', exc.code,
+        said = {'CHECK_IN_MISSED': ('Check-in closed and the other side was there, so they '
+                                    'were given the match. Ask the organiser if that is wrong.')}
+        return _err(said.get(exc.code, 'You cannot check in to this match.'), exc.code,
                     code_status.get(exc.code, status.HTTP_400_BAD_REQUEST))
     match.refresh_from_db()
     return _ok({'slot': slot,
@@ -87,7 +94,9 @@ def set_time(request, match_id):
     user, err = actor_from_request(request)
     if err:
         return err
-    match = _match(match_id)
+    match, err = _match(match_id, user)
+    if err:
+        return err
     if not may_record_results(user, match.tournament):
         return _err('Only the people running this tournament can move a match.',
                     'FORBIDDEN', status.HTTP_403_FORBIDDEN)
@@ -139,7 +148,9 @@ def set_place(request, match_id):
     user, err = actor_from_request(request)
     if err:
         return err
-    match = _match(match_id)
+    match, err = _match(match_id, user)
+    if err:
+        return err
     if not may_record_results(user, match.tournament):
         return _err('Only the people running this tournament can place a match.',
                     'FORBIDDEN', status.HTTP_403_FORBIDDEN)
@@ -180,7 +191,9 @@ def live_score(request, match_id):
     user, err = actor_from_request(request)
     if err:
         return err
-    match = _match(match_id)
+    match, err = _match(match_id, user)
+    if err:
+        return err
     if not may_record_results(user, match.tournament):
         return _err('Only the people running this tournament can keep the score.',
                     'FORBIDDEN', status.HTTP_403_FORBIDDEN)
@@ -198,7 +211,9 @@ def live_score(request, match_id):
         if locked.status not in ('scheduled', 'in_progress'):
             return _err('This match is not open.', 'MATCH_NOT_OPEN', status.HTTP_409_CONFLICT)
         locked.score_p1, locked.score_p2 = s1, s2
-        fields = ['score_p1', 'score_p2', 'status']
+        # It is being played, so its check-in is over.
+        locked.check_in_deadline = None
+        fields = ['score_p1', 'score_p2', 'status', 'check_in_deadline']
         if 'penalties_p1' in request.data or 'penalties_p2' in request.data:
             locked.penalties_p1, locked.penalties_p2 = p1, p2
             fields += ['penalties_p1', 'penalties_p2']
@@ -219,7 +234,9 @@ def set_room(request, match_id):
     user, err = actor_from_request(request)
     if err:
         return err
-    match = _match(match_id)
+    match, err = _match(match_id, user)
+    if err:
+        return err
     staff = may_record_results(user, match.tournament)
     slot = match.participant_owned_by(user)
     if not staff and slot is None:
@@ -262,3 +279,75 @@ def set_room(request, match_id):
     except Exception:                                           # noqa: BLE001
         pass
     return _ok({'match': match_shape.match_row(match, private=True)}, 'Room posted.')
+
+
+@api_view(['POST'])
+def neither_turned_up(request, match_id):
+    """POST /tournament/match/<id>/neither/ - staff close a match neither side
+    came to. No score is made up: nobody goes through, and whoever was waiting
+    for the winner gets a walkover. Taking the result off undoes it."""
+    user, err = actor_from_request(request)
+    if err:
+        return err
+    match, err = _match(match_id, user)
+    if err:
+        return err
+    if not may_record_results(user, match.tournament):
+        return _err('Only the people running this tournament can record that.',
+                    'FORBIDDEN', status.HTTP_403_FORBIDDEN)
+    # A side that was there on time has the match already.
+    stage_engine.settle_no_show(match)
+    try:
+        with transaction.atomic():
+            locked = BracketMatch.objects.select_for_update().get(pk=match.pk)
+            results.record_neither(locked, user)
+    except results.ResultError as exc:
+        return _err(exc.message, exc.code, status.HTTP_409_CONFLICT)
+    match.refresh_from_db()
+    return _ok({'match': match_shape.match_row(match, private=True)},
+               'Recorded: neither side turned up.')
+
+
+@api_view(['POST'])
+def rule_on_dispute(request, tournament_id, match_id, dispute_id):
+    """POST /tournament/<ref>/matches/<mid>/disputes/<did>/rule/ - the
+    organiser's side upholds or dismisses a dispute.
+
+    Body: {"ruling": "upheld"|"dismissed", "note": text}. Asked of whoever
+    records results; somebody playing in the match cannot rule on it unless
+    they also run the tournament.
+    """
+    user, err = actor_from_request(request)
+    if err:
+        return err
+    tournament = lookup.find(tournament_id)
+    if tournament is None:
+        return _err('No such tournament.', 'TOURNAMENT_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    if not may_record_results(user, tournament):
+        return _err('Only the people running this tournament can settle a dispute.',
+                    'FORBIDDEN', status.HTTP_403_FORBIDDEN)
+    dispute = (TournamentDispute.objects.select_related('match', 'raised_by')
+               .filter(pk=dispute_id, match_id=match_id, tournament=tournament).first())
+    if dispute is None:
+        return _err('No such dispute on this match.', 'DISPUTE_NOT_FOUND',
+                    status.HTTP_404_NOT_FOUND)
+    if results.only_reads(dispute.match, user):
+        return _err('You play in this match, so somebody else has to settle it.',
+                    'OWN_DISPUTE', status.HTTP_403_FORBIDDEN)
+    ruling = inputs.read_text(request.data, 'ruling', max_length=20)
+    if ruling not in results.RULINGS:
+        return _err('Say whether the dispute is upheld or dismissed.', 'VALIDATION_FAILED',
+                    field='ruling')
+    if dispute.status not in results.OPEN_DISPUTE:
+        return _err('This dispute is already settled.', 'DISPUTE_SETTLED',
+                    status.HTTP_409_CONFLICT)
+    note = inputs.read_text(request.data, 'note', max_length=500)
+    try:
+        results.rule_on_dispute(dispute, results.RULINGS[ruling], note, user)
+    except results.ResultError as exc:
+        return _err(exc.message, exc.code, status.HTTP_409_CONFLICT)
+    match = dispute.match
+    match.refresh_from_db()
+    return _ok({'dispute': results.dispute_row(dispute),
+                'match': match_shape.match_row(match, private=True)},
+               'Dispute %s.' % ruling)

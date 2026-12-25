@@ -7,6 +7,7 @@ from . import views_guest, views_recovery
 from vent_tournament import views_overlays as overlay_views
 from vent_tournament import views_overlay_feed as overlay_feed_views
 from vent_tournament import views_studio as studio_views
+from vent_tournament import views_library as library_views
 from vent_tournament import views_layers as layer_views
 from vent_tournament import views_runsheet as runsheet_views
 from vent_tournament import views_assets as asset_views
@@ -175,8 +176,30 @@ urlpatterns = [
          name="event_overlays"),
     path("<str:event_id>/overlays/<int:overlay_id>/", overlay_views.event_overlay_detail,
          name="event_overlay_detail"),
-    path("<str:event_id>/overlays/<int:overlay_id>/rotate/", overlay_views.event_overlay_rotate,
-         name="event_overlay_rotate"),
+    path("<str:event_id>/overlays/plan/", overlay_views.event_overlay_plan,
+         name="event_overlay_plan"),
+    path("<str:event_id>/overlays/library/", library_views.event_library,
+         name="event_overlay_library"),
+    path("<str:event_id>/overlays/<int:overlay_id>/looks/", library_views.event_looks,
+         name="event_overlay_looks"),
+    path("<str:event_id>/kit/", library_views.event_kit, name="event_kit"),
+    path("<str:event_id>/kit/apply/", library_views.event_kit_apply,
+         name="event_kit_apply"),
+    path("<str:event_id>/overlays/<int:overlay_id>/file/", overlay_views.event_overlay_file,
+         name="event_overlay_file"),
+    path("<str:event_id>/overlays/<int:overlay_id>/file/undo/",
+         overlay_views.event_overlay_file_undo, name="event_overlay_file_undo"),
+    path("<str:event_id>/overlays/<int:overlay_id>/on-air/",
+         overlay_views.event_overlay_on_air, name="event_overlay_on_air"),
+    path("<str:event_id>/overlays/<int:overlay_id>/animation/",
+         overlay_views.event_overlay_animation, name="event_overlay_animation"),
+    # Wiring a design to the event's data, as a tournament's is wired.
+    path("<str:event_id>/overlays/<int:overlay_id>/elements/",
+         overlay_views.event_design_elements, name="event_design_elements"),
+    path("<str:event_id>/overlays/<int:overlay_id>/bindings/",
+         overlay_views.event_design_bindings, name="event_design_bindings"),
+    path("<str:event_id>/overlays/<int:overlay_id>/suggest/",
+         overlay_views.event_design_suggest, name="event_design_suggest"),
     # Text on top of an uploaded overlay, the same four addresses a tournament
     # has. An event broadcast has captions exactly as a tournament does.
     path("<str:event_id>/overlays/<int:overlay_id>/layers/",
@@ -191,6 +214,10 @@ urlpatterns = [
          name="event_studio_assets"),
     path("<str:event_id>/studio/assets/<int:asset_id>/",
          asset_views.event_asset_detail, name="event_studio_asset_detail"),
+    path("<str:event_id>/studio/links/", studio_views.event_links,
+         name="event_studio_links"),
+    path("<str:event_id>/studio/links/rotate/", studio_views.event_rotate_links,
+         name="event_studio_links_rotate"),
     path("<str:event_id>/studio/sessions/", studio_views.event_sessions,
          name="event_studio_sessions"),
     path("<str:event_id>/studio/sessions/<int:session_id>/",

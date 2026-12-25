@@ -70,8 +70,7 @@ or `may_override(user, 'manage_tournaments')`. No plan check, by decision.
 
 Supporting modules: `overlay_binding.py` (marked / scripted / none, danger list),
 `overlay_templates.py` (22.6 KB, 14 generated files, house palette, no loops, no
-strokes), `static/overlay-runtime.js` (7.4 KB binder + poller),
-`docs/OVERLAY-PROMPT.md`.
+strokes), `static/overlay-runtime.js` (7.4 KB binder + poller).
 
 ## 3. Models (3, in `vent_tournament/models.py` 1139-1330)
 

@@ -51,8 +51,28 @@ def _real(key):
     return formats.get(key)
 
 
-def clean_rule(raw):
-    """The stored settings of an undecided stage. Raises
+def could_become(format_key, settings=None):
+    """The formats a stage may end as: the one it is, or those its rule offers
+    (none, for an organiser who has offered nothing yet)."""
+    if format_key != UNDECIDED:
+        return [format_key]
+    rule = settings or {}
+    return list(rule.get('options') or []) + [b['format'] for b in rule.get('bands') or []]
+
+
+def _refuse_needs_settings(key, field, index):
+    """A format that needs writing first cannot be offered: nothing would be
+    there to draw it with (brackets 720, K18)."""
+    if stage_settings.needs_settings(key):
+        raise stage_settings.SettingsError(
+            'FORMAT_NEEDS_SETTINGS', field, {'index': index, 'format': _real(key).label},
+            message=stage_settings.needs_settings_message(key))
+
+
+def clean_rule(raw, offering=True):
+    """The stored settings of an undecided stage. `offering` is False when the
+    rule is only read back, so a rule saved before a format stopped being
+    offerable still reads. Raises
     `stage_settings.SettingsError`, which stage saving already turns into a
     coded refusal with the field."""
     SettingsError = stage_settings.SettingsError
@@ -72,6 +92,8 @@ def clean_rule(raw):
             raise SettingsError('UNDECIDED_OPTION_UNKNOWN', 'options', {'index': index})
         if fmt.key in kept:
             raise SettingsError('UNDECIDED_OPTION_REPEATED', 'options', {'index': index})
+        if offering:
+            _refuse_needs_settings(fmt.key, 'options', index)
         kept.append(fmt.key)
     low, high = OPTION_RANGE
     if (decide_by == 'vote' or kept) and not low <= len(kept) <= high:
@@ -82,6 +104,8 @@ def clean_rule(raw):
         raise SettingsError('APPLY_UNKNOWN', 'apply')
 
     bands = _clean_bands(raw.get('bands'), required=decide_by == 'bands')
+    for index, band in enumerate(bands if offering else []):
+        _refuse_needs_settings(band['format'], 'bands', index)
     return {'decide_by': decide_by, 'options': kept, 'bands': bands, 'apply': apply}
 
 
@@ -152,7 +176,16 @@ def confirmed_count(tournament):
 
 
 def rule_of(stage):
-    return clean_rule(stage.settings)
+    return clean_rule(stage.settings, offering=False)
+
+
+def needs_settings(stage):
+    """The formats this undecided stage offers that cannot be settled on:
+    they need writing first."""
+    if not is_undecided(stage):
+        return []
+    return [key for key in could_become(UNDECIDED, rule_of(stage))
+            if stage_settings.needs_settings(key)]
 
 
 def band_for(rule, count):
@@ -228,6 +261,9 @@ def settle(stage, key, by, *, detail=None):
     fmt = _real(key)
     if fmt is None:
         raise FormatLaterError('FORMAT_UNKNOWN', 'format')
+    if stage_settings.needs_settings(fmt.key):
+        raise FormatLaterError('FORMAT_NEEDS_SETTINGS', 'format', format=fmt.label,
+                               message=stage_settings.needs_settings_message(fmt.key))
     tournament = stage.tournament
     if not fits(fmt, tournament):
         raise FormatLaterError('FORMAT_DOES_NOT_FIT', 'format', format=fmt.key)
@@ -248,27 +284,46 @@ def settle(stage, key, by, *, detail=None):
 
 
 def _check_neighbours(stage, fmt):
-    """The stage before must be able to feed it and it the one after, when
-    those are decided; an undecided neighbour was checked against its options."""
+    """The plan's links must hold with the stage as this format: what could not
+    be known while it was undecided is checked now, by the plan's own rules. An
+    undecided neighbour was checked against its options."""
+    from . import progressions
     rows = list(stage.tournament.stages.all().order_by('order'))
     index = next((i for i, s in enumerate(rows) if s.id == stage.id), None)
     if index is None:
         return
-    if index > 0 and not is_undecided(rows[index - 1]):
-        before = rows[index - 1]
-        feeds = stage_settings.feeds_into(before.format, before.settings)
-        if feeds and fmt.key not in feeds:
-            # The stage before is named, so the reader knows which one refuses
-            # it (api.FORMAT_CANNOT_FOLLOW reads {detail.previous}).
-            raise FormatLaterError('FORMAT_CANNOT_FOLLOW', 'format', format=fmt.key,
-                                   previous=before.label)
-    if index + 1 < len(rows) and not is_undecided(rows[index + 1]):
-        feeds = stage_settings.feeds_into(fmt.key, stage_settings.clean(fmt.key, {}))
-        if rows[index + 1].format not in (feeds or ()):
-            # The other direction: this format cannot feed the stage after it.
-            # Its own code, because "cannot follow" names the wrong stage.
-            raise FormatLaterError('FORMAT_CANNOT_LEAD', 'format', format=fmt.key,
-                                   next=rows[index + 1].label)
+    lines = progressions.plan_lines(stage.tournament, rows)
+    # Which stage follows which: the plan's own links, else the order.
+    joins = ([(l['source'], l['target']) for l in lines]
+             if progressions.lines_of(stage.tournament).exists()
+             else [(i, i + 1) for i in range(len(rows) - 1)])
+    for source, target in joins:
+        if target == index and not is_undecided(rows[source]):
+            before = rows[source]
+            feeds = stage_settings.feeds_into(before.format, before.settings)
+            if feeds and fmt.key not in feeds:
+                # The stage before is named, so the reader knows which one
+                # refuses it (api.FORMAT_CANNOT_FOLLOW reads {detail.previous}).
+                raise FormatLaterError('FORMAT_CANNOT_FOLLOW', 'format', format=fmt.key,
+                                       previous=before.label)
+        if source == index and not is_undecided(rows[target]):
+            after = rows[target]
+            feeds = stage_settings.feeds_into(fmt.key, stage_settings.clean(fmt.key, {}))
+            if after.format not in (feeds or ()):
+                # The other direction: this format cannot feed the stage after
+                # it. Its own code, because "cannot follow" names the wrong one.
+                raise FormatLaterError('FORMAT_CANNOT_LEAD', 'format', format=fmt.key,
+                                       next=after.label)
+    planned = [{'format': s.format, 'groups': s.groups, 'settings': s.settings,
+                'direct_entrants': s.direct_entrants or []} for s in rows]
+    planned[index].update(format=fmt.key, settings=stage_settings.clean(fmt.key, {}))
+    try:
+        progressions.clean(lines, planned)
+    except progressions.LineError as exc:
+        hit = lines[exc.index] if exc.index is not None else None
+        if hit is None or index in (hit['source'], hit['target']):
+            raise FormatLaterError(exc.code, 'format', format=fmt.key, message=exc.message,
+                                   **exc.counts)
 
 
 def sweep(tournament, now=None):
@@ -349,7 +404,8 @@ def view(stage, *, viewer=None, manager=False):
         'undecided': True,
         'decide_by': rule['decide_by'],
         'apply': rule['apply'],
-        'options': [_option(k) for k in rule['options']],
+        'options': [dict(_option(k), needs_settings=stage_settings.needs_settings(k))
+                    for k in rule['options']],
         'bands': [dict(b, label=_option(b['format'])['label']) for b in rule['bands']],
         'band_now': dict(band, label=_option(band['format'])['label']) if band else None,
         'confirmed_count': count,
@@ -376,4 +432,13 @@ def view(stage, *, viewer=None, manager=False):
             out['proposed'] = band['format']
         elif band is None and closed:
             out['needs_organiser'] = 'no_band'
+    # What closed on a format that needs writing first waits for the organiser.
+    picked = None
+    if closed and rule['decide_by'] == 'vote':
+        kind, winner = tally(stage)
+        picked = winner if kind == 'winner' else None
+    elif closed and rule['decide_by'] == 'bands' and band is not None:
+        picked = band['format']
+    if picked and stage_settings.needs_settings(picked):
+        out['needs_organiser'], out['proposed'] = 'needs_settings', None
     return out

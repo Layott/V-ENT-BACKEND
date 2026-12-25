@@ -220,6 +220,18 @@ class FeedTests(TestCase):
         advance(q_stage, creator)
         self.assertNotIn('advance', kinds(next_actions.actions_list(q, creator)))
 
+    def test_a_league_that_splits_is_one_thing_to_do(self):
+        """One press sends both halves; it was listed once for each."""
+        from .tests_progressions import add_stage, field, lines
+        t, creator, _regs = field(6, 'round_robin')
+        table = add_stage(t, 0, 'round_robin', advances=6)
+        top, bottom = add_stage(t, 1, 'round_robin'), add_stage(t, 2, 'round_robin')
+        lines(t, [(table, top, 3, {}), (table, bottom, 6, {'place_from': 4})])
+        draw(table, creator)
+        play_out(table)
+        got = kinds(next_actions.actions_list(t, creator))
+        self.assertEqual(got.count('advance'), 1)
+
     def test_a_manual_line_is_a_pull_not_an_advance(self):
         q, q_stage, _finals, _fs, line, creator = qualifier_and_finals(fire='manual')
         draw(q_stage, creator)
@@ -269,6 +281,14 @@ class CheckInCloseTests(TestCase):
         BracketMatch.objects.create(tournament=self.t, round_number=1, match_number=1,
                                     participant_1=register(self.t, a),
                                     participant_2=register(self.t, b))
+        self.assertNotIn('close_check_in', self.kinds())
+
+    def test_drawn_lobbies_mean_nothing_left_to_close(self):
+        """A battle royale has lobbies and no bracket matches (24 December 2026)."""
+        stage = add_stage(self.t, 0, 'battle_royale')
+        self.assertIn('close_check_in', self.kinds())
+        stage.drawn_at = timezone.now()
+        stage.save(update_fields=['drawn_at'])
         self.assertNotIn('close_check_in', self.kinds())
 
     def test_a_cancelled_tournament_is_not_listed(self):

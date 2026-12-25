@@ -188,7 +188,8 @@ class ScoringTests(TestCase):
         a, b, c, d = self.regs
         with self.assertRaises(br_engine.BRError) as caught:
             enter(self.m1, {a: (1, 0)}, self.creator)
-        self.assertEqual(caught.exception.code, 'STAGE_CLOSED')
+        # Nothing was drawn from it, so it can be opened again (inbox 720, K34).
+        self.assertEqual(caught.exception.code, 'STAGE_CLOSED_REOPEN')
 
 
 class TableTests(TestCase):
@@ -447,6 +448,15 @@ class StudioTableTests(TestCase):
         self.assertEqual((first['placement_points'], first['kill_points'], first['points']),
                          (12, 5, 17))
         self.assertEqual(len(block['rows']), 4)
+        # Every field the wiring picker offers for this list is on the row.
+        from . import overlay_vocabulary
+        offered = next(r for r in overlay_vocabulary.lists('tournament') if r['key'] == 'battle_royale.rows')
+        self.assertEqual([f for f in offered['fields'] if f not in first], [])
+        self.assertEqual((first['lobby'], first['lobby_number'], first['score']),
+                         ('Lobby 1', 1, first['points']))
+        for row in body['data']['battle_royale']['rows']:
+            self.assertEqual(row['placement_points'] + row['kill_points'] + row['other_points'],
+                             row['points'])
         version = body['data']['version']
         enter(m1, {a: (1, 6), b: (2, 7), c: (3, 0), d: (4, 1)}, creator)
         again = APIClient().get('/tournament/%s/overlay-feed/' % t.slug).json()['data']
@@ -456,4 +466,4 @@ class StudioTableTests(TestCase):
     def test_a_tournament_with_no_battle_royale_stage_says_so(self):
         t, creator, regs = field(4, 'single_elimination')
         block = APIClient().get('/tournament/%s/overlay-feed/' % t.slug).json()['data']['battle_royale']
-        self.assertEqual(block, {'enabled': False, 'stage': '', 'rows': []})
+        self.assertEqual((block['enabled'], block['stage'], block['rows']), (False, '', []))

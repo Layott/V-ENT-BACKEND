@@ -259,6 +259,9 @@ if DEBUG:
     CORS_ALLOWED_ORIGIN_REGEXES = [
         r'^http://localhost:\d+$',
         r'^http://127\.0\.0\.1:\d+$',
+        # A name under .localhost is this machine too, and it carries no cookies of
+        # localhost: that is how a page is walked signed out beside a signed-in tab.
+        r'^http://[a-z0-9-]+\.localhost:\d+$',
     ]
 
 SITE_ID = 1

@@ -25,6 +25,7 @@ from . import ladder, match_shape, stage_settings
 from . import next_actions
 from . import welcome
 from . import tournament_input as tin
+from . import tournament_choices as choices
 from django.contrib.contenttypes.models import ContentType
 from vent_auth import org_link
 from vent_auth.models import Organization
@@ -215,6 +216,48 @@ def _has_public_run_sheet(tournament):
                                    visibility=RunSheet.PUBLIC).exists()
 
 
+def _sponsor_row(sponsor):
+    """A sponsor as the page shows it and the wizard reads it back."""
+    linked, kind, username = sponsor.sponsor, 'individual', ''
+    for model, word, field in ((Users, 'user', 'username'), (Teams, 'team', 'team_name'),
+                               (Organization, 'org', 'org_name')):
+        if isinstance(linked, model):
+            kind, username = word, getattr(linked, field)
+    return {'id': sponsor.sponsor_id, 'name': sponsor.name,
+            'logo': sponsor.logo.url if sponsor.logo else None,
+            'website': sponsor.website, 'type': kind, 'username': username}
+
+
+def _winner_figure(tournament, rows):
+    """The winner-takes-all prize as it was typed, in its own currency."""
+    if tournament.prize_type != 'winner_takes_all':
+        return None
+    first = next((row for row in rows if row.position == 1), None)
+    if first is None:
+        return None
+    typed = first.amount_original if first.amount_original is not None else first.prize
+    return '%.2f' % typed
+
+
+def _logos_by_sponsor(request):
+    """{sponsor's index: uploaded logo}. A multipart parser drops a file part
+    with no filename, so a blank slot cannot hold a sponsor's place in
+    `sponsor_logos`; the screen names the sponsor's index for every file it
+    really sends. Without that list the files are matched by position."""
+    logos = request.FILES.getlist('sponsor_logos')
+    named = _parse_sponsor_list(request.data, 'sponsor_logo_index')
+    if not named:
+        return dict(enumerate(logos))
+    out = {}
+    for position, where in enumerate(named):
+        try:
+            if position < len(logos):
+                out[int(where)] = logos[position]
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def _parse_sponsor_list(data, key):
     """Read a sponsor list field from create-tournament payloads.
 
@@ -385,13 +428,12 @@ def join_tournament(request):
             raise Http404('No such tournament.')
 
         # Enforce access type
-        # The create wizard sends access as 'teams'/'individuals'/'both';
-        # accept singular spellings too so the gate can't be silently bypassed.
+        # Stored in the model's words only (tournament_choices.py).
         _access = (tournament.tournament_access or '').lower()
-        if _access in ('team', 'teams') and not team_id:
+        if _access == 'team' and not team_id:
             return Response({ 'code': 'TEAM_ID_REQUIRED_TEAM','status': 'error', 'message': 'team_id is required for team-based tournaments'}, status=status.HTTP_400_BAD_REQUEST)
 
-        if _access in ('individual', 'individuals') and team_id:
+        if _access == 'individual' and team_id:
             return Response({ 'code': 'TOURNAMENT_ONLY_ACCEPTS_INDIVIDUAL','status': 'error', 'message': 'This tournament only accepts individual registrations'}, status=status.HTTP_400_BAD_REQUEST)
 
         # Don't accept registrations once the bracket is live / tournament is over.
@@ -782,14 +824,15 @@ def search_tournament(request):
 
         query = Q(is_draft=False, tournament_visibility__in=['public', 'protected'])
 
-        if game_id and str(game_id).isdigit():
+        if game_id and str(game_id).isdecimal():
             query &= Q(tournament_game__game_id=game_id)
-        if game_title and not str(game_title).isdigit() and game_title != 'All Games':
+        if game_title and not str(game_title).isdecimal() and game_title != 'All Games':
             query &= Q(tournament_game__game_title__iexact=game_title)
         if location:
             query &= Q(tournament_location__icontains=location)
         if access:
-            query &= Q(tournament_access__iexact=access)
+            # An old link may still say `teams`.
+            query &= Q(tournament_access=choices.spelled('tournament_access', access))
         if fmt and fmt != 'All Formats':
             query &= Q(bracket_type__iexact=normalize_bracket_type(fmt))
         if wanted_status:
@@ -1108,10 +1151,13 @@ def create_tournament(request):
             login_session_token = session_token.split(" ")[1]
             # Get data from the request
             tournament_title = tin.read_column(request.data, 'tournament_title')
+            if not tournament_title:
+                raise choices.Refused('TITLE_REQUIRED', 'Give the tournament a name.',
+                                      field='tournament_title')
             game = inputs.read_text(request.data, 'game', max_length=40) or None
             game_mode = tin.read_column(request.data, 'game_mode')
             tournament_description = tin.read_column(request.data, 'tournament_description')
-            tournament_type = tin.read_column(request.data, 'tournament_type')
+            tournament_type = choices.read_choice(request.data, 'tournament_type')
             start_date_and_time = tin.read_column(request.data, 'start_date_and_time')
             end_date_and_time = tin.read_column(request.data, 'end_date_and_time')
             # When entries open and close. The wizard has sent these under
@@ -1139,12 +1185,9 @@ def create_tournament(request):
             refused = uploads.files_refusal(request, 'rules_document', kinds=('pdf', 'document'), max_bytes=12 * 1024 * 1024)
             if refused:
                 return refused
-            tournament_access = tin.read_column(request.data, 'tournament_access')
-            team_size = tin.read_number(request.data, 'team_size', default=1)
-            min_number_of_participants = tin.read_number(
-                request.data, 'min_number_of_participants', column='min_number_of_teams', default=0)
-            max_number_of_participants = tin.read_number(
-                request.data, 'max_number_of_participants', column='max_number_of_teams', default=0)
+            tournament_access = choices.read_choice(request.data, 'tournament_access')
+            min_number_of_participants = choices.read_places(request.data, 'min_number_of_participants')
+            max_number_of_participants = choices.read_places(request.data, 'max_number_of_participants')
             bracket_type = normalize_bracket_type(inputs.read_text(request.data, 'bracket_type', max_length=50) or None)
             tournament_rules = tin.read_column(request.data, 'tournament_rules')
             # Wizard sends 'winner-takes-all' (hyphen); model choice is
@@ -1187,9 +1230,13 @@ def create_tournament(request):
             unmade = _unmade_choices(chosen.get)
             if unmade and not is_draft_bool:
                 return _choices_refusal(unmade)
-            tournament_type = tournament_type or ''
-            tournament_access = tournament_access or ''
+            if 'entry_type' in request.data and not entry_type and not is_draft_bool:
+                raise choices.Refused('ENTRY_FEE_CHOICE_REQUIRED',
+                                      'Choose whether entry is free or paid.', field='entry_type')
             entry_type = entry_type or ''
+            team_size = (1 if tournament_access == 'individual' else choices.read_team_size(
+                request.data, publishing=not is_draft_bool and choices.takes_teams(tournament_access)))
+            answers = choices.read_answers(request.data) or {}
 
             # The organiser settings that decide who may enter, how the draw is
             # made and whether there is a check-in window. The wizard sends them
@@ -1210,7 +1257,7 @@ def create_tournament(request):
             sponsor_names = _parse_sponsor_list(request.data, 'sponsor_names')
             sponsor_types = _parse_sponsor_list(request.data, 'sponsor_types')
             sponsor_usernames = _parse_sponsor_list(request.data, 'sponsor_usernames')
-            sponsor_logos = request.FILES.getlist('sponsor_logos')
+            logo_for = _logos_by_sponsor(request)
 
             # Social Links
             social_links = {
@@ -1238,7 +1285,8 @@ def create_tournament(request):
             # A missing game was a 500 reading "'NoneType' object has no
             # attribute 'title'", which tells the organiser nothing and tells
             # whoever reads the log almost as little.
-            if not game:
+            # A draft needs a name and nothing else (inbox 720, K150).
+            if not game and not is_draft_bool:
                 return Response(
                     {'code': 'GAME_REQUIRED', 'status': 'error',
                      'message': 'Choose the game this tournament is played on.'},
@@ -1250,7 +1298,7 @@ def create_tournament(request):
                 # be created on most of the games in the catalogue, and the
                 # error blamed the organiser for naming a game that was there
                 # all along.
-                if not isinstance(game, Games):
+                if game and not isinstance(game, Games):
                     game = Games.objects.get(game_title__iexact=str(game).strip())
             except Games.DoesNotExist:
                 return Response(
@@ -1258,16 +1306,14 @@ def create_tournament(request):
                      'message': 'There is no game called %s.' % game},
                     status=status.HTTP_400_BAD_REQUEST)
 
-            # Validate dates. Both columns are required, a draft included;
-            # a save without them compared None with None and answered 500
-            # (found walking B5, 4 December 2026).
-            if not start_date_and_time or not end_date_and_time:
+            # A published tournament needs both dates; a draft may have neither.
+            if not is_draft_bool and not (start_date_and_time and end_date_and_time):
                 return Response(
                     {'code': 'DATES_REQUIRED', 'status': 'error', 'data': {},
                      'field': 'start_date_and_time' if not start_date_and_time else 'end_date_and_time',
-                     'message': 'Set when the tournament starts and ends. A draft needs both too.'},
+                     'message': 'Set when the tournament starts and ends before publishing.'},
                     status=status.HTTP_400_BAD_REQUEST)
-            if start_date_and_time >= end_date_and_time:
+            if start_date_and_time and end_date_and_time and start_date_and_time >= end_date_and_time:
                 raise ValueError("Start date and time must be before end date and time.")
 
 
@@ -1331,14 +1377,17 @@ def create_tournament(request):
                 end_date_and_time=end_date_and_time,
                 registration_opens_at=registration_opens_at,
                 registration_closes_at=registration_closes_at,
-                tournament_visibility=tournament_visibility,
+                tournament_visibility=(tournament_visibility or
+                                       Tournament._meta.get_field('tournament_visibility').get_default() or ''),
                 tournament_type=tournament_type,
                 tournament_location=None if hide_location else tournament_location,
                 virtual_link=virtual_link,
                 team_size=team_size,
                 player_size=max_number_of_participants,
-                min_number_of_teams=min_number_of_participants,
+                min_number_of_teams=(min_number_of_participants
+                                     or choices.format_minimum(bracket_type)[0]),
                 max_number_of_teams=max_number_of_participants,
+                wizard_answers=answers,
                 bracket_type=bracket_type,
                 tournament_access=tournament_access,
                 entry_fee=entry_type,
@@ -1353,6 +1402,9 @@ def create_tournament(request):
                 options=cleaned_options,
                 **social_links
             )
+            if not is_draft_bool:
+                choices.check_capacity(tournament)
+                choices.link_chosen_event(tournament, creator)
 
             # How the table is scored, when this is a league.
             #
@@ -1398,7 +1450,7 @@ def create_tournament(request):
                 s_type = (s_type or '').strip().lower() if isinstance(s_type, str) else ''
                 username = sponsor_usernames[index] if index < len(sponsor_usernames) else ''
                 username = username.strip() if isinstance(username, str) else ''
-                logo = sponsor_logos[index] if index < len(sponsor_logos) else None
+                logo = logo_for.get(index)
                 if logo is not None and not getattr(logo, 'size', 0):
                     logo = None
 
@@ -1428,6 +1480,8 @@ def create_tournament(request):
                                       "slug": tournament.slug, "is_draft": is_draft_bool}},
                             status=status.HTTP_201_CREATED)
 
+    except choices.Refused as e:
+        return e.response()
     except ValueError as e:
         return bad_input(e)
     except Http404:
@@ -1603,13 +1657,17 @@ def _is_creator(request, tournament):
     ).exists()
 
 def _may_read_draft(request, tournament):
-    """Who may read a tournament that is still a draft: its creator, and an
-    admin who may edit it. Everybody else is told it does not exist. One rule
+    """Who may read a tournament that is still a draft: whoever is on its
+    staff (`access.is_staff`: its creator, a helper, an admin who may run it).
+    A helper is told to open the console the day they are added, draft or not.
+    Everybody else is told it does not exist. One rule
     for every read: the participants and bracket answers kept a flat
     `is_draft` check of their own and refused the creator too, so the console's
     bracket tools read "could not be loaded" on every draft (live walk,
     24 October 2026)."""
-    return _is_creator(request, tournament) or _may_override(_actor_from_request(request)[0])
+    from . import access
+    viewer = _actor_from_request(request)[0]
+    return access.is_staff(viewer, tournament) or _may_override(viewer)
 
 
 @api_view(["GET"])
@@ -1760,15 +1818,7 @@ def view_tournament(request, tournament_id):
 
         # Sponsors
         sponsors = tournament.sponsors.all()
-        sponsors_list = [
-            {
-                "id": sponsor.sponsor_id,
-                "name": sponsor.name,
-                "logo": sponsor.logo.url if sponsor.logo else None,
-                "website": sponsor.website
-            }
-            for sponsor in sponsors
-        ]
+        sponsors_list = [_sponsor_row(sponsor) for sponsor in sponsors]
 
         # Prize Distributions
         prize_distributions = TournamentPrizeDistribution.objects.filter(tournament=tournament)
@@ -1851,6 +1901,10 @@ def view_tournament(request, tournament_id):
             "is_draft": tournament.is_draft,
             "format": tournament.bracket_type,
             "slug": tournament.slug,
+            # A drawn bracket holds the format; the edit screen says so.
+            "bracket_drawn": tournament.is_drawn,
+            "score_confirmation_mode": tournament.score_confirmation_mode,
+            "approve_registrations": tournament.approve_registrations,
             "prize_type": tournament.prize_type,
             "prize_currency": tournament.prize_currency or 'VC',
             "prize_pool_total": str(tournament.prize_pool_total) if tournament.prize_pool_total else None,
@@ -1920,6 +1974,11 @@ def view_tournament(request, tournament_id):
             "kick_link": tournament.kick_link,
             "sponsors": sponsors_list,
             "prize_distributions": prize_list,
+            "team_size": tournament.team_size,
+            "virtual_link": tournament.virtual_link,
+            "tiktok_link": tournament.tiktok_link,
+            "bigolive_link": tournament.bigolive_link,
+            "winner_prize": _winner_figure(tournament, prize_distributions),
             "matches": match_list,
             "registered_teams": teams_list,
             "interaction_count": tournament.interaction_count,  # Include updated interaction count
@@ -1944,22 +2003,27 @@ def view_tournament(request, tournament_id):
         # How long a half is, read from those settings, and whether the game is
         # football: the settings screen offers the auto-confirm counted in
         # halves and says how many minutes that is (inbox 652).
-        from vent_auth.game_modes import is_football
+        from vent_auth.game_modes import is_football, kind_of_game
         data["half_minutes"] = game_settings_rules.half_minutes_of(tournament)
         data["football"] = is_football(getattr(tournament.tournament_game, 'game_title', ''))
+        data["game_kind"] = kind_of_game(getattr(tournament.tournament_game, 'game_title', ''))
 
         # Whether this viewer already holds a place, so the page can stop
         # offering a Register button the API would refuse.
         if viewer:
-            own_team_ids = list(
-                Teams.objects.filter(team_owner=viewer).values_list('team_id', flat=True)
-            )
-            data["is_registered"] = TournamentRegistration.objects.filter(
-                Q(tournament=tournament)
-                & (Q(user=viewer) | Q(team_id__in=own_team_ids))
-            ).exclude(status='withdrawn').exists()
+            # A club or squad member is in too, not the captain alone (K49).
+            from .access import place_ended, places_of
+            from .services.wallet import coins_back
+            data["is_registered"] = places_of(viewer, tournament).exclude(
+                status__in=('withdrawn', 'declined')).exists()
+            data["place_ended"] = place_ended(viewer, tournament)
+            # What came back to them, so the page that says no also says that.
+            data["place_refund_vc"] = (
+                coins_back(viewer, tournament) if data["place_ended"] == 'not_accepted' else 0)
         else:
             data["is_registered"] = False
+            data["place_ended"] = None
+            data["place_refund_vc"] = 0
 
         # The "You're in" panel (inbox 663): the welcome, for somebody whose
         # place is CONFIRMED. A waiting entrant is registered but not in yet.
@@ -1970,7 +2034,9 @@ def view_tournament(request, tournament_id):
                 & (Q(user=viewer) | Q(team__team_owner=viewer))
             ).exists()
             if confirmed:
-                data["my_welcome"] = welcome.message_for(tournament)
+                # The organiser's own words only: the page's top box
+                # already says "You are in" and when it starts.
+                data["my_welcome"] = (tournament.welcome_message or '').strip() or None
 
         # Whether the EAFC lineups are in use here ('off', 'open', 'closed',
         # 'not_yet'), so the page can send a registered player to build theirs.
@@ -1980,6 +2046,10 @@ def view_tournament(request, tournament_id):
             data["lineups"] = lineup_windows.window_for(tournament).state
         except Exception:                                         # noqa: BLE001
             data["lineups"] = 'off'
+
+        # What the wizard asked, for the people who can edit it and nobody else.
+        if _is_creator(request, tournament) or _may_override(_actor_from_request(request)[0]):
+            data["wizard_answers"] = tournament.wizard_answers or {}
 
         covered, link = entry_is_covered(viewer, tournament)
         if link:
@@ -2092,6 +2162,7 @@ def view_user_drafted_tournaments(request):
                     "bigolive_link": t.bigolive_link,
                     "interaction_count": t.interaction_count,
                     "is_draft": t.is_draft,
+                    "missing": choices.missing_to_publish(t),
                     "sponsors": serialize_sponsors(t),
                     "prize_distributions": serialize_prizes(t),
                 }
@@ -2262,6 +2333,12 @@ def update_bracket(request, tournament_id):
         # recorded by the organiser either; it is now worked out from the score
         # and only needed where nothing on the scoreboard settles it.
         from . import results
+        if (match.disputes.filter(status__in=results.OPEN_DISPUTE).exists()
+                and results.only_reads(match, user)):
+            return Response(
+                {'code': 'OWN_DISPUTE', 'status': 'error', 'data': {},
+                 'message': 'You play in this match, so somebody else has to settle it.'},
+                status=status.HTTP_403_FORBIDDEN)
         try:
             with transaction.atomic():
                 locked = BracketMatch.objects.select_for_update().get(pk=match.pk)
@@ -2271,11 +2348,20 @@ def update_bracket(request, tournament_id):
                     penalties_p2=request.data.get('penalties_p2'),
                     games=request.data.get('games'),
                     winner_id=winner_registration_id)
+                standing = results.standing_against(locked, decision)
+                if standing and not inputs.read_bool(request.data, 'replace'):
+                    # Two people entering the same match: the second one is
+                    # told what is there, and changes it only on purpose.
+                    return Response(
+                        {'code': 'ALREADY_HAS_RESULT', 'status': 'error', 'data': standing,
+                         'message': 'This match already has a result: %s. Say so if you mean to '
+                                    'replace it.' % standing['result']},
+                        status=status.HTTP_409_CONFLICT)
                 match = results.apply(locked, decision, recorded_by=user)
         except results.ResultError as exc:
             return Response(
                 {'code': exc.code, 'status': 'error',
-                 'message': 'That result cannot stand for this match.',
+                 'message': exc.message or 'That result cannot stand for this match.',
                  'data': {'field': exc.field}},
                 status=status.HTTP_400_BAD_REQUEST)
 
@@ -2305,7 +2391,7 @@ def update_bracket(request, tournament_id):
         return server_error(e)
 
 
-def organizer_rows(tournaments, now=None):
+def organizer_rows(tournaments, now=None, user=None):
     """The rows of a list of tournaments somebody runs, drafts included.
 
     One shape for every list of that kind: My tournaments, and an
@@ -2314,6 +2400,10 @@ def organizer_rows(tournaments, now=None):
     disputes, where it is in its life, and who made it, because an organisation
     with several managers asks "whose is this" before anything else.
     """
+    from vent_auth.game_modes import kind_of_game
+
+    from .production_access import may_run_production
+
     now = now or timezone.now()
     tournaments = list(tournaments)
     confirmed_counts, prize_pools = _card_lookups(tournaments)
@@ -2331,12 +2421,17 @@ def organizer_rows(tournaments, now=None):
             'open_disputes': t.disputes.filter(status='open').count() if not t.is_draft else 0,
             'computed_status': (
                 'draft' if t.is_draft else
-                'upcoming' if t.start_date_and_time > now else
-                'live' if t.end_date_and_time >= now else
+                'upcoming' if not t.start_date_and_time or t.start_date_and_time > now else
+                'live' if not t.end_date_and_time or t.end_date_and_time >= now else
                 'ended'
             ),
             'created_by': t.tournament_creator.username if t.tournament_creator_id else None,
+            # Which ready overlays fit it (inbox 725).
+            'game_kind': kind_of_game(getattr(t.tournament_game, 'game_title', '')),
         })
+        # Said here so no screen repeats the rule (production_access).
+        if user is not None:
+            row['may_run_production'] = may_run_production(user, t)
         data.append(row)
     return data
 
@@ -2363,7 +2458,7 @@ def get_organizer_tournaments(request):
             .select_related('tournament_game', 'tournament_creator')
             .order_by('-start_date_and_time')
         )
-        data = organizer_rows(tournaments)
+        data = organizer_rows(tournaments, user=user)
 
         return Response({'status': 'success', 'data': data}, status=status.HTTP_200_OK)
 
@@ -2383,7 +2478,8 @@ def get_helping_tournaments(request):
     `role` ('staff') and the `permissions` the person holds there. Identity is
     the session token and nothing else; a tournament appears only through the
     viewer's own staff row, never one they made themselves (that list is
-    `get_organizer_tournaments`, unchanged), and never a draft.
+    `get_organizer_tournaments`, unchanged). A draft is listed too: they were
+    told to open its console the day they were added.
     """
     session_token = request.headers.get('Authorization')
     if not session_token or not session_token.startswith('Bearer '):
@@ -2405,12 +2501,12 @@ def get_helping_tournaments(request):
         }
         tournaments = (
             Tournament.objects
-            .filter(tournament_id__in=list(held), is_draft=False)
+            .filter(tournament_id__in=list(held))
             .exclude(tournament_creator=user)
             .select_related('tournament_game', 'tournament_creator')
             .order_by('-start_date_and_time')
         )
-        data = organizer_rows(tournaments)
+        data = organizer_rows(tournaments, user=user)
         for row in data:
             row['role'] = 'staff'
             row['permissions'] = list(held.get(row.get('tournament_id') or row.get('id')) or [])
@@ -2525,6 +2621,9 @@ def _edit_tournament(request, tournament_id):
 
         if not is_owner and not acting_as_admin:
             return Response({ 'code': 'ONLY_TOURNAMENT_ORGANIZER_CAN','status': 'error', 'message': 'Only the tournament organizer can edit this tournament'}, status=status.HTTP_403_FORBIDDEN)
+
+        # As it arrived, for the rules that depend on what this request changes.
+        terms = choices.entry_terms(tournament)
 
         # Publishing a draft needs the choices a draft may leave blank.
         # Checked before anything is written: a refusal returned later in
@@ -2689,7 +2788,7 @@ def _edit_tournament(request, tournament_id):
             game = None
             if raw not in (None, '', 'null'):
                 game = (Games.objects.filter(game_id=raw).first()
-                        if str(raw).isdigit()
+                        if str(raw).isdecimal()
                         else Games.objects.filter(game_title__iexact=str(raw).strip()).first())
                 if game is None:
                     return Response({
@@ -2727,9 +2826,25 @@ def _edit_tournament(request, tournament_id):
                 'message': 'The welcome message can be at most %d characters.' % welcome.MESSAGE_MAX,
             }, status=status.HTTP_400_BAD_REQUEST)
 
+        # What this request may make undrawable, checked before the save.
+        was_draft = tournament.is_draft
+        before = (tournament.max_number_of_teams, tournament.min_number_of_teams,
+                  tournament.bracket_type)
+        has_places, places = choices.capacity_sent(request.data, tournament)
+        if has_places:
+            updated_fields += choices.set_capacity(tournament, places)
+
         for field in editable_text:
             val = request.data.get(field)
-            if val is None:
+            if val is None or field in ('player_size', 'max_number_of_teams'):
+                continue
+            if field == 'team_size' and val == '' and tournament.is_draft:
+                tournament.team_size = 0
+                updated_fields.append(field)
+                continue
+            if field in ('tournament_type', 'tournament_access'):
+                setattr(tournament, field, choices.read_choice(request.data, field))
+                updated_fields.append(field)
                 continue
             if field in numeric:
                 if val == '':
@@ -2765,15 +2880,24 @@ def _edit_tournament(request, tournament_id):
                 # nothing (found 13 October 2026, inbox 450). The format of a
                 # drawn bracket changes on the Brackets tab, which redraws it.
                 if (val != normalize_bracket_type(tournament.bracket_type, tournament.bracket_type)
-                        and tournament.bracket_matches.exists()):
+                        and tournament.is_drawn):
                     return Response({
                         'status': 'error',
                         'code': 'BRACKET_FORMAT_LOCKED',
                         'field': field,
                         'message': 'The bracket is drawn; change its format on the Brackets tab.',
                     }, status=status.HTTP_409_CONFLICT)
+            if field == 'prize_type':
+                val = val.replace('-', '_')
             setattr(tournament, field, val)
             updated_fields.append(field)
+
+        # The announced pool in coins follows the pool as typed, as on create.
+        if 'prize_pool_total' in request.data or 'prize_currency' in request.data:
+            tournament.prize_pool_total_vc = (
+                to_coins(tournament.prize_pool_total, (tournament.prize_currency or 'VC').upper())
+                or None) if tournament.prize_pool_total else None
+            updated_fields.append('prize_pool_total_vc')
 
         # Switching to winner takes all in this request, with no prize table
         # sent, leaves only the first place: the same one-row shape.
@@ -2789,16 +2913,6 @@ def _edit_tournament(request, tournament_id):
                 'status': 'error',
                 'code': 'END_BEFORE_START',
                 'message': 'The tournament cannot end before it starts.',
-            }, status=status.HTTP_400_BAD_REQUEST)
-
-        # Likewise a floor above the ceiling: it can never be satisfied, so the
-        # tournament could never start.
-        if (tournament.min_number_of_teams and tournament.max_number_of_teams
-                and tournament.min_number_of_teams > tournament.max_number_of_teams):
-            return Response({
-                'status': 'error',
-                'code': 'MIN_ABOVE_MAX',
-                'message': 'The fewest entrants cannot be more than the most.',
             }, status=status.HTTP_400_BAD_REQUEST)
 
         # A boolean cannot go through the loop above: "false" arriving as a
@@ -2844,31 +2958,24 @@ def _edit_tournament(request, tournament_id):
 
         # The wizard's word for the slot count. Sent as *_participants; the
         # columns are *_teams, and player_size is the same number again.
-        for sent, columns in (
-            ('max_number_of_participants',
-             ('max_number_of_teams', 'player_size')),
-            ('min_number_of_participants', ('min_number_of_teams',)),
-        ):
-            if sent not in request.data:
-                continue
-            raw = request.data.get(sent)
-            if raw in (None, ''):
-                continue
-            try:
-                value = tin.read_number(request.data, sent, column=columns[0], minimum=None)
-            except (TypeError, ValueError):
-                return Response({
-                    'status': 'error', 'code': 'INVALID_NUMBER', 'field': sent,
-                    'message': '%s has to be a number.' % sent,
-                }, status=status.HTTP_400_BAD_REQUEST)
-            if value < 0:
-                return Response({
-                    'status': 'error', 'code': 'INVALID_NUMBER', 'field': sent,
-                    'message': '%s cannot be negative.' % sent,
-                }, status=status.HTTP_400_BAD_REQUEST)
-            for column in columns:
-                setattr(tournament, column, value)
-                updated_fields.append(column)
+        # The wizard's word for Free or Paid. A continued draft sent it here
+        # and nothing read it, so changing it saved nothing.
+        if 'entry_type' in request.data:
+            kind = inputs.read_text(request.data, 'entry_type', max_length=5)
+            if kind in ('Free', 'Paid') or (not kind and tournament.is_draft):
+                tournament.entry_fee = kind
+                updated_fields.append('entry_fee')
+            if kind == 'Free':
+                tournament.entry_fee_price = Decimal('0')
+                updated_fields.append('entry_fee_price')
+
+        # (The places are set above.) Sent blank, the fewest goes back to the
+        # least the format needs.
+        if 'min_number_of_participants' in request.data:
+            tournament.min_number_of_teams = (
+                choices.read_places(request.data, 'min_number_of_participants')
+                or choices.format_minimum(tournament.bracket_type)[0])
+            updated_fields.append('min_number_of_teams')
 
         # The 22 organiser settings. clean() drops unknown keys and clamps the
         # numbers, so what is stored is always a whole valid object.
@@ -2911,23 +3018,7 @@ def _edit_tournament(request, tournament_id):
             names = _parse_sponsor_list(request.data, 'sponsor_names')
             types = _parse_sponsor_list(request.data, 'sponsor_types')
             usernames = _parse_sponsor_list(request.data, 'sponsor_usernames')
-            logos = request.FILES.getlist('sponsor_logos')
-            # Which sponsor each uploaded logo belongs to. A multipart parser
-            # drops a file part with no filename, so a blank slot cannot hold
-            # a sponsor's place in `sponsor_logos`; the screen names the
-            # sponsor's index for every file it really sends. Without the
-            # list the files are matched by position, as create does.
-            logo_index = _parse_sponsor_list(request.data, 'sponsor_logo_index')
-            logo_for = {}
-            if logo_index:
-                for pos, where in enumerate(logo_index):
-                    try:
-                        if pos < len(logos):
-                            logo_for[int(where)] = logos[pos]
-                    except (TypeError, ValueError):
-                        continue
-            else:
-                logo_for = {i: f for i, f in enumerate(logos)}
+            logo_for = _logos_by_sponsor(request)
 
             # A sponsor the organiser kept arrives with its id and no new logo;
             # it keeps the logo it has. Only ids of THIS tournament's sponsors
@@ -2973,7 +3064,9 @@ def _edit_tournament(request, tournament_id):
                     prize_data = json.loads(prize_data) if prize_data.strip() else []
                 except (json.JSONDecodeError, ValueError):
                     prize_data = []
-            if isinstance(prize_data, list):
+            # An empty table beside a winner figure is not "delete the prize".
+            if isinstance(prize_data, list) and not (
+                    not prize_data and tournament.prize_type == 'winner_takes_all'):
                 currency = (inputs.read_text(request.data, 'prize_currency', max_length=3)
                             or tournament.prize_currency or 'VC').upper()
                 rows, prize_error = _prize_rows(prize_data, currency)
@@ -2982,6 +3075,9 @@ def _edit_tournament(request, tournament_id):
                 tournament.prize_distributions.all().delete()
                 for row in rows:
                     TournamentPrizeDistribution.objects.create(tournament=tournament, **row)
+
+        if tournament.prize_type == 'no_prize' and 'prize_type' in request.data:
+            tournament.prize_distributions.all().delete()
 
         # File fields
         if request.FILES.get('rules_document'):
@@ -3039,8 +3135,57 @@ def _edit_tournament(request, tournament_id):
                 tournament.tournament_game = game
                 updated_fields.append('tournament_game')
 
+        answers = choices.read_answers(request.data)
+        if answers is not None:
+            tournament.wizard_answers = answers
+            updated_fields.append('wizard_answers')
+        # A venue typed without the wizard's tick (the Edit screen) is not a
+        # hidden one. Left ticked, the next wizard save would wipe it.
+        if ('hide_location' not in request.data
+                and str(request.data.get('tournament_location') or '').strip()
+                and (tournament.wizard_answers or {}).get('hide_location')):
+            tournament.wizard_answers = {key: value for key, value in tournament.wizard_answers.items()
+                                         if key != 'hide_location'}
+            updated_fields.append('wizard_answers')
+
+        # The wizard has no fewest box once only teams enter, so a figure left
+        # from single players that no longer fits could not be corrected there.
+        if (tournament.tournament_access == 'team' and terms[0] != 'team'
+                and 'min_number_of_participants' not in request.data
+                and 'min_number_of_teams' not in request.data
+                and tournament.max_number_of_teams
+                and (tournament.min_number_of_teams or 0) > tournament.max_number_of_teams):
+            tournament.min_number_of_teams = choices.format_minimum(tournament.bracket_type)[0]
+            updated_fields.append('min_number_of_teams')
+
+        choices.check_still_open(tournament, terms)
+
+        # What a public tournament cannot be without.
+        publishing = was_draft and not tournament.is_draft
+        if not tournament.tournament_title:
+            raise choices.Refused('TITLE_REQUIRED', 'Give the tournament a name.',
+                                  field='tournament_title')
+        if not tournament.is_draft and (publishing or 'start_date_and_time' in request.data
+                                        or 'end_date_and_time' in request.data):
+            if not (tournament.start_date_and_time and tournament.end_date_and_time):
+                raise choices.Refused('DATES_REQUIRED',
+                                      'Set when the tournament starts and ends before publishing.',
+                                      field='start_date_and_time')
+        if publishing:
+            choices.check_can_publish(tournament)
+        if tournament.tournament_access == 'individual' and tournament.team_size != 1:
+            tournament.team_size = 1
+            updated_fields.append('team_size')
+        if not tournament.is_draft and (publishing or before != (
+                tournament.max_number_of_teams, tournament.min_number_of_teams,
+                tournament.bracket_type)):
+            choices.check_capacity(tournament)
+
         if updated_fields:
             tournament.save(update_fields=updated_fields)
+        if publishing:
+            # The organiser's link, also when an admin publishes for them.
+            choices.link_chosen_event(tournament, tournament.tournament_creator or user)
         wizard_extras.apply(tournament, user, extras)
         if updated_fields:
 
@@ -3080,6 +3225,8 @@ def _edit_tournament(request, tournament_id):
             'message': 'Tournament updated',
             'data': {
                 'tournament_id': tournament.tournament_id,
+                # A rename moves the address, and the screen follows it.
+                'slug': tournament.slug,
                 'updated_fields': updated_fields,
                 # So the screen can say "you edited this as an admin" rather
                 # than letting somebody believe they own it.
@@ -3089,6 +3236,8 @@ def _edit_tournament(request, tournament_id):
 
     except Http404:
         return Response({ 'code': 'NOT_FOUND','status': 'error', 'message': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
+    except choices.Refused as e:
+        return e.response()
     except inputs.BadInput as e:
         # A value that cannot be read (a date sent as something other than
         # text) is the sender's mistake: a coded 400, never a 500. The

@@ -66,7 +66,7 @@ def _opponent(token, line):
     token = token.strip()
     if token == '-':
         return {'bye': True}
-    if token.isdigit():
+    if token.isdecimal():
         return {'seed': int(token)}
     kind, _, ref = token.partition(':')
     if kind.upper() in ('W', 'L') and _ID_ONLY.match(ref):
@@ -75,7 +75,7 @@ def _opponent(token, line):
         return {'reset': ref}
     if kind.upper() == 'X':
         parts = ref.split(':')
-        if len(parts) == 3 and _ID_ONLY.match(parts[0]) and parts[1] in ('1', '2') and parts[2].isdigit():
+        if len(parts) == 3 and _ID_ONLY.match(parts[0]) and parts[1] in ('1', '2') and parts[2].isdecimal():
             return {'lost_to': parts[0], 'side': int(parts[1]), 'round': int(parts[2])}
     raise SchemaError('SCHEMA_LINE', line=line)
 

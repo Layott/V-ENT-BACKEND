@@ -995,7 +995,7 @@ def set_wallet_pin(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    if len(str(new_pin)) != 4 or not str(new_pin).isdigit():
+    if len(str(new_pin)) != 4 or not str(new_pin).isdecimal():
         return Response(
             { 'code': 'PIN_MUST_EXACTLY_DIGITS','status': 'error', 'message': 'PIN must be exactly 4 digits'},
             status=status.HTTP_400_BAD_REQUEST,

@@ -89,4 +89,7 @@ class ModsOrderTests(TestCase):
                  {'match_id': self.match.pk, 'score_p1': 1, 'score_p2': 0,
                   'winner_registration_id': self.r1.pk})):
             res = self.post(path, body, self.stranger_auth)
-            self.assertEqual(res.status_code, 403, (path, res.content))
+            # The match doors answer a stranger as they answer a missing match
+            # (R88); the tournament door refuses them.
+            expected = 404 if '/match/' in path else 403
+            self.assertEqual(res.status_code, expected, (path, res.content))

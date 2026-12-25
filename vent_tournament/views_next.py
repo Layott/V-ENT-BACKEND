@@ -22,13 +22,15 @@ from rest_framework.permissions import AllowAny
 from vent_auth.actors import actor_from_request
 
 from . import next_actions, stage_engine
-from .access import permissions_of
+from .access import my_entry, permissions_of, place_ended
 from .views_stages import _err, _find, _ok, _viewer
 
 
 def _settle_what_time_settled(tournament):
     stage_engine.sweep_no_shows(tournament)
     stage_engine.sweep_auto_confirms(tournament)
+    stage_engine.sweep_ended_ladders(tournament)
+    tournament.refresh_from_db(fields=['status', 'completed_at'])
 
 
 @api_view(['GET'])
@@ -41,7 +43,12 @@ def next_actions_for_viewer(request, tournament_id):
     if tournament.is_draft:
         return _err('No such tournament.', 'TOURNAMENT_NOT_FOUND', status.HTTP_404_NOT_FOUND)
     _settle_what_time_settled(tournament)
-    return _ok({'actions': next_actions.for_viewer(_viewer(request), tournament)})
+    viewer = _viewer(request)
+    return _ok({'actions': next_actions.for_viewer(viewer, tournament),
+                # The place the viewer plays under, a team member's included,
+                # so the page does not offer them Register.
+                'my_entry': my_entry(viewer, tournament),
+                'place_ended': place_ended(viewer, tournament)})
 
 
 @api_view(['GET'])

@@ -200,7 +200,7 @@ def squad_detail(request, tournament_id, squad_id):
     # Deleting a squad that has played would take its results with it.
     played = TournamentRegistration.objects.filter(squad=squad).exclude(
         status='withdrawn').exists()
-    if played and tournament.bracket_matches.exists():
+    if played and tournament.is_drawn:
         return _error('That squad is already in the draw. Withdraw it instead.',
                       'ALREADY_IN_DRAW', status.HTTP_409_CONFLICT)
 

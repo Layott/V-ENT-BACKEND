@@ -43,6 +43,7 @@ _LINES = [
     ('cardCharge', r'(?P<brand>.+) ending (?P<last4>\w{2,4})'),
     ('premium', r'V-ENT premium, (?P<months>\d+) months?'),
     ('refundTournamentCancelled', r'Refund - cancelled tournament: (?P<title>.+)'),
+    ('refundEntryDeclined', r'Refund - entry declined: (?P<title>.+)'),
     ('refundNoCheckin', r'Refund - did not check in: (?P<title>.+)'),
     ('refundEventCancelled', r'Refund - (?P<event>.+) cancelled: (?P<code>\S+)'),
     # A party game's entry fee and its refund (inbox 449, vent_event/game_fees).

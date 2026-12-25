@@ -229,6 +229,7 @@ SENSITIVE = {
     'vent_tournament.tournamentinvite': {'code': 'an invitation code that admits somebody'},
     'vent_tournament.tournamentoverlay': {'token': 'the link a stream reads an overlay from'},
     'vent_tournament.broadcastsession': {'token': 'the link that controls a broadcast'},
+    'vent_tournament.studiokey': {'key': 'the key in the permanent studio links'},
     'vent_tournament.runsheet': {'token': 'the link a running order is read from'},
     'vent_partners.partner': {'verification_secret': 'a partner secret',
                               'sso_client_secret_hash': 'a partner secret hash'},

@@ -26,14 +26,21 @@ throbs looks cheap at 1080p and worse on a stream at 4500kbps.
 """
 
 # The house palette, as broadcast graphics use it: a dark surface that reads
-# over any footage, one committed hue, and white doing most of the work.
+# over any footage, one committed hue, and white doing most of the work. The
+# hue, the panel, the text and the typeface follow the production kit (the
+# runtime sets the `--kit-*` variables); with no kit set they are these values.
 INK = '#141416'
-SURFACE = '#212225'
+SURFACE = 'var(--kit-secondary, #212225)'
 RAISED = '#303136'
-BRAND = '#ED1C24'
+BRAND = 'var(--kit-primary, #ED1C24)'
 GOOD = '#4caf50'
-TEXT = '#FFFFFF'
+TEXT = 'var(--kit-text, #FFFFFF)'
 QUIET = 'rgba(255,255,255,0.62)'
+# For the designs with no accent of their own: the kit's main colour where it
+# is set, else what they were drawn with.
+HEAD = 'var(--kit-primary, %s)' % TEXT
+MARK = 'var(--kit-primary, %s)' % QUIET
+WIN = 'var(--kit-primary, %s)' % GOOD
 
 _SHELL = """<!doctype html>
 <html lang="en">
@@ -45,15 +52,16 @@ _SHELL = """<!doctype html>
   html, body { margin: 0; padding: 0; background: transparent; }
   body {
     width: 1920px; height: 1080px; overflow: hidden;
-    font-family: "Clash Grotesk", "Helvetica Neue", Arial, sans-serif;
+    font-family: var(--kit-font-primary, "Clash Grotesk"), "Helvetica Neue", Arial, sans-serif;
     color: %(text)s; -webkit-font-smoothing: antialiased;
   }
   .stage { position: absolute; inset: 0; }
+  /* A picture with nothing to show draws nothing, never an empty outline. */
+  img:not([src]) { visibility: hidden; }
   /* Motion only for arriving, and only once. Nothing here loops. */
   @keyframes rise { from { opacity: 0; transform: translateY(18px); }
                     to   { opacity: 1; transform: none; } }
   .in { animation: rise .32s cubic-bezier(.2,.7,.3,1) both; }
-  @media (prefers-reduced-motion: reduce) { .in { animation: none; } }
 %(css)s
 </style>
 </head>
@@ -96,15 +104,15 @@ def _scorebar():
        'quiet': QUIET}
     body = """  <div class="bar in">
     <div class="side">
-      <img class="crest" src="" data-vent-src="team.logo" alt="">
-      <span class="who" data-vent="team.name">ALIEN X</span>
+      <img class="crest" data-vent-src="team.logo" alt="">
+      <span class="who" data-vent="team.name">TEAM ONE</span>
     </div>
     <div class="score">
       <span data-vent="team.points_for">0</span>
       <span data-vent="team.points_against">0</span>
     </div>
     <div class="side away">
-      <img class="crest" src="" data-vent-src="tournament.logo" alt="">
+      <img class="crest" data-vent-src="tournament.logo" alt="">
       <span class="who" data-vent="tournament.game">EA FC 26</span>
     </div>
   </div>
@@ -118,7 +126,7 @@ def _standings():
   .panel { position: absolute; left: 120px; top: 120px; width: 760px;
            background: %(surface)s; border-radius: 18px; padding: 34px 34px 20px;
            box-shadow: 0 18px 44px rgba(0,0,0,.5); }
-  .head { font-size: 40px; font-weight: 800; margin: 0 0 6px; }
+  .head { font-size: 40px; font-weight: 800; margin: 0 0 6px; color: %(head)s; }
   .sub { font-size: 22px; color: %(quiet)s; margin: 0 0 24px; }
   table { width: 100%%; border-collapse: collapse; font-size: 26px; }
   /* Zebra fill rather than rules between rows. */
@@ -130,7 +138,7 @@ def _standings():
   .num { text-align: right; font-variant-numeric: tabular-nums; width: 92px; }
   .crest { width: 34px; height: 34px; object-fit: contain;
            vertical-align: middle; margin-right: 12px; }
-""" % {'surface': SURFACE, 'raised': RAISED, 'quiet': QUIET}
+""" % {'surface': SURFACE, 'raised': RAISED, 'quiet': QUIET, 'head': HEAD}
     body = """  <div class="panel in">
     <p class="head" data-vent="tournament.title">Naija Weekly</p>
     <p class="sub" data-vent="tournament.game">EA FC 26</p>
@@ -140,7 +148,7 @@ def _standings():
       <tbody data-vent-repeat="standings">
         <tr>
           <td data-vent="place">1</td>
-          <td><img class="crest" src="" data-vent-src="logo" alt=""><span data-vent="name">ALIEN X</span></td>
+          <td><img class="crest" data-vent-src="logo" alt=""><span data-vent="name">TEAM ONE</span></td>
           <td class="num" data-vent="played">6</td>
           <td class="num" data-vent="won">5</td>
           <td class="num" data-vent="lost">1</td>
@@ -165,8 +173,8 @@ def _lower_third():
     body = """  <div class="lt in">
     <div class="flag"></div>
     <div class="body">
-      <div class="name" data-vent="player.ign">Winlola</div>
-      <div class="role" data-vent="team.name">ALIEN X</div>
+      <div class="name" data-vent="player.ign">Player One</div>
+      <div class="role" data-vent="team.name">TEAM ONE</div>
     </div>
   </div>"""
     return _page('Lower third', css, body)
@@ -180,7 +188,7 @@ def _player_card():
   .shot { width: 100%%; height: 440px; object-fit: cover; display: block;
           background: %(raised)s; }
   .meta { padding: 26px 30px 30px; }
-  .ign { font-size: 46px; font-weight: 800; }
+  .ign { font-size: 46px; font-weight: 800; color: %(head)s; }
   .id { font-size: 22px; color: %(quiet)s; margin-top: 4px; }
   .team { margin-top: 18px; display: inline-block; background: %(raised)s;
           border-radius: 8px; padding: 8px 16px; font-size: 22px; }
@@ -189,13 +197,13 @@ def _player_card():
   .k { font-size: 16px; color: %(quiet)s; text-transform: uppercase;
        letter-spacing: .08em; }
   .v { font-size: 34px; font-weight: 800; font-variant-numeric: tabular-nums; }
-""" % {'surface': SURFACE, 'raised': RAISED, 'quiet': QUIET}
+""" % {'surface': SURFACE, 'raised': RAISED, 'quiet': QUIET, 'head': HEAD}
     body = """  <div class="card in">
-    <img class="shot" src="" data-vent-src="player.img" alt="">
+    <img class="shot" data-vent-src="player.img" alt="">
     <div class="meta">
-      <div class="ign" data-vent="player.ign">Winlola</div>
+      <div class="ign" data-vent="player.ign">Player One</div>
       <div class="id" data-vent="player.id">1042</div>
-      <div class="team" data-vent="team.name">ALIEN X</div>
+      <div class="team" data-vent="team.name">TEAM ONE</div>
       <div class="stats">
         <div class="stat"><div class="k">Played</div>
           <div class="v" data-vent="team.played">6</div></div>
@@ -225,14 +233,14 @@ def _bracket():
   .nm { font-size: 26px; font-weight: 600; overflow: hidden;
         text-overflow: ellipsis; white-space: nowrap; }
   .pts { margin-left: auto; font-size: 26px; font-weight: 800;
-         font-variant-numeric: tabular-nums; color: %(good)s; }
-""" % {'surface': SURFACE, 'raised': RAISED, 'ink': INK, 'good': GOOD}
+         font-variant-numeric: tabular-nums; color: %(win)s; }
+""" % {'surface': SURFACE, 'raised': RAISED, 'ink': INK, 'win': WIN}
     body = """  <div class="wrap in">
     <p class="head" data-vent="tournament.title">Naija Weekly</p>
     <div class="grid" data-vent-repeat="teams">
       <div class="seat">
         <span class="pos" data-vent="place">1</span>
-        <span class="nm" data-vent="name">ALIEN X</span>
+        <span class="nm" data-vent="name">TEAM ONE</span>
         <span class="pts" data-vent="won">5</span>
       </div>
     </div>
@@ -257,7 +265,7 @@ def _ticker():
     <div class="badge" data-vent="tournament.game">EA FC 26</div>
     <div class="items" data-vent-repeat="standings">
       <div class="item">
-        <span class="n" data-vent="name">ALIEN X</span>
+        <span class="n" data-vent="name">TEAM ONE</span>
         <span class="s" data-vent="won">5</span>
       </div>
     </div>
@@ -269,7 +277,7 @@ def _intro():
     css = """
   .card { position: absolute; left: 140px; bottom: 160px; }
   .kicker { font-size: 26px; letter-spacing: .16em; text-transform: uppercase;
-            color: %(quiet)s; }
+            color: %(mark)s; }
   .big { font-size: 120px; font-weight: 800; line-height: 1.02;
          margin: 14px 0 20px; max-width: 1100px; }
   .row { display: flex; gap: 14px; }
@@ -277,16 +285,17 @@ def _intro():
           font-size: 28px; }
   .mark { position: absolute; right: 140px; bottom: 160px; width: 220px;
           height: 220px; object-fit: contain; }
-""" % {'quiet': QUIET, 'surface': SURFACE}
+""" % {'quiet': QUIET, 'surface': SURFACE, 'mark': MARK}
     body = """  <div class="card in">
     <div class="kicker">Starting soon</div>
-    <div class="big" data-vent="tournament.title">Naija Free Fire Weekly</div>
+    <div class="big" data-vent="tournament.title">Naija Weekly</div>
     <div class="row">
       <span class="chip" data-vent="tournament.game">EA FC 26</span>
-      <span class="chip" data-vent="tournament.starts_at">Saturday, 7pm</span>
+      <span class="chip" data-vent="tournament.starts_date">Sat 26 Dec</span>
+      <span class="chip" data-vent="tournament.starts_time">19:00</span>
     </div>
   </div>
-  <img class="mark" src="" data-vent-src="tournament.logo" alt="">"""
+  <img class="mark" data-vent-src="tournament.logo" alt="">"""
     return _page('Starting soon', css, body)
 
 
@@ -294,7 +303,7 @@ def _outro():
     css = """
   .card { position: absolute; left: 140px; top: 150px; }
   .kicker { font-size: 26px; letter-spacing: .16em; text-transform: uppercase;
-            color: %(quiet)s; }
+            color: %(mark)s; }
   .big { font-size: 104px; font-weight: 800; margin: 12px 0 8px; }
   .sub { font-size: 32px; color: %(quiet)s; }
   .final { position: absolute; right: 140px; top: 150px; width: 620px;
@@ -307,10 +316,10 @@ def _outro():
   .line .p { width: 40px; font-weight: 800; }
   .line .w { margin-left: auto; font-weight: 800; color: %(good)s;
              font-variant-numeric: tabular-nums; }
-""" % {'quiet': QUIET, 'surface': SURFACE, 'raised': RAISED, 'good': GOOD}
+""" % {'quiet': QUIET, 'surface': SURFACE, 'raised': RAISED, 'good': GOOD, 'mark': MARK}
     body = """  <div class="card in">
     <div class="kicker">Thanks for watching</div>
-    <div class="big" data-vent="tournament.title">Naija Free Fire Weekly</div>
+    <div class="big" data-vent="tournament.title">Naija Weekly</div>
     <div class="sub" data-vent="tournament.game">EA FC 26</div>
   </div>
   <div class="final in">
@@ -318,7 +327,7 @@ def _outro():
     <div data-vent-repeat="standings">
       <div class="line">
         <span class="p" data-vent="place">1</span>
-        <span data-vent="name">ALIEN X</span>
+        <span data-vent="name">TEAM ONE</span>
         <span class="w" data-vent="won">5</span>
       </div>
     </div>
@@ -347,7 +356,7 @@ def _now_next():
   .nextRoom { font-size: 22px; color: %(quiet)s; margin-top: 4px; }
 """ % {'surface': SURFACE, 'quiet': QUIET, 'brand': BRAND, 'raised': RAISED}
     body = """  <div class="panel in">
-    <div class="venue" data-vent="event.venue">Alliance Francaise, Ikoyi</div>
+    <div class="venue" data-vent="event.venue">Landmark Centre, Lagos</div>
     <div class="k">On now</div>
     <div class="now" data-vent="event.now_on">Opening panel</div>
     <span class="room" data-vent="event.room">Main hall</span>
@@ -385,7 +394,7 @@ def _programme():
   .panel { position: absolute; right: 120px; top: 120px; width: 720px;
            background: %(surface)s; border-radius: 18px; padding: 34px 34px 22px;
            box-shadow: 0 18px 44px rgba(0,0,0,.5); }
-  .head { font-size: 38px; font-weight: 800; margin: 0 0 22px; }
+  .head { font-size: 38px; font-weight: 800; margin: 0 0 22px; color: %(head)s; }
   .row { display: flex; gap: 18px; padding: 16px 18px; border-radius: 10px;
          align-items: baseline; }
   .row:nth-child(odd) { background: %(raised)s; }
@@ -393,12 +402,12 @@ def _programme():
        width: 150px; flex: none; }
   .ti { font-size: 30px; font-weight: 700; }
   .rm { margin-left: auto; font-size: 22px; color: %(quiet)s; }
-""" % {'surface': SURFACE, 'raised': RAISED, 'quiet': QUIET}
+""" % {'surface': SURFACE, 'raised': RAISED, 'quiet': QUIET, 'head': HEAD}
     body = """  <div class="panel in">
     <p class="head" data-vent="event.name">Lagos Anime Con</p>
     <div data-vent-repeat="programme">
       <div class="row">
-        <span class="t" data-vent="starts_at">11:00</span>
+        <span class="t" data-vent="starts_time">11:00</span>
         <span class="ti" data-vent="title">Opening panel</span>
         <span class="rm" data-vent="room">Main hall</span>
       </div>
@@ -412,18 +421,18 @@ def _sponsor_wall():
   .wall { position: absolute; left: 0; right: 0; bottom: 0; background: %(ink)s;
           padding: 26px 60px; display: flex; align-items: center; gap: 54px; }
   .k { font-size: 20px; letter-spacing: .14em; text-transform: uppercase;
-       color: %(quiet)s; flex: none; }
+       color: %(mark)s; flex: none; }
   .list { display: flex; align-items: center; gap: 48px; overflow: hidden; }
   .one { display: flex; align-items: center; gap: 16px; white-space: nowrap; }
   .one img { height: 58px; object-fit: contain; }
   .one span { font-size: 26px; font-weight: 600; }
-""" % {'ink': INK, 'quiet': QUIET}
+""" % {'ink': INK, 'mark': MARK}
     body = """  <div class="wall">
     <div class="k">With thanks to</div>
     <div class="list" data-vent-repeat="sponsors">
       <div class="one">
-        <img src="" data-vent-src="logo" alt="">
-        <span data-vent="name">Vermillion Encore</span>
+        <img data-vent-src="logo" alt="">
+        <span data-vent="name">Sponsor name</span>
       </div>
     </div>
   </div>"""
@@ -444,16 +453,17 @@ def _doors():
            transform: translateY(-50%%); background: %(surface)s;
            border-radius: 20px; padding: 40px 52px; text-align: center; }
   .count .v { font-size: 132px; font-weight: 800; line-height: 1;
-              font-variant-numeric: tabular-nums; color: %(good)s; }
+              font-variant-numeric: tabular-nums; color: %(win)s; }
   .count .k { font-size: 22px; letter-spacing: .12em; text-transform: uppercase;
               color: %(quiet)s; margin-top: 12px; }
-""" % {'quiet': QUIET, 'surface': SURFACE, 'good': GOOD}
+""" % {'quiet': QUIET, 'surface': SURFACE, 'win': WIN}
     body = """  <div class="card in">
     <div class="kicker">Doors open</div>
     <div class="big" data-vent="event.name">Lagos Anime Con</div>
     <div class="row">
-      <span class="chip" data-vent="event.venue">Alliance Francaise, Ikoyi</span>
-      <span class="chip" data-vent="event.starts_at">Saturday, 11am</span>
+      <span class="chip" data-vent="event.venue">Landmark Centre, Lagos</span>
+      <span class="chip" data-vent="event.starts_date">Sat 26 Dec</span>
+      <span class="chip" data-vent="event.starts_time">11:00</span>
     </div>
   </div>
   <div class="count in">

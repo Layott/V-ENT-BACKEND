@@ -28,12 +28,14 @@ from . import formats
 
 
 class SettingsError(ValueError):
-    def __init__(self, code, field, detail=None):
+    def __init__(self, code, field, detail=None, message=None):
         super().__init__(code)
         self.code = code
         self.field = field
         # Where in a written schema the fault is: {'match': 'C'} or {'line': 3}.
         self.detail = detail or {}
+        # A sentence that names what is wrong, when the code alone does not.
+        self.message = message
 
 
 # `none`: the upper and the lower bracket winners never meet and both go
@@ -303,6 +305,155 @@ def is_table(format_key):
     return bool(fmt and fmt.advancement in ('table', 'swiss'))
 
 
+# ---------------------------------------------------------------------------
+# What a format uses (brackets 720, K57, K59, K60)
+# ---------------------------------------------------------------------------
+# The one list of which options a format reads. `clean` stores only these, so
+# an option outside the list changes nothing in a draw, and the wizard, Edit
+# and the planner ask the catalogue instead of listing formats of their own.
+#
+#   third_place   a match between the two semi-final losers
+#   every_place   losers play on for every place
+#   final_length  a longer final ("longer as it progresses")
+#   legs          home and away on a table, two legs in a knockout
+#   seeding       the order of the field matters to the draw
+#   best_of       how many games a match is played over
+#   streak        winner stays on: wins in a row that end it
+#   table_points  points for a win and a draw
+
+_KNOCKOUT_USES = ('final_length', 'legs', 'seeding', 'best_of')
+_TABLE_USES = ('legs', 'seeding', 'best_of', 'table_points')
+
+USES = {
+    'single_elimination': ('third_place', 'every_place') + _KNOCKOUT_USES,
+    'double_elimination': _KNOCKOUT_USES,
+    'stepladder': _KNOCKOUT_USES,
+    'page_playoff': _KNOCKOUT_USES,
+    'custom_bracket': _KNOCKOUT_USES,
+    'bracket_groups': ('final_length', 'seeding', 'best_of'),
+    'gsl': ('seeding', 'best_of'),
+    'winner_stays_on': ('seeding', 'best_of', 'streak'),
+    'challenge_ladder': ('seeding', 'best_of'),
+    'round_robin': _TABLE_USES,
+    'league': _TABLE_USES,
+    'ladder': _TABLE_USES,
+    'aggregate_2v2': _TABLE_USES,
+    'league_phase': ('seeding', 'best_of', 'table_points'),
+    'swiss': ('seeding', 'best_of', 'table_points'),
+    'battle_royale': ('seeding',),
+}
+
+# The stored keys behind each name (`seeding` and `table_points` are not stage
+# settings: the first is how a draw is ordered, the second is scoring rules).
+USES_KEYS = {
+    'third_place': ('third_place',),
+    'every_place': ('every_place',),
+    'final_length': ('final_best_of',),
+    'legs': ('legs', 'knockout_legs'),
+    'best_of': ('best_of',),
+    'streak': ('streak_target', 'max_matches'),
+}
+
+
+def uses_of(format_key, settings=None, entrants=None):
+    """The options `format_key`, set up as `settings`, reads. Settings narrow
+    it: a knockout that stops at a threshold has no final and no third place,
+    and playing every place out replaces the third-place match. So does a known
+    field under four: it has one semi-final loser at most."""
+    fmt = formats.get(format_key)
+    if fmt is None:
+        return []
+    out = list(USES.get(fmt.key, ()))
+    settings = settings or {}
+    drop = set()
+    if fmt.key in ('single_elimination', 'double_elimination', 'bracket_groups') \
+            and threshold_of(settings):
+        drop.update(('final_length', 'third_place', 'every_place'))
+    if settings.get('every_place') or (entrants is not None and entrants < 4):
+        drop.add('third_place')
+    return [name for name in out if name not in drop]
+
+
+def needs_settings(format_key):
+    """Whether a stage of this format cannot be played on its defaults: it
+    needs something written first (a custom bracket needs its bracket)."""
+    try:
+        clean(format_key, {})
+    except SettingsError:
+        return True
+    return False
+
+
+def needs_settings_message(format_key):
+    fmt = formats.get(format_key)
+    return '%s needs its bracket first.' % (fmt.label if fmt else format_key)
+
+
+def _plain_draws(format_key):
+    return 'allowed' if is_table(format_key) else 'penalties'
+
+
+def carry(old_key, old, new_key, sent=None):
+    """(settings, dropped) for a stage changing format (K19): every play
+    setting the new format also uses is kept, what it does not use is named
+    in `dropped`. `sent` (the organiser's own, this time) wins over both."""
+    old, sent = dict(old or {}), dict(sent or {})
+    fmt = formats.get(new_key)
+    if fmt is None:
+        return sent, []
+    if fmt.key == old_key:
+        kept = dict(old)
+    else:
+        kept = {}
+        names = ['check_in_minutes', 'room_settings']
+        if fmt.key != 'battle_royale':
+            names.append('room_host')
+            for use in uses_of(fmt.key):
+                names.extend(USES_KEYS.get(use, ()))
+            # Only a chosen answer is carried: a knockout's untouched
+            # "penalties" must not stop a table counting draws.
+            if old.get('draws') != _plain_draws(old_key) \
+                    and not (fmt.needs_winner and old.get('draws') == 'allowed'):
+                names.append('draws')
+        for name in names:
+            if name not in old:
+                continue
+            # A best of two can be drawn, so a knockout cannot keep it.
+            if name == 'best_of' and fmt.needs_winner and old[name] == 2:
+                continue
+            kept[name] = old[name]
+    merged = dict(kept, **sent)
+    try:
+        new = clean(fmt.key, merged)
+    except SettingsError:
+        return merged, []      # the plan check refuses it with its code
+    try:
+        plain = clean(old_key, {})
+    except SettingsError:
+        plain = {}
+    dropped = sorted(
+        name for name, value in old.items()
+        if name not in sent and value != plain.get(name) and new.get(name) != value
+        # A schema nobody wrote for the old format is not a choice lost.
+        and name not in ('schema', 'schema_text') and value not in (None, '', {}, False, 0))
+    return merged, dropped
+
+
+def group_count(format_key, settings, groups, entrants):
+    """How many groups a stage of `entrants` plays in, the number the draw
+    uses; 1 for one field. None when the format works it out from the field
+    and the field is not known yet."""
+    groups = int(groups or 0)
+    if format_key == 'gsl':
+        return None if entrants is None else max(int(entrants) // 4, 1)
+    if format_key == 'bracket_groups' and groups < 2:
+        if entrants is None:
+            return None
+        size = int((settings or {}).get('group_size') or 4)
+        return max(1, -(-int(entrants) // size))
+    return max(groups, 1)
+
+
 def clean(format_key, raw):
     """The stored settings for one stage of `format_key`.
 
@@ -436,12 +587,17 @@ def clean(format_key, raw):
         cleaned_rounds[str(rnd_no)] = _int(value, 'round_best_of',
                                            *BEST_OF_RANGE, 1)
     out['round_best_of'] = cleaned_rounds
+    uses = uses_of(key, out)
+    if fmt is not None and 'final_length' not in uses:
+        out['final_best_of'] = 0
 
     # A knockout match played over two legs on aggregate. Not offered on a
     # table: there, home and away is `legs` above, two separate fixtures.
     if not table:
         out['knockout_legs'] = _int(raw.get('knockout_legs'), 'knockout_legs',
                                     1, 2, 1)
+        if fmt is not None and 'legs' not in uses:
+            out['knockout_legs'] = 1
 
     # What happens when a match ends level. A table takes the draw; a knockout
     # needs a decider, and in football that is penalties.
@@ -449,8 +605,13 @@ def clean(format_key, raw):
     draws = str(raw.get('draws') or default_draws).strip().lower()
     if draws not in DRAW_RULES:
         raise SettingsError('UNKNOWN_CHOICE', 'draws')
+    if draws == 'allowed' and fmt is not None and fmt.allowed_draws_is_unset:
+        draws = default_draws
     if draws == 'allowed' and not table:
-        raise SettingsError('KNOCKOUT_NEEDS_A_WINNER', 'draws')
+        raise SettingsError(
+            'KNOCKOUT_NEEDS_A_WINNER', 'draws',
+            message='This format needs a winner. Under "When it ends level", choose '
+                    'Penalties or The organiser names the winner.')
     out['draws'] = draws
 
     # ---- match day -------------------------------------------------------
@@ -478,8 +639,8 @@ def best_of_for(settings, round_number, rounds_total, is_final=False):
     return int(settings.get('best_of') or 1)
 
 
-def for_tournament(tournament):
-    """Match settings for a tournament that runs as one format.
+def for_tournament(tournament, key=None):
+    """Match settings for a tournament that runs as one format (`key`, or its own).
 
     Built from the options the wizard has always saved and nothing read:
     `best_of`, `best_of_mode`, `best_of_final`, `third_place_match`. So a
@@ -489,7 +650,7 @@ def for_tournament(tournament):
     from .services.bracket import normalize_bracket_type
 
     opts = tournament_options.clean(getattr(tournament, 'options', None))
-    key = normalize_bracket_type(tournament.bracket_type)
+    key = key or normalize_bracket_type(tournament.bracket_type)
     raw = {
         'best_of': opts.get('best_of') or 1,
         'third_place': opts.get('third_place_match'),
@@ -505,7 +666,9 @@ def for_tournament(tournament):
     try:
         return clean(key, raw)
     except SettingsError:
-        return clean(key, {})
+        # A format that cannot be played on its defaults (a custom bracket
+        # published as one format before that was refused) has no settings.
+        return {} if needs_settings(key) else clean(key, {})
 
 
 def of_match(match):

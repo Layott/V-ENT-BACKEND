@@ -81,6 +81,40 @@ class FillTests(TestCase):
         ko.refresh_from_db()
         self.assertEqual(ko.status, 'running')
 
+    def saved_again(self, t, user, **change):
+        """The plan as the screen sends it back, with `change` on the groups."""
+        from . import bracket_edit, progressions
+        rows = [{'id': s.id, 'label': s.label, 'format': s.format, 'groups': s.groups,
+                 'advances': s.advances, 'placement': s.placement, 'settings': s.settings}
+                for s in t.stages.order_by('order')]
+        rows[0].update(change)
+        with transaction.atomic():
+            return bracket_edit.save_plan(t, rows, user)
+
+    def test_saving_the_plan_again_keeps_the_seats_waiting(self):
+        # Inbox 708: the Cup's plan was saved after its knockout was drawn, and
+        # the send that followed filled nobody.
+        t, creator, first, ko = groups_into_knockout()
+        draw_early(ko, creator)
+        self.saved_again(t, creator, label='The groups')
+        waiting = MatchSlot.objects.filter(match__stage=ko, kind='place')
+        self.assertEqual(waiting.count(), 4)
+        self.assertFalse(waiting.filter(progression__isnull=True).exists())
+        play_out(first)
+        advance(first, creator)
+        one, two = ko.matches.filter(round_number=1).order_by('match_number')
+        self.assertTrue(all((one.participant_1_id, one.participant_2_id,
+                             two.participant_1_id, two.participant_2_id)))
+
+    def test_a_link_with_seats_waiting_cannot_change(self):
+        from .bracket_edit import EditError
+        t, creator, first, ko = groups_into_knockout()
+        draw_early(ko, creator)
+        with self.assertRaises(EditError) as caught:
+            self.saved_again(t, creator, advances=1)
+        self.assertEqual(caught.exception.code, 'SEATS_WAIT_ON_LINK')
+        self.assertEqual(MatchSlot.objects.filter(match__stage=ko, progression__isnull=False).count(), 4)
+
     def test_merge_fills_pool_by_pool(self):
         t, creator, regs = field(8, 'round_robin')
         ids = [r.id for r in regs]

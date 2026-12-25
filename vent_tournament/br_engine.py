@@ -51,6 +51,14 @@ def settings_of(stage):
     return stage_settings.clean_battle_royale(raw)
 
 
+def _refuse_closed(stage):
+    """A finished stage says whether it can be opened again, the same answer
+    every format gets."""
+    from .bracket_edit import closed_stage
+    code, message, data = closed_stage(stage)
+    raise BRError(code, message=message, **data)
+
+
 # ---------------------------------------------------------------------------
 # The stage a one-format battle royale runs in
 # ---------------------------------------------------------------------------
@@ -271,7 +279,7 @@ def move_seat(stage, registration_id, lobby_number):
 def add_map(lobby):
     from .models import BRMap
     if lobby.stage.status == 'complete':
-        raise BRError('STAGE_CLOSED')
+        _refuse_closed(lobby.stage)
     number = (lobby.maps.order_by('-number').values_list('number', flat=True).first() or 0) + 1
     if number > 30:
         raise BRError('TOO_MANY_MATCHES')
@@ -464,7 +472,7 @@ def enter_results(br_map, rows, user, via='manual'):
 
     stage = br_map.lobby.stage
     if stage.status == 'complete':
-        raise BRError('STAGE_CLOSED')
+        _refuse_closed(stage)
     settings = settings_of(stage)
     cleaned = clean_rows(br_map, rows)
     with transaction.atomic():
@@ -497,7 +505,7 @@ def enter_results(br_map, rows, user, via='manual'):
 def clear_results(br_map):
     stage = br_map.lobby.stage
     if stage.status == 'complete':
-        raise BRError('STAGE_CLOSED')
+        _refuse_closed(stage)
     with transaction.atomic():
         br_map.results.all().delete()
         br_map.status = 'pending'

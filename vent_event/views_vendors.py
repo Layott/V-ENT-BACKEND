@@ -178,7 +178,7 @@ def _vendor_by_ref(ref, **extra):
     ref = str(ref)
     qs = Vendor.objects.select_related('event')
     found = qs.filter(slug=ref, **extra).first()
-    if found is None and ref.isdigit():
+    if found is None and ref.isdecimal():
         found = qs.filter(id=int(ref), **extra).first()
     return found
 

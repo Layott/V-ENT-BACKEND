@@ -228,6 +228,15 @@ PAIRS = [
                        r"def overlay_detail"),
     ),
     (
+        'an uploaded overlay can be wired to data on both sides',
+        'An organiser could upload an event design and had nowhere to connect '
+        'it, with no sentence saying why (production audit, finding 20).',
+        'event', (BACKEND, 'vent_event/urls.py',
+                  r'overlays/<int:overlay_id>/bindings/'),
+        'tournament', (BACKEND, 'vent_tournament/urls.py',
+                       r'overlays/<int:overlay_id>/bindings/'),
+    ),
+    (
         'the payload says which organisation runs this',
         'A column both endpoints accept and no payload reports is a column no '
         'screen can show, which is how the organisation field sat unused on '
@@ -299,7 +308,7 @@ PAIRS = [
         'happen." A tournament cancel refunded entry fees for weeks while an '
         'event had no organiser cancel at all and the admin cancel refunded nobody.',
         'event', (BACKEND, 'vent_event/views_delete.py', r'def cancel_event[\s\S]*refund_event'),
-        'tournament', (BACKEND, 'vent_tournament/views_bracket.py', r'def cancel_tournament[\s\S]*tx_type=.refund.'),
+        'tournament', (BACKEND, 'vent_tournament/views_bracket.py', r'def cancel_tournament[\s\S]*refund_entry\('),
     ),
 
     # P8, approved sites (design 14c): an event's tickets and a tournament's

@@ -64,6 +64,7 @@ def _scope(tournament):
         # Lines inside the tournament only; a feed to another one stays on live.
         m.Progression.objects.filter(source__tournament=t, target__tournament=t),
         m.TournamentOverlay.objects.filter(tournament=t),
+        m.ProductionKit.objects.filter(tournament=t),
         m.StudioAsset.objects.filter(tournament=t) if _has_field(m.StudioAsset, 'tournament')
         else m.StudioAsset.objects.none(),
         sessions,

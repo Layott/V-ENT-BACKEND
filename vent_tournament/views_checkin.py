@@ -44,11 +44,12 @@ def _err(message, code='ERROR', http_status=status.HTTP_400_BAD_REQUEST, data=No
 
 
 def _registration_for(tournament, user):
-    """The entry this person controls: their own, or their team's."""
-    own = tournament.registrations.filter(user=user).first()
-    if own is not None:
-        return own
-    return tournament.registrations.filter(team__team_owner=user).first()
+    """The entry this person acts for: their own, their team's or their
+    squad's. One that was declined is no entry."""
+    from .access import places_of
+    mine = [r for r in places_of(user, tournament).exclude(status__in=('withdrawn', 'declined'))
+            if r.acting_user is not None and r.acting_user.user_id == user.user_id]
+    return next((r for r in mine if r.user_id), mine[0] if mine else None)
 
 
 def _label(registration):
@@ -106,14 +107,16 @@ def check_in_status(request, tournament_id):
         # A paid entrant who does not check in keeps no refund (CEO D-1,
         # 28 and 29 September 2026), so the strip says so to the people it
         # costs, before the window closes rather than after.
-        'entry_fee_paid': bool(registration and registration.entry_fee_paid),
+        # A free entry is stored as paid, with nothing to lose.
+        'entry_fee_paid': bool(registration and registration.entry_fee_paid
+                               and tournament.entry_fee == 'Paid'),
         'refund_no_shows': window['refund_no_shows'],
         'entry_fee_charged': tournament.entry_fee == 'Paid' and (tournament.entry_fee_price or 0) > 0,
         # Once the bracket is drawn, check-in is history: closing it is
         # refused (BRACKET_EXISTS), so the strip must not offer it (second
         # bracket walk, 28 September 2026: "Close check-in" on a finished
         # tournament).
-        'bracket_drawn': tournament.bracket_matches.exists(),
+        'bracket_drawn': tournament.is_drawn,
         'checked_in_count': tournament.registrations.filter(
             status__in=('pending', 'confirmed'), checked_in_at__isnull=False,
         ).count(),
@@ -143,7 +146,7 @@ def check_in(request, tournament_id):
         return _err('You are not registered for this tournament.', 'NOT_REGISTERED',
                     status.HTTP_403_FORBIDDEN)
 
-    if registration.status in ('disqualified', 'withdrawn'):
+    if registration.status in TournamentRegistration.GONE:
         return _err('This entry is no longer in the tournament.', 'NOT_ACTIVE',
                     status.HTTP_409_CONFLICT)
 
@@ -166,29 +169,6 @@ def check_in(request, tournament_id):
     registration.checked_in_at = now
     registration.save(update_fields=['checked_in_at'])
     return _ok({'checked_in': True, 'checked_in_at': now}, 'You are checked in.')
-
-
-def _refund_no_show(tournament, registration, locked_wallets):
-    """Give an entrant taken out for not checking in back what they paid.
-
-    Only when the organiser chose to (`refund_no_shows`). What they paid comes
-    from the entry's own ledger lines, which also reverses the organiser's take
-    and the fee, exactly as a cancel does. Returns the coins refunded, or None
-    when there is no wallet to pay into.
-    """
-    from vent_event import ledger as money_ledger
-    wallet = wallet_service.wallet_for_registration(registration, locked_wallets)
-    if wallet is None:
-        return None
-    _reversed, paid = money_ledger.reverse_entry(registration, 'Did not check in')
-    coins = paid if paid is not None else int(tournament.entry_fee_price)
-    wallet_service.credit(
-        wallet, coins,
-        tx_type='refund',
-        description=f'Refund - did not check in: {tournament.tournament_title}',
-        tournament=tournament,
-    )
-    return coins
 
 
 @api_view(['POST'])
@@ -214,7 +194,7 @@ def close_check_in(request, tournament_id):
     if window is None:
         return _err('This tournament does not use check-in.', 'NOT_REQUIRED')
 
-    if tournament.bracket_matches.exists():
+    if tournament.is_drawn:
         return _err('The bracket has already been generated for this tournament.',
                     'BRACKET_EXISTS', status.HTTP_409_CONFLICT)
 
@@ -264,11 +244,11 @@ def close_check_in(request, tournament_id):
                 registration.forfeited_reason = 'Did not check in'
                 fields = ['status', 'forfeited_reason']
                 refunded = 0
-                if refund and registration.entry_fee_paid:
-                    refunded = _refund_no_show(tournament, registration, locked_wallets)
-                    if refunded is not None:
-                        registration.entry_fee_paid = False
-                        fields.append('entry_fee_paid')
+                if refund:
+                    # Only when the organiser chose to (`refund_no_shows`).
+                    refunded = wallet_service.refund_entry(
+                        registration, locked_wallets, reason='Did not check in',
+                        description=f'Refund - did not check in: {tournament.tournament_title}')
                 registration.save(update_fields=fields)
                 removed.append({'registration_id': registration.id, 'name': _label(registration),
                                 'refunded': refunded or 0})
@@ -323,6 +303,11 @@ def extend_check_in(request, tournament_id):
             'not reopen it.',
             'ALREADY_CLOSED', status.HTTP_409_CONFLICT,
         )
+
+    if not tournament.start_date_and_time:
+        # A draft saved with a name only has no start to move.
+        return _err('Set when the tournament starts and ends first, then extend check-in.',
+                    'DATES_REQUIRED', status.HTTP_409_CONFLICT)
 
     tournament.start_date_and_time = tournament.start_date_and_time + timedelta(minutes=minutes)
     fields = ['start_date_and_time']

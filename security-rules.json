@@ -30,13 +30,13 @@
     "edge": [
       {
         "provider": "nginx",
-        "rule": "limit_req_zone $binary_remote_addr zone=auth:10m rate=5r/m; location ~ ^/auth/(login|signup|forgot-password) { limit_req zone=auth burst=10 nodelay; } (deploy/nginx-vent.conf, which also covers /auth/login/2fa/verify/ by prefix)",
+        "rule": "limit_req_zone $vent_client zone=auth:10m rate=5r/m; location ~ ^/auth/(login|signup|forgot-password|resend-link|resend-forgot-password-token|send-code|verify-new-email|social-auth|2fa/(confirm|disable)|wallet/pin/verify) { limit_req zone=auth burst=10 nodelay; } (read on the box 24 Dec 2026: conf.d/vent-limits.conf and sites-enabled/vent; it also covers /auth/login/2fa/verify/ by prefix)",
         "paths": [
           "/vent_auth/views_auth",
           "/vent_auth/views_twofactor",
           "/vent_auth/views_social"
         ],
-        "verified": "2026-09-17",
+        "verified": "2026-12-24",
         "how": "sudo nginx -T on the box, read back the zone and the location block; the api zone (120r/m) and admin zone (300r/m) cover everything else under /auth and /event and /tournament"
       }
     ],
@@ -234,6 +234,31 @@
       "rule": "R75",
       "path": "vent_auth/views_connected_keys.py",
       "reason": "no paid model is called here: the only request is Google's free models list (GET /v1beta/models?pageSize=1) to check that an organiser's own key works before it is kept, behind @limited('connected_keys', 20) per caller. The paid reads are in vent_tournament/br_ocr.py, use the organiser's own key and keep the per-person daily cap ocr.reads_per_person_per_day (inbox 551, 25 Oct 2026)"
+    },
+    {
+      "rule": "R64",
+      "path": "vent_tournament/production_kit.py",
+      "reason": "a model module with no request handler in it: its writers are called from views_library._owner and the studio style door, which answer 401 signed out and 403 to anybody who may not run the broadcast (may_run_production) before a byte is read (read by hand, 24 Dec 2026)"
+    },
+    {
+      "rule": "R64",
+      "path": "vent_tournament/views_overlay_feed.py",
+      "reason": "writes nothing: the .update( calls are on dicts and sets while a feed is put together, and every door in it is a GET; the feed is the public picture of a broadcast (read by hand, 24 Dec 2026)"
+    },
+    {
+      "rule": "R69",
+      "path": "vent_tournament/on_air.py",
+      "reason": "query_option is the reader itself: one named option, stripped and cut at 200 characters, used only as an ORM filter value or matched against ?m= and ?station=; a value that matches nothing answers its own note (read by hand, 24 Dec 2026)"
+    },
+    {
+      "rule": "R79",
+      "path": "vent_auth/views_admin.py",
+      "reason": "exc is vent_tournament.results.ResultError, our own refusal with a code and a sentence we wrote; no library or database exception is caught there (read by hand, 24 Dec 2026)"
+    },
+    {
+      "rule": "R79",
+      "path": "vent_auth/views_admin_ext.py",
+      "reason": "exc is vent_tournament.results.ResultError, our own refusal with a code and a sentence we wrote; no library or database exception is caught there (read by hand, 24 Dec 2026)"
     }
   ],
   "auth": {

@@ -33,6 +33,7 @@ from . import views_layers
 from . import views_runsheet
 from . import views_staff
 from . import views_duplicate
+from . import views_library
 from . import views_blueprints
 from . import views_registration_draft
 from . import views_assets
@@ -64,6 +65,12 @@ from . import views_rules
 urlpatterns = [
     # Blueprints and recurring tournaments (P7). Fixed words first, so
     # "blueprints" is never read as a tournament reference.
+    # The library of ready overlays, public: names and descriptions only.
+    path("overlay-library/", views_library.library, name="overlay_library"),
+    path("overlay-library/<str:kind>/sample-feed/", views_library.library_sample,
+         name="overlay_library_sample"),
+    path("overlay-library/<str:kind>/<str:key>/", views_library.library_preview,
+         name="overlay_library_preview"),
     path("blueprints/", views_blueprints.blueprint_list, name="tournament_blueprints"),
     path("blueprints/<str:blueprint_ref>/", views_blueprints.blueprint_detail,
          name="tournament_blueprint"),
@@ -139,6 +146,13 @@ urlpatterns = [
          name="studio_assets"),
     path("<str:tournament_id>/studio/assets/<int:asset_id>/",
          views_assets.asset_detail, name="studio_asset_detail"),
+    path("<str:tournament_id>/studio/matches/", views_studio.matches,
+         name="studio_matches"),
+    # The studio links that never change, and new ones on purpose.
+    path("<str:tournament_id>/studio/links/", views_studio.links,
+         name="studio_links"),
+    path("<str:tournament_id>/studio/links/rotate/", views_studio.rotate_links,
+         name="studio_links_rotate"),
     path("<str:tournament_id>/studio/sessions/", views_studio.sessions,
          name="studio_sessions"),
     path("<str:tournament_id>/studio/sessions/<int:session_id>/",
@@ -190,6 +204,7 @@ urlpatterns = [
     path('<str:tournament_id>/stages/<int:stage_id>/format/vote/', views_stages.vote_format, name='stage_format_vote'),
     path('<str:tournament_id>/stages/<int:stage_id>/format/settle/', views_stages.settle_format, name='stage_format_settle'),
     path('<str:tournament_id>/stages/<int:stage_id>/challenge/', views_stages.ladder_challenge, name='ladder_challenge'),
+    path('<str:tournament_id>/stages/<int:stage_id>/finish/', views_stages.finish_stage, name='stage_finish'),
     path('<str:tournament_id>/stages/<int:stage_id>/lines/<int:line_id>/pull/', views_stages.pull_line, name='stage_line_pull'),
     # Editing a started tournament and the brackets inside it (inbox 450, 452).
     path('<str:tournament_id>/stages/adopt/', views_bracket_edit.adopt, name='stages_adopt'),
@@ -287,6 +302,9 @@ urlpatterns = [
     path("match/<int:match_id>/time/", views_match_day.set_time, name="match_time"),
     path("match/<int:match_id>/place/", views_match_day.set_place, name="match_place"),
     path("match/<int:match_id>/live/", views_match_day.live_score, name="match_live_score"),
+    path("match/<int:match_id>/neither/", views_match_day.neither_turned_up, name="match_neither"),
+    path("<str:tournament_id>/matches/<int:match_id>/disputes/<int:dispute_id>/rule/",
+         views_match_day.rule_on_dispute, name="match_dispute_rule"),
     path("match/<int:match_id>/confirm-score/", confirm_match_score, name="confirm_match_score"),
     path("match/<int:match_id>/raise-dispute/", raise_dispute, name="raise_dispute"),
     path("match/<int:match_id>/dispute/", raise_dispute, name="raise_dispute_alias"),  # contract-table alias
@@ -392,14 +410,32 @@ urlpatterns = [
          name="tournament_overlays"),
     path("<str:tournament_id>/overlays/<int:overlay_id>/",
          views_overlays.overlay_detail, name="tournament_overlay_detail"),
+    # A whole pack at once, and a new revision behind the same address.
+    path("<str:tournament_id>/overlays/plan/",
+         views_overlays.overlay_plan, name="tournament_overlay_plan"),
+    # Ready overlays, one overlay's looks and the show's production kit.
+    path("<str:tournament_id>/overlays/library/",
+         views_library.tournament_library, name="tournament_overlay_library"),
+    path("<str:tournament_id>/overlays/<int:overlay_id>/looks/",
+         views_library.tournament_looks, name="tournament_overlay_looks"),
+    path("<str:tournament_id>/kit/", views_library.tournament_kit,
+         name="tournament_kit"),
+    path("<str:tournament_id>/kit/apply/", views_library.tournament_kit_apply,
+         name="tournament_kit_apply"),
+    path("<str:tournament_id>/overlays/<int:overlay_id>/file/",
+         views_overlays.overlay_file, name="tournament_overlay_file"),
+    path("<str:tournament_id>/overlays/<int:overlay_id>/file/undo/",
+         views_overlays.overlay_file_undo, name="tournament_overlay_file_undo"),
     path("<str:tournament_id>/overlays/<int:overlay_id>/elements/",
          views_overlays.design_elements, name="overlay_design_elements"),
     path("<str:tournament_id>/overlays/<int:overlay_id>/bindings/",
          views_overlays.design_bindings, name="overlay_design_bindings"),
+    path("<str:tournament_id>/overlays/<int:overlay_id>/suggest/",
+         views_overlays.design_suggest, name="overlay_design_suggest"),
+    path("<str:tournament_id>/overlays/<int:overlay_id>/on-air/",
+         views_overlays.overlay_on_air, name="tournament_overlay_on_air"),
     path("<str:tournament_id>/overlays/<int:overlay_id>/animation/",
          views_overlays.design_animation, name="overlay_design_animation"),
-    path("<str:tournament_id>/overlays/<int:overlay_id>/rotate/",
-         views_overlays.rotate, name="tournament_overlay_rotate"),
     path("<str:tournament_id>/overlays/<int:overlay_id>/layers/",
          views_layers.tournament_overlay_layers,
          name="tournament_overlay_layers"),

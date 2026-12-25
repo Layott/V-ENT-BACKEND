@@ -348,7 +348,7 @@ def _org_by_ref(org_id):
     every panel on it.
     """
     ref = str(org_id).strip()
-    if ref.isdigit():
+    if ref.isdecimal():
         return Organization.objects.filter(org_id=int(ref)).first()
     return Organization.objects.filter(slug=ref).first()
 

@@ -70,6 +70,12 @@ def resolve(path, data):
     return value
 
 
+#: Names that need matches, groups and a broadcast to exist. They are resolved
+#: against a staged tournament in `tests_overlay_match_rule`; the battle royale
+#: table against a real one in `tests_battle_royale`.
+STAGED = ('match.', 'next.', 'last.', 'clock.', 'knockout.', 'groups', 'battle_royale.')
+
+
 class TournamentVocabularyTests(TestCase):
     def setUp(self):
         self.owner = Users.objects.create(
@@ -125,7 +131,7 @@ class TournamentVocabularyTests(TestCase):
     def test_every_name_the_prompt_promises_resolves_in_the_feed(self):
         data = self.feed()
         missing = [name for name, _why in TOURNAMENT_NAMES
-                   if resolve(name, data) is KeyError]
+                   if not name.startswith(STAGED) and resolve(name, data) is KeyError]
         self.assertEqual(
             missing, [],
             'the prompt promises names the feed never sends: %s' % missing)
@@ -158,13 +164,15 @@ class TournamentVocabularyTests(TestCase):
     def test_every_repeat_is_a_list_in_the_feed(self):
         data = self.feed()
         for key, _why, _fields in TOURNAMENT_REPEATS:
+            if key.startswith(STAGED):
+                continue
             self.assertIsInstance(self.rows_for(key, data), list, key)
 
     def test_every_bare_field_exists_on_a_row(self):
         data = self.feed()
         for key, _why, fields in TOURNAMENT_REPEATS:
             rows = self.rows_for(key, data)
-            if key in ('live', 'pictures'):
+            if key in ('live', 'pictures') or key.startswith(STAGED):
                 # `live` has its own test with a real match in progress, and
                 # `pictures` is empty unless the studio holds a photograph of
                 # somebody, which is covered in tests_studio_media.
@@ -330,9 +338,14 @@ class OneJudgeOfWhatIsKnownTests(TestCase):
         import inspect as _inspect
         from vent_tournament import views_overlays
 
-        source = _inspect.getsource(views_overlays._create_overlay)
-        self.assertIn('overlay_binding.unknown_fields(', source)
+        # Uploading and replacing a file share one judge.
+        for view in (views_overlays._create_overlay, views_overlays._replace_file):
+            self.assertIn('_warnings(', _inspect.getsource(view))
+        source = _inspect.getsource(views_overlays._warnings)
+        self.assertIn('overlay_audit.review(', source)
         self.assertNotIn('[f for f in fields if f not in known]', source)
+        from vent_tournament import overlay_audit
+        self.assertIn('overlay_binding.unknown_fields(', _inspect.getsource(overlay_audit.review))
 
 
 class RuntimeReachesAnOverlayAlreadyOpenTests(TestCase):

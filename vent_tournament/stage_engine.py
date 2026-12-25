@@ -25,7 +25,7 @@ import random
 from django.db import transaction
 from django.utils import timezone
 
-from . import formats, ranking, stage_settings
+from . import formats, ranking, results, stage_settings
 
 
 class StageEngineError(ValueError):
@@ -117,8 +117,9 @@ def entrants_and_lower(stage, seed_strategy='registration', manual_order=None):
                    for row in (line.sent or []) if row.get('registration_id')]
         by_id = {r.id: r for r in TournamentRegistration.objects.filter(
             id__in=carried + low_ids + direct).select_related('user', 'team')}
-        ordered = [by_id[i] for i in carried if i in by_id]
-        lower = [by_id[i] for i in low_ids if i in by_id]
+        # Once each, however many lines sent somebody.
+        ordered = [by_id[i] for i in dict.fromkeys(carried) if i in by_id]
+        lower = [by_id[i] for i in dict.fromkeys(low_ids) if i in by_id and i not in set(carried)]
         if stage.placement == 'random':
             random.shuffle(ordered)
         elif stage.placement == 'manual' and manual_order:
@@ -138,9 +139,77 @@ def entrants_and_lower(stage, seed_strategy='registration', manual_order=None):
     return ordered, lower
 
 
+def first_round_preview(stage):
+    """Who would meet whom in round one of `stage`, a knockout not drawn yet,
+    from what the lines into it would send now (inbox 705: the organiser
+    places them by hand, and sees the pairs before sending). Read the same
+    way the fed half of `entrants_and_lower` reads it (lines in order, the
+    lower side apart, anybody seeded straight in at the front) and seated by
+    `bracket.first_round_pairs`, the generators' own seating, so the pairs
+    shown are the pairs drawn.
+
+    [[{registration_id, name} or None, ...], ...] in bracket order, None for a
+    bye; or None where nothing honest can be shown: not a seeded knockout,
+    drawn already (or drawn early, its seats waiting), placed at random, or
+    fed by a link whose people are not known yet."""
+    from . import feeds, progressions
+    from .models import TournamentRegistration
+    from .services import bracket
+    if stage is None or stage.drawn_at is not None or stage.matches.exists():
+        return None
+    if stage.format not in bracket.SEEDED_KNOCKOUTS or (stage.placement or 'cross') == 'random':
+        return None
+    feeding = progressions.incoming(stage)
+    if not feeding:
+        return None
+    if stage.format != 'double_elimination' and any(l.side == 'losers' for l in feeding):
+        # `draw_into` folds a lower side into anything but a double
+        # elimination; saving refuses such a link, so do not guess at one.
+        return None
+    carried, names = [], {}
+    for line in feeding:
+        if line.side == 'losers':
+            continue
+        if line.fired_at is not None:
+            rows = line.sent or []
+        elif feeds.is_feed(line) or line.source is None or line.source.drawn_at is None:
+            # A feed registers its qualifiers here only as it sends, and a
+            # stage not drawn has nobody to send.
+            return None
+        else:
+            rows = progressions.sending(line)
+        for row in rows:
+            if row.get('registration_id'):
+                rid = int(row['registration_id'])
+                carried.append(rid)
+                names.setdefault(rid, row.get('name') or '')
+    direct = [int(i) for i in (stage.direct_entrants or [])]
+    regs = {r.id: r for r in TournamentRegistration.objects.filter(
+        id__in=carried + direct).select_related('user', 'team')}
+    ordered = [i for i in carried if i in regs]
+    if direct:
+        front = [i for i in direct if i in regs and regs[i].status == 'confirmed']
+        ordered = front + [i for i in ordered if i not in set(direct)]
+    if len(ordered) < 2:
+        return None
+
+    def side(rid):
+        if rid is None:
+            return None
+        return {'registration_id': rid, 'name': names.get(rid) or _name(regs[rid])}
+    return [[side(a), side(b)] for a, b in bracket.first_round_pairs(ordered)]
+
+
 # ---------------------------------------------------------------------------
 # Drawing
 # ---------------------------------------------------------------------------
+
+def _too_few(fmt, have):
+    return StageEngineError(
+        'NOT_ENOUGH_ENTRANTS', need=fmt.min_participants, have=have,
+        message='%s needs at least %d entrants and there are %d.'
+                % (fmt.label, fmt.min_participants, have))
+
 
 def early_tokens(stage):
     """(upper, lower) tokens for a stage drawn before its links send: one per
@@ -150,7 +219,7 @@ def early_tokens(stage):
     from . import progressions
     upper, lower = [], []
     for line in progressions.incoming(stage):
-        groups = line.source_groups
+        groups = line.source_groups or 0
         wanted = ([line.group] if line.group is not None
                   else list(range(1, groups + 1)) if groups > 1 else [None])
         out = lower if line.side == 'losers' else upper
@@ -173,19 +242,22 @@ def _draw_early(stage, user):
         raise StageEngineError('STAGE_EARLY_NOT_FOR_FORMAT', 'format')
     if (stage.placement or 'cross') != 'cross':
         raise StageEngineError('STAGE_EARLY_NEEDS_CROSS', 'placement')
+    from . import progressions
+    if any(line.source_id and line.group is None and line.source_groups is None
+           for line in progressions.incoming(stage)):
+        raise StageEngineError('PREVIOUS_STAGE_NOT_FINISHED')
     upper, lower = early_tokens(stage)
     direct = [int(i) for i in (stage.direct_entrants or [])]
     by_id = {r.id: r for r in TournamentRegistration.objects.filter(id__in=direct, status='confirmed')}
     upper = [by_id[i] for i in direct if i in by_id] + upper
     if len(upper) + len(lower) < fmt.min_participants:
-        raise StageEngineError('NOT_ENOUGH_ENTRANTS', need=fmt.min_participants,
-                               have=len(upper) + len(lower))
+        raise _too_few(fmt, len(upper) + len(lower))
     settings = stage.settings or stage_settings.clean(fmt.key, {})
     try:
         summary = bracket.draw_into(stage.tournament, stage, fmt.key, upper, settings,
                                     groups=0, lower=lower, early=True)
     except bracket.BracketError as exc:
-        raise StageEngineError(exc.code.upper())
+        raise StageEngineError(exc.code.upper(), message=exc.message, **exc.counts)
     stage.entrants = [i for i in direct if i in by_id]
     stage.drawn_at = timezone.now()
     stage.settings = settings
@@ -216,6 +288,11 @@ def draw(stage, user, seed_strategy='registration', manual_order=None, early=Fal
 
     from . import br_engine
 
+    if pair_due(stage):
+        # A Swiss whose last round was deleted: the same press pairs it again.
+        made = next_swiss_round(stage, skip_withdrawn=True)
+        return dict(made, stage_id=stage.id, format=stage.format, paired_next=True,
+                    rounds_count=1)
     if stage.drawn_at is not None or stage.matches.exists() or stage.br_lobbies.exists():
         raise StageEngineError('STAGE_ALREADY_DRAWN')
     fmt = formats.get(stage.format)
@@ -228,11 +305,12 @@ def draw(stage, user, seed_strategy='registration', manual_order=None, early=Fal
     ordered, lower = entrants_and_lower(stage, seed_strategy, manual_order)
     everybody = ordered + lower
     if len(everybody) < fmt.min_participants:
-        raise StageEngineError('NOT_ENOUGH_ENTRANTS', need=fmt.min_participants,
-                               have=len(everybody))
+        raise _too_few(fmt, len(everybody))
     if fmt.max_participants and len(everybody) > fmt.max_participants:
-        raise StageEngineError('TOO_MANY_ENTRANTS', need=fmt.max_participants,
-                               have=len(everybody))
+        raise StageEngineError(
+            'TOO_MANY_ENTRANTS', need=fmt.max_participants, have=len(everybody),
+            message='%s takes at most %d entrants and there are %d.'
+                    % (fmt.label, fmt.max_participants, len(everybody)))
 
     from . import progressions
     settings = stage.settings or stage_settings.clean(key, {})
@@ -251,7 +329,7 @@ def draw(stage, user, seed_strategy='registration', manual_order=None, early=Fal
             summary = bracket.draw_into(stage.tournament, stage, key, ordered, settings,
                                         groups=stage.groups, lower=lower)
         except bracket.BracketError as exc:
-            raise StageEngineError(exc.code.upper())
+            raise StageEngineError(exc.code.upper(), message=exc.message, **exc.counts)
 
     stage.entrants = [r.id for r in everybody]
     stage.drawn_at = timezone.now()
@@ -388,8 +466,28 @@ def _table_standings(stage):
         for pid, row in rows.items():
             row['points'] += carried.get(pid, 0)
         _opponent_numbers(rows, group_matches, rules)
-        out.extend(_rank_table(list(rows.values()), group_matches, pts, rules['tiebreakers']))
+        ranked = _rank_table(list(rows.values()), group_matches, pts, rules['tiebreakers'])
+        if not stage.matches.exclude(status__in=TERMINAL).exists():
+            ranked = _nothing_played_last(
+                ranked, {pid for m in group_matches
+                         for pid in (m.participant_1_id, m.participant_2_id)})
+        out.extend(ranked)
     return out
+
+
+def _nothing_played_last(ranked, took_part):
+    """A finished table: whoever played nothing is below whoever played, and
+    a table with nothing played gives no places at all."""
+    played = [r for r in ranked if r['registration_id'] in took_part]
+    idle = [r for r in ranked if r['registration_id'] not in took_part]
+    if not idle:
+        return ranked
+    for i, row in enumerate(played + idle, start=1):
+        if not played:
+            row['rank'], row['absent'] = None, True
+        elif row in idle or row['rank'] > len(played):
+            row['rank'] = i
+    return played + idle
 
 
 def _carried_points(stage):
@@ -518,6 +616,10 @@ def _swiss_standings(stage):
                          h2h=lambda ids: _head_to_head_points(ids, played, pts))
 
 
+#: Ended with somebody beaten, on the pitch or by a walkover.
+BEATEN = ('completed', 'walkover_p1', 'walkover_p2')
+
+
 def _loser(m):
     if m.winner_id is None:
         return None
@@ -527,9 +629,16 @@ def _loser(m):
 def threshold_exits(matches):
     """(upper, lower): the matches of a threshold knockout whose winners go
     through, the ones nothing is drawn after (P3 W1). Their winners are the
-    stage's qualifiers, the upper bracket's ahead of the lower bracket's."""
+    stage's qualifiers, the upper bracket's ahead of the lower bracket's.
+
+    Only a side's last round: a reseeded knockout has no winner pointers
+    after any round, and its earlier winners have not gone through."""
+    matches = list(matches)
+    last = {}
+    for m in matches:
+        last[m.bracket_side] = max(last.get(m.bracket_side, 0), m.round_number)
     exits = [m for m in matches if not m.winner_to_match_id and not m.is_final
-             and m.bracket_side in ('winners', 'losers')]
+             and m.bracket_side in ('winners', 'losers') and m.round_number == last[m.bracket_side]]
     return ([m for m in exits if m.bracket_side == 'winners'],
             [m for m in exits if m.bracket_side == 'losers'])
 
@@ -548,7 +657,7 @@ def _threshold_places(matches):
     nxt = len(upper) + len(lower) + 1
     rounds = {}
     for m in matches:
-        if m.status != 'completed':
+        if m.status not in BEATEN:
             continue
         if m.bracket_side == 'winners' and m.loser_to_match_id:
             continue
@@ -597,17 +706,22 @@ def knockout_places(matches, threshold=0):
             place[runner] = 2
     third = next((m for m in matches if final is not None and m is not final and not m.is_final
                   and m.round_number == final.round_number
-                  and m.bracket_side == final.bracket_side and m.status == 'completed'), None)
+                  and m.bracket_side == final.bracket_side), None)
     nxt = 3
     if third is not None:
-        if third.winner_id:
+        # Third and fourth are this match's, played or not: nobody moves up
+        # into a place it did not give.
+        if third.status in TERMINAL and third.winner_id:
             place.setdefault(third.winner_id, 3)
-        if _loser(third):
+        if third.status in BEATEN and _loser(third):
             place.setdefault(_loser(third), 4)
         nxt = 5
+    emptied = results.reaches_from_neither(matches)
     rounds = {}
     for m in matches:
-        if m.status != 'completed' or m is third or m is final:
+        if m is third or m is final:
+            continue
+        if m.status not in BEATEN and m.id not in emptied:
             continue
         if m.bracket_side == 'winners' and m.loser_to_match_id:
             continue
@@ -616,16 +730,28 @@ def knockout_places(matches, threshold=0):
         out = [lost for lost in (_loser(m) for m in rounds[key]) if lost and lost not in place]
         for lost in out:
             place[lost] = nxt
-        nxt += len(out)
+        # A match "neither" emptied knocked nobody out who can be named; its
+        # place stays empty.
+        nxt += len(out) + sum(1 for m in rounds[key] if m.status == 'bye' and m.id in emptied)
     return place
 
 
-def _knockout_standings(stage):
+def _stand_ins(matches):
+    """A side for every seat a play-out filled (negative ids, never stored), so
+    somebody not known yet still holds a finishing place."""
+    from .models import TournamentRegistration
+
+    return {rid: TournamentRegistration(id=rid) for m in matches
+            for rid in (m.participant_1_id, m.participant_2_id) if rid and rid < 0}
+
+
+def _knockout_standings(stage, matches=None):
     """Finishing places, as `knockout_places` decides them, with the record."""
     from .models import TournamentRegistration
 
-    matches = list(stage.matches.all())
+    matches = list(stage.matches.all()) if matches is None else matches
     regs = {r.id: r for r in TournamentRegistration.objects.filter(id__in=stage.entrants or []).select_related('user', 'team', 'squad')}
+    regs.update(_stand_ins(matches))
     threshold = stage_settings.threshold_of(stage.settings)
     place = knockout_places(matches, threshold)
     qualified = set()
@@ -639,12 +765,21 @@ def _knockout_standings(stage):
         row['status'] = ('qualified' if rid in qualified
                          else 'placed' if rid in place else 'playing')
         rows.append(row)
+    _mark_absent(rows, matches)
     by_id = {r['registration_id']: r for r in rows}
     for m in matches:
         if m.status == 'completed' and m.participant_1_id in regs and m.participant_2_id in regs:
             _tally(by_id, m, (1, 0, 0))
     rows.sort(key=lambda r: (r['rank'] is None, r['rank'] or 0, r['seed'] or 10 ** 6))
     return rows
+
+
+def _mark_absent(rows, matches):
+    """The sides of a "neither" finish with no place and are sent nowhere."""
+    absent = results.never_came(matches)
+    for row in rows:
+        if row['registration_id'] in absent:
+            row.update(rank=None, status='eliminated', absent=True)
 
 
 def custom_places(matches):
@@ -671,11 +806,14 @@ def custom_places(matches):
                 sides[(p, m.round_number)] = sides.get((p, m.round_number), 0) + 1
         if m.status in TERMINAL and m.winner_id and win_at:
             place.setdefault(m.winner_id, win_at)
-        if m.status == 'completed' and lose_at and _loser(m):
+        if m.status in BEATEN and lose_at and _loser(m):
             place.setdefault(_loser(m), lose_at)
+    emptied = results.reaches_from_neither(matches)
     rounds = {}
     for m in matches:
-        if (m.status != 'completed' or m.loser_to_match_id or m.loser_place or m.is_final):
+        if m.loser_to_match_id or m.loser_place or m.is_final:
+            continue
+        if m.status not in BEATEN and m.id not in emptied:
             continue
         rounds.setdefault(m.round_number, []).append(m)
     nxt = max([0] + [p + held - 1 for (p, _rnd), held in sides.items()]) + 1
@@ -683,15 +821,16 @@ def custom_places(matches):
         out = [lost for lost in (_loser(m) for m in rounds[rnd]) if lost and lost not in place]
         for lost in out:
             place[lost] = nxt
-        nxt += len(out)
+        nxt += len(out) + sum(1 for m in rounds[rnd] if m.status == 'bye' and m.id in emptied)
     return place
 
 
-def _custom_standings(stage):
+def _custom_standings(stage, matches=None):
     from .models import TournamentRegistration
 
-    matches = list(stage.matches.all())
+    matches = list(stage.matches.all()) if matches is None else matches
     regs = {r.id: r for r in TournamentRegistration.objects.filter(id__in=stage.entrants or []).select_related('user', 'team', 'squad')}
+    regs.update(_stand_ins(matches))
     place = custom_places(matches)
     rows = []
     for rid, reg in regs.items():
@@ -699,6 +838,7 @@ def _custom_standings(stage):
         row['rank'] = place.get(rid)
         row['status'] = 'placed' if rid in place else 'playing'
         rows.append(row)
+    _mark_absent(rows, matches)
     by_id = {r['registration_id']: r for r in rows}
     for m in matches:
         if m.status == 'completed' and m.participant_1_id in regs and m.participant_2_id in regs:
@@ -781,6 +921,7 @@ def tournament_standings(tournament):
         row['rank'] = stated.get(reg.id)
         row['status'] = 'placed' if reg.id in stated else 'playing'
         rows.append(row)
+    _mark_absent(rows, matches)
     rows.sort(key=lambda r: (r['rank'] is None, r['rank'] or 0, r['seed'] or 10 ** 6))
     return rows
 
@@ -823,15 +964,16 @@ def _gsl_standings(stage):
     return out
 
 
-def _bracket_groups_standings(stage):
+def _bracket_groups_standings(stage, matches=None):
     """Each group ranked as the knockout it is (P3 W1): its qualifiers
     first, then everybody out by the round they went out in, sharing places as
     any knockout does. GSL is bracket groups with a threshold of two."""
     from .models import TournamentRegistration
 
-    matches = list(stage.matches.all())
+    matches = list(stage.matches.all()) if matches is None else matches
     threshold = 2 if stage.format == 'gsl' else stage_settings.threshold_of(stage.settings)
     regs = {r.id: r for r in TournamentRegistration.objects.filter(id__in=stage.entrants or []).select_related('user', 'team', 'squad')}
+    regs.update(_stand_ins(matches))
     out = []
     for g in sorted({m.group_number for m in matches if m.group_number}):
         ms = [m for m in matches if m.group_number == g]
@@ -852,6 +994,7 @@ def _bracket_groups_standings(stage):
                              else 'eliminated' if pid in place else 'playing')
             rows.append(row)
         by_id = {r['registration_id']: r for r in rows}
+        _mark_absent(rows, ms)
         for m in ms:
             if m.status == 'completed' and m.participant_1_id in by_id and m.participant_2_id in by_id:
                 _tally(by_id, m, (1, 0, 0))
@@ -860,8 +1003,19 @@ def _bracket_groups_standings(stage):
     return out
 
 
-def standings(stage):
-    """Rows for this stage, whatever its format, ranked."""
+def placed_by_matches(stage):
+    """Whether this stage's places are read off its matches by elimination, so
+    `standings(stage, matches)` can be asked about matches not yet played. A
+    table, a Swiss, a ladder or a GSL drawn by hand is not."""
+    fmt = formats.get(stage.format)
+    if not fmt or fmt.advancement != 'knockout':
+        return False
+    return fmt.key != 'gsl' or stage.matches.filter(bracket_side='losers').exists()
+
+
+def standings(stage, matches=None):
+    """Rows for this stage, whatever its format, ranked. `matches` stands in
+    for the stage's own where `placed_by_matches` says so."""
     fmt = formats.get(stage.format)
     key = fmt.key if fmt else stage.format
     if stage.drawn_at is None:
@@ -879,11 +1033,11 @@ def standings(stage):
     if key == 'gsl' and not stage.matches.filter(bracket_side='losers').exists():
         return _gsl_standings(stage)            # drawn by hand before P3
     if key in ('gsl', 'bracket_groups'):
-        return _bracket_groups_standings(stage)
+        return _bracket_groups_standings(stage, matches)
     if key in ('single_elimination', 'double_elimination', 'stepladder', 'page_playoff'):
-        return _knockout_standings(stage)
+        return _knockout_standings(stage, matches)
     if key == 'custom_bracket':
-        return _custom_standings(stage)
+        return _custom_standings(stage, matches)
     return _table_standings(stage)
 
 
@@ -1014,6 +1168,10 @@ def fill_targets(user, fired, draw_next=True, reach=None):
             waiting.append(target.id)
             continue
         if draw_next and target.drawn_at is None:
+            if _sends_nobody(target):
+                # Its line is for places this table was too small to have. It
+                # is left undrawn, and the tournament does not wait for it.
+                continue
             draws[target.id] = draw(target, user)
     first = targets[0] if targets else None
     return {
@@ -1086,39 +1244,190 @@ def open_count(stage):
     return stage.matches.exclude(status__in=TERMINAL).count()
 
 
-def finish_last_stage(stage, user):
-    """Close the LAST stage of a tournament whose last stage has no bracket to
-    finish it by itself (a battle royale), and write the final places.
+# ---------------------------------------------------------------------------
+# When a tournament is over
+# ---------------------------------------------------------------------------
 
-    A knockout ends the tournament when its final is played. A battle royale
-    has no final match, and ending it on the last result entered would shut
-    the door on correcting that result, so the organiser presses it.
-    """
-    from django.db.models import Q
+def _sends_nobody(stage, seen=()):
+    """An undrawn stage nobody can ever reach: everything feeding it is over
+    and sends it nobody (a bottom league from place 4 of a table of 3)."""
+    from . import progressions
+    if stage.drawn_at is not None or stage.direct_entrants or stage.pk in seen:
+        return False
+    lines = progressions.incoming(stage)
+    if not lines:
+        return False
+    for line in lines:
+        source = line.source
+        if source is None or source.tournament_id != stage.tournament_id:
+            return False
+        if _sends_nobody(source, seen + (stage.pk,)):
+            continue
+        if not stage_over(source):
+            return False
+        if line.sent if line.fired_at is not None else progressions.sending(line):
+            return False
+    return True
+
+
+def endings(tournament):
+    """The stages nobody leaves: no line goes from them to another stage of this
+    tournament that anybody can reach. The tournament is over when every one of
+    them is."""
+    from . import progressions
+    stages = _stages(tournament)
+    unreachable = {s.pk for s in stages if _sends_nobody(s)}
+    return [s for s in stages if s.pk not in unreachable and not any(
+        line.target.tournament_id == s.tournament_id and line.target_id not in unreachable
+        for line in progressions.outgoing(s))]
+
+
+def stage_over(stage):
+    """Drawn and finished. A battle royale has no final match, so it is over
+    only once the organiser says so."""
+    if stage.drawn_at is None:
+        return False
+    if stage.status == 'complete':
+        return True
+    if stage.format == 'battle_royale':
+        return False
+    return stage_finished(stage)
+
+
+def _ready_to_complete(tournament, ends):
     from .services.advance import NON_TERMINAL_STATUSES
+    return (all(stage_over(s) for s in ends)
+            and not tournament.bracket_matches.filter(status__in=NON_TERMINAL_STATUSES).exists())
 
+
+def _lock(tournament):
+    """Lock the tournament's row and read again whether it is over, so two
+    people asking at once close it once."""
+    from .models import Tournament
+    row = Tournament.objects.select_for_update().only(
+        'tournament_id', 'status', 'completed_at').get(pk=tournament.pk)
+    tournament.status, tournament.completed_at = row.status, row.completed_at
+
+
+def complete_if_over(tournament, user=None):
+    """Write the final places and close the tournament once every ending stage
+    is drawn and finished, and not before. True when it did."""
+    with transaction.atomic():
+        _lock(tournament)
+        if tournament.completed_at is not None or tournament.status == 'cancelled':
+            return False
+        ends = endings(tournament)
+        if not ends or not _ready_to_complete(tournament, ends):
+            return False
+        from . import feeds, happenings
+        assign_final_positions(tournament)
+        now = timezone.now()
+        for stage in ends:
+            if stage.status != 'complete':
+                stage.status = 'complete'
+                stage.completed_at = now
+                stage.save(update_fields=['status', 'completed_at'])
+                happenings.closed(stage)
+        tournament.status = 'completed'
+        tournament.completed_at = now
+        tournament.save(update_fields=['status', 'completed_at'])
+        happenings.won(tournament)
+        # A qualifier's last stage closing by itself sends its feeds that go on
+        # close (P2): its result was the last thing they waited for.
+        for stage in ends:
+            feeds.send_on_close(stage, user)
+        return True
+
+
+def finish_last_stage(stage, user):
+    """Close an ending stage by the organiser's press (a battle royale, a ladder,
+    a stage opened again), and the tournament with it when it was the last one
+    still being played.
+
+    A knockout ends by itself when its final is played. A battle royale has no
+    final match, and ending it on the last result entered would shut the door
+    on correcting that result, so the organiser presses it.
+    """
     tournament = stage.tournament
-    if next_stage(stage) is not None:
+    if stage not in endings(tournament):
         raise StageEngineError('NOT_THE_LAST_STAGE')
-    if stage.status == 'complete' or tournament.completed_at is not None:
+    _lock(tournament)
+    stage.refresh_from_db(fields=['status', 'completed_at'])
+    if tournament.completed_at is not None:
+        raise StageEngineError('ALREADY_FINISHED')
+    if stage.status == 'complete':
+        # Closed already with the tournament still open (a stage that could
+        # get nobody was in the way): the press can still finish it.
+        if complete_if_over(tournament, user):
+            return tournament
         raise StageEngineError('ALREADY_FINISHED')
     if not stage_finished(stage):
         raise StageEngineError('STAGE_NOT_FINISHED', open=open_count(stage))
-    if tournament.bracket_matches.filter(status__in=NON_TERMINAL_STATUSES).exists():
-        raise StageEngineError('STAGE_NOT_FINISHED')
-    assign_final_positions(tournament)
-    now = timezone.now()
     stage.status = 'complete'
-    stage.completed_at = now
+    stage.completed_at = timezone.now()
     stage.save(update_fields=['status', 'completed_at'])
-    tournament.status = 'completed'
-    tournament.completed_at = now
-    tournament.save(update_fields=['status', 'completed_at'])
     from . import feeds, happenings
     happenings.closed(stage)
-    happenings.won(tournament)
-    feeds.send_on_close(stage, user)
+    if not complete_if_over(tournament, user):
+        feeds.send_on_close(stage, user)
     return tournament
+
+
+def can_finish(stage):
+    """Whether the organiser can press finish (or close) on this stage now."""
+    if stage.drawn_at is None or stage.status == 'complete':
+        return False
+    from . import bracket_edit
+    if bracket_edit.lifecycle_refusal(stage.tournament):
+        return False
+    if stage.format == 'challenge_ladder':
+        if stage.matches.exclude(status__in=TERMINAL).exists():
+            return False
+        return next_stage(stage) is None or not stage_finished(stage)
+    return stage in endings(stage.tournament) and stage_finished(stage)
+
+
+def close_stage(stage, user):
+    """The organiser's finish. A challenge ladder ends here, whatever its end
+    date; one that feeds a later stage then waits to be advanced."""
+    if stage.drawn_at is None:
+        raise StageEngineError('STAGE_NOT_DRAWN')
+    if stage.format == 'challenge_ladder' and stage.status != 'complete':
+        if stage.matches.exclude(status__in=TERMINAL).exists():
+            raise StageEngineError('STAGE_NOT_FINISHED', open=open_count(stage))
+        if stage.ends_at is None or stage.ends_at > timezone.now():
+            stage.ends_at = timezone.now()
+            stage.save(update_fields=['ends_at'])
+        if next_stage(stage) is not None:
+            _close_by_itself(stage)
+            return stage.tournament
+    return finish_last_stage(stage, user)
+
+
+def sweep_ended_ladders(tournament=None, now=None):
+    """End every challenge ladder whose end date has passed with nothing left
+    open. Nothing else would: a ladder ends on a date, not on a match."""
+    from .models import TournamentStage
+
+    now = now or timezone.now()
+    qs = TournamentStage.objects.filter(
+        format='challenge_ladder', status='running', ends_at__lte=now,
+        tournament__completed_at__isnull=True).exclude(tournament__status='cancelled')
+    if tournament is not None:
+        qs = qs.filter(tournament=tournament)
+    ended = 0
+    for stage in qs.select_related('tournament'):
+        if not stage_finished(stage):
+            continue
+        with transaction.atomic():
+            _lock(stage.tournament)
+            stage.refresh_from_db(fields=['status', 'completed_at'])
+            if stage.status != 'running':
+                continue
+            _close_by_itself(stage)
+            if complete_if_over(stage.tournament):
+                ended += 1
+    return ended
 
 
 # ---------------------------------------------------------------------------
@@ -1144,6 +1453,15 @@ def swiss_finished(stage):
     return len(_swiss_active(stage, _swiss_standings(stage))) < 2
 
 
+def pair_due(stage):
+    """A running Swiss with every match decided, rounds still to play and no
+    next round: it was deleted and waits to be paired."""
+    return (stage.format == 'swiss' and stage.drawn_at is not None
+            and stage.status != 'complete' and stage.matches.exists()
+            and not stage.matches.exclude(status__in=TERMINAL).exists()
+            and not swiss_finished(stage))
+
+
 def next_swiss_round(stage, skip_withdrawn=False):
     """Pair and create the next round, when the current one is complete.
 
@@ -1151,6 +1469,7 @@ def next_swiss_round(stage, skip_withdrawn=False):
     after somebody dropped out, P4b)."""
     from .models import TournamentRegistration
     from .services import bracket
+    from .bracket_edit import GONE
 
     if swiss_finished(stage):
         return None
@@ -1158,9 +1477,11 @@ def next_swiss_round(stage, skip_withdrawn=False):
         return None
     rows = _swiss_standings(stage)
     active = _swiss_active(stage, rows)
-    pool = TournamentRegistration.objects.filter(id__in=[r['registration_id'] for r in active])
+    # A qualifier who turned the place down is never paired again.
+    pool = TournamentRegistration.objects.filter(
+        id__in=[r['registration_id'] for r in active]).exclude(status='declined')
     if skip_withdrawn:
-        pool = pool.exclude(status='withdrawn')
+        pool = pool.exclude(status__in=GONE)
     regs = {r.id: r for r in pool}
     players = [regs[r['registration_id']] for r in active if r['registration_id'] in regs]
     # McMahon pairs on starting score plus wins; an ordinary Swiss on the record.
@@ -1191,14 +1512,44 @@ def next_swiss_round(stage, skip_withdrawn=False):
     return {'round_number': round_number, 'matches_created': created}
 
 
+def _adopt_unstaged_rounds(match):
+    """A Swiss drawn as one format before it was given a stage holds round one
+    and nothing to pair the next on, so it used to end there. Its matches become
+    stage one as they stand, and pairing goes on. A finished one is left alone."""
+    from .models import Tournament
+
+    tournament = Tournament.objects.select_for_update().get(pk=match.tournament_id)
+    if (tournament.completed_at is not None or tournament.status in ('completed', 'cancelled')
+            or tournament.stages.exists()):
+        return
+    from . import bracket_edit
+    from .models import BracketGeneration
+    from .services import bracket
+    # What was drawn, not what the format has been set to since.
+    drawn = BracketGeneration.objects.filter(tournament=tournament).order_by('-id').first()
+    key = bracket.normalize_bracket_type(tournament.bracket_type)
+    if drawn is not None and drawn.notes and ('bracket_type=%s' % key) not in drawn.notes.split():
+        return
+    stage = bracket_edit.adopt(tournament, None)
+    bracket.mark_automatic(stage)
+    match.stage = stage      # so a later save of this object keeps it
+    next_swiss_round(stage)
+
+
 def on_match_resolved(match):
     stage = match.stage
     if stage is None:
         from .services.bracket import normalize_bracket_type
-        if normalize_bracket_type(match.tournament.bracket_type) == 'winner_stays_on':
+        key = normalize_bracket_type(match.tournament.bracket_type)
+        if key == 'winner_stays_on':
             _next_challenge(match.tournament, None)
+        elif formats.get(key) is not None and formats.get(key).paired_by_round:
+            _adopt_unstaged_rounds(match)
         return
     if stage.format == 'swiss':
+        # The last two results of a round, saved together, each see the other
+        # still open. One waits here for the other, and the later one pairs.
+        type(stage).objects.select_for_update().get(pk=stage.pk)
         next_swiss_round(stage)
     elif stage.format == 'challenge_ladder':
         from . import ladder
@@ -1299,6 +1650,10 @@ def arm_check_in(match):
         stage_start = match.stage.effective_when()[0]
         if stage_start and stage_start > start:
             start = stage_start
+    # A window that would already be shut opens now: a side seated late (a
+    # result corrected) gets the whole of it.
+    if start + timedelta(minutes=minutes) <= timezone.now():
+        start = timezone.now()
     match.check_in_deadline = start + timedelta(minutes=minutes)
     type(match).objects.filter(pk=match.pk).update(check_in_deadline=match.check_in_deadline)
 
@@ -1311,6 +1666,9 @@ def check_in(match, user):
     if match.status not in ('scheduled', 'in_progress'):
         raise StageEngineError('MATCH_NOT_OPEN')
     field = 'checked_in_p%s_at' % slot
+    # Too late, and the other side was there: they have the match already.
+    if settle_no_show(match):
+        raise StageEngineError('CHECK_IN_MISSED')
     if getattr(match, field) is None:
         setattr(match, field, timezone.now())
         match.save(update_fields=[field])
@@ -1320,9 +1678,16 @@ def check_in(match, user):
 FORFEIT_SCORE = 3   # a no-show loses 0-3, as EA's FC Pro rules and most leagues have it
 
 
+def on_time(match, slot):
+    """Whether side `slot` checked in by the deadline. A check-in after it
+    counts for playing the match, never for taking it from the other side."""
+    at = getattr(match, 'checked_in_p%s_at' % slot)
+    return at is not None and (match.check_in_deadline is None or at <= match.check_in_deadline)
+
+
 def settle_no_show(match, now=None):
-    """If the check-in deadline has passed with exactly one side checked in,
-    that side wins by forfeit. Neither checked in is left for the organiser:
+    """If the check-in deadline has passed with exactly one side checked in by
+    it, that side wins by forfeit. Neither on time is left for the organiser:
     ejecting both is a decision, not a timer."""
     from . import results
     from .models import BracketMatch
@@ -1332,7 +1697,7 @@ def settle_no_show(match, now=None):
         return False
     if match.check_in_deadline > now:
         return False
-    in1, in2 = match.checked_in_p1_at is not None, match.checked_in_p2_at is not None
+    in1, in2 = on_time(match, 1), on_time(match, 2)
     if in1 == in2:
         return False
     with transaction.atomic():
@@ -1346,6 +1711,40 @@ def settle_no_show(match, now=None):
             score_p2=0 if in1 else FORFEIT_SCORE,
             penalties_p1=None, penalties_p2=None, games=[])
         results.apply(locked, decision, forfeit_reason='no_show')
+    return True
+
+
+def settle_declined(match):
+    """A side whose place was turned down plays nothing: the other side has the
+    match, once it is known. A place waiting for the organiser to fill it is
+    left, because somebody will play it."""
+    from . import results
+    from .models import BracketMatch
+    from .services import advance
+
+    with transaction.atomic():
+        locked = (BracketMatch.objects.select_for_update()
+                  .filter(pk=match.pk, status='scheduled').first())
+        if locked is None:
+            return False
+        sides = [locked.participant_1, locked.participant_2]
+        if None in sides:
+            return False
+        gone = [reg for reg in sides if reg.status == 'declined']
+        if len(gone) != 1:
+            return False
+        line = gone[0].qualified_via
+        if line is not None and any(
+                spot.get('declined_registration_id') == gone[0].id for spot in line.waiting or []):
+            return False
+        first = sides[1] is gone[0]
+        results.apply(locked, results.Decision(
+            winner=sides[0] if first else sides[1],
+            score_p1=FORFEIT_SCORE if first else 0, score_p2=0 if first else FORFEIT_SCORE,
+            penalties_p1=None, penalties_p2=None, games=[]), forfeit_reason='withdrawn')
+        # Inside a cascade the saving signal is held: go on from here.
+        if advance._suspended():
+            advance.cascade(locked)
     return True
 
 
@@ -1419,23 +1818,44 @@ def assign_final_positions(tournament):
     from .models import TournamentRegistration
     from . import progressions
 
+    absent = set()
+    placed = place_stages(progressions.placement_order(tournament), absent=absent)
+    for rid, p in placed.items():
+        TournamentRegistration.objects.filter(pk=rid).update(final_position=p)
+    TournamentRegistration.objects.filter(pk__in=absent - set(placed)).update(final_position=None)
+    return placed
+
+
+def place_stages(groups, rows_of=standings, absent=None):
+    """{registration id: place} for stage groups in placement order, best
+    first. Writes nothing: the feed asks this mid play (inbox 711). `absent`,
+    a set, collects the sides of a "neither" match, who have no place."""
+    absent = set() if absent is None else absent
     placed = {}
     pos = 1
-    for group in progressions.placement_order(tournament):
-        by_rank = {}
+    for group in groups:
+        by_rank, passed = {}, []
         for stage in group:
-            rows = standings(stage)
+            rows = rows_of(stage)
             carried = {row['registration_id'] for row in (stage.advanced or [])
                        if isinstance(row, dict)}
             for row in rows:
                 rid = row['registration_id']
                 if rid in placed or rid in carried:
-                    continue
-                by_rank.setdefault(row['rank'], []).append(rid)
+                    passed.append(row['rank'])
+                elif row.get('absent'):
+                    absent.add(rid)
+                else:
+                    by_rank.setdefault(row['rank'], []).append(rid)
+        # Where a "neither" left places empty, the ranks say which: closing
+        # the gap would move somebody up into a place nobody played for.
+        holes = len(group) == 1 and any(
+            results.neither_recorded(m) for m in group[0].matches.all())
+        offset = pos - 1
         for rank in sorted(by_rank, key=lambda r: (r is None, r or 0)):
+            if holes and rank is not None:
+                pos = max(pos, offset + rank - sum(1 for r in passed if r and r < rank))
             for rid in by_rank[rank]:
                 placed[rid] = pos
             pos += len(by_rank[rank])
-    for rid, p in placed.items():
-        TournamentRegistration.objects.filter(pk=rid).update(final_position=p)
     return placed

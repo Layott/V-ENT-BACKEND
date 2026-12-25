@@ -16,8 +16,12 @@ Three surfaces, and keeping them apart is most of the design:
 | Surface | Who opens it | Auth |
 |---|---|---|
 | Operator console | the organiser, signed in | Bearer token |
-| Element page | OBS, vMix, anything with a browser source | session token in the URL |
-| Element feed | the element page, a few times a second | session token in the URL |
+| Element page | OBS, vMix, anything with a browser source | studio key in the URL |
+| Element feed | the element page, a few times a second | studio key in the URL |
+
+The studio key belongs to the tournament or event and never changes on its own
+(`StudioKey`), so a link pasted into OBS once works for every broadcast. A
+broadcast's own token, which older links carry, is still answered.
 
 **The element page holds no state.** It asks the feed what it should be showing.
 That is what makes a broadcast survivable: OBS can be restarted mid-show, the
@@ -41,21 +45,32 @@ platform ships. Both stay: an organiser with a designer uses the first, an
 organiser who wants a scoreboard in ten minutes uses this. They share the same
 idea about tokens, for the same reason.
 """
+import hashlib
+import json
+
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from . import design_binding
+from . import graphic_looks
+from . import overlay_looks
 from . import presentation
 from vent_auth import premium
+from . import overlay_names
 from . import overlay_style
+from . import production_kit
 from . import text_layers
 from .models import (
-    BracketMatch, BroadcastElement, BroadcastSession, BroadcastSlot, TournamentOverlay)
+    BracketMatch, BroadcastElement, BroadcastSession, BroadcastSlot, StudioKey,
+    TournamentOverlay)
 from .production_access import (
     REFUSAL_CODE, find_owner, kind_of, may_run_production, viewer as _viewer)
 from .views_assets import library_for, resolve_asset, serialize as serialize_asset
+from .views_overlays import _Moved, _conflict, _error, overlay_path
 from vent_auth import inputs
 
 #: The largest one graphic's fields may be, as JSON.
@@ -88,6 +103,14 @@ def _kinds(session):
     return [k for k, _ in BroadcastElement.kinds_for(session.kind)]
 
 
+def _kind_list(owner_kind):
+    """What the console draws its tiles from: each graphic, and whether a link
+    to it can be pinned to one match or station (only a tournament has them)."""
+    return [{'kind': k, 'label': label,
+             'follows_match': owner_kind == 'tournament' and k in BroadcastElement.MATCH_KINDS}
+            for k, label in BroadcastElement.kinds_for(owner_kind)]
+
+
 def _element_state(session):
     # The layers come with the elements in one query. An element page is a
     # browser source with one request, and a second round trip per graphic is a
@@ -100,7 +123,10 @@ def _element_state(session):
         out[kind] = {
             'kind': kind,
             'active': bool(row and row.is_active),
-            'payload': payload,
+            'payload': dict(payload, design=graphic_looks.shown(payload['design']))
+            if 'design' in payload else payload,
+            # What a save of its design is made from.
+            'design_version': graphic_looks.version(payload.get('design')),
             # How this graphic arrives and leaves, already merged with the
             # broadcast's house style, so the page never has to know which
             # level a value came from. See presentation.py.
@@ -136,7 +162,7 @@ def _slot_state(session):
             'holds': row.holds if row else '',
             'item_kind': row.item_kind if row else '',
             'overlay_id': row.overlay_id if row else None,
-            'overlay_name': (row.overlay.name if row and row.overlay_id else ''),
+            'overlay_name': (overlay_names.shown(row.overlay.name) if row and row.overlay_id else ''),
             # The token the slot page loads the uploaded file by. The page
             # builds `<API>/overlay/<token>/` from it, the same address the
             # organiser would paste into OBS directly, so a file in a slot and
@@ -145,6 +171,12 @@ def _slot_state(session):
             'active': bool(row.active) if row else False,
         }
     return out
+
+
+def _kit_values(owner):
+    """Every colour and font the kit holds, added ones included, for a
+    graphic that names one (`kit:<key>`)."""
+    return {k: v for k, v in production_kit.values(production_kit.of(owner)).items() if v}
 
 
 def _version(session, elements):
@@ -182,11 +214,90 @@ def _version(session, elements):
         session.id,
         session.theme,
         int(bool(session.portrait)),
-        overlay_style.stamp(session.style),
+        overlay_style.stamp(dict(production_kit.style_of(session.owner),
+                                 **_kit_values(session.owner))),
         sum(1 for e in elements.values() if e['active']),
         stamp,
         text_layers.stamp(elements),
         slot_stamp)
+
+
+def _on_air_rows(request, owner, session):
+    """Everything on air, back to front, as `(entry, name, where)` (PP).
+
+    THE one answer to "what is on air": the Program page draws the entries in
+    this order and sorts nothing, and the console reads the names.
+
+    1. the four layers that are up, as their own pages draw them;
+    2. every V-ENT graphic on air that no layer is already showing, ranked by
+       what it is (`BroadcastElement.PROGRAM_GROUPS`), newest on top;
+    3. the uploaded files put on Program, newest on top.
+
+    `session` is the live broadcast, or None: uploads need none. Three queries
+    at most, however many files there are.
+    """
+    layers, graphics, files = [], [], []
+    taken_kinds, taken_files = set(), set()
+
+    def upload(overlay, where='', role=None):
+        entry = {'type': 'overlay', 'id': overlay.id,
+                 'url': request.build_absolute_uri(overlay_path(overlay))}
+        if role:
+            entry['slot'] = role
+        return entry, overlay_names.shown(overlay.name), where
+
+    def showing(overlay):
+        # Hidden from its panel, it draws nothing wherever it is.
+        return not design_binding.animation_of(overlay).get('hidden')
+
+    if session is not None and session.is_live:
+        labels = dict(BroadcastElement.kinds_for(session.kind))
+        on = {e.kind: e for e in session.elements.all()
+              if e.is_active and e.kind in labels}
+        slots = {s.role: s for s in session.slots.select_related(
+            'overlay__tournament', 'overlay__event')}
+        for role, where in BroadcastSlot.ROLES:
+            slot = slots.get(role)
+            if slot is None or not slot.active:
+                continue
+            if slot.holds == 'overlay':
+                if showing(slot.overlay):
+                    layers.append(upload(slot.overlay, where, role))
+                    taken_files.add(slot.overlay_id)
+            elif slot.item_kind in on:
+                layers.append(({'type': 'element', 'kind': slot.item_kind, 'slot': role},
+                               labels[slot.item_kind], where))
+                taken_kinds.add(slot.item_kind)
+        for element in sorted(on.values(), key=lambda e: (
+                BroadcastElement.program_rank(e.kind), e.on_air_at or e.updated_at, e.id)):
+            if element.kind not in taken_kinds:
+                graphics.append(({'type': 'element', 'kind': element.kind},
+                                 labels[element.kind], ''))
+
+    for overlay in (owner.overlays.filter(on_program=True)
+                    .select_related('tournament', 'event')
+                    .order_by('on_program_at', 'id')):
+        if overlay.id not in taken_files and showing(overlay):
+            files.append(upload(overlay))
+    return layers + graphics + files
+
+
+def _program(rows):
+    """The feed's `program` list."""
+    return [entry for entry, _name, _where in rows]
+
+
+def _program_stamp(program):
+    return hashlib.sha1(json.dumps(program, sort_keys=True).encode('utf-8')).hexdigest()[:12]
+
+
+def _on_air_now(rows):
+    """The same list in what a person reads, for the console."""
+    out = []
+    for entry, name, where in rows:
+        which = 'kind' if entry['type'] == 'element' else 'id'
+        out.append({'type': entry['type'], which: entry[which], 'name': name, 'where': where})
+    return out
 
 
 def _owner_summary(session):
@@ -196,31 +307,80 @@ def _owner_summary(session):
     return {'title': owner.tournament_title, 'slug': owner.slug}
 
 
-def _session_payload(session, request):
-    # The element pages are FRONTEND routes and the feed is an API route, so
-    # they do not share a host and cannot share a base.
-    #
-    # `request.build_absolute_uri` builds against the host that made the
-    # request, which is always the API, because it is the frontend calling it.
-    # So every URL an organiser copied once read
-    #
-    #     https://api.v-ent.co/studio/<token>/scorebar/
-    #
-    # which 404s. There is no such Django route; `/studio/<token>/feed/` is the
-    # only thing under that prefix on the API. Pasted into OBS it gives a blank
-    # browser source. Nothing reported it: the endpoint answered 200 with a
-    # perfectly well-formed URL to a page that does not exist.
+def _links(owner, kinds, token):
+    """The browser source addresses, carrying whichever credential they are given.
+
+    The one builder for a broadcast's own links and for the permanent ones, so
+    the two can never differ in anything but the credential.
+
+    The element pages are FRONTEND routes and the feed is an API route, so
+    they do not share a host and cannot share a base.
+
+    `request.build_absolute_uri` builds against the host that made the
+    request, which is always the API, because it is the frontend calling it.
+    So every URL an organiser copied once read
+
+        https://api.v-ent.co/studio/<token>/scorebar/
+
+    which 404s. There is no such Django route; `/studio/<token>/feed/` is the
+    only thing under that prefix on the API. Pasted into OBS it gives a blank
+    browser source. Nothing reported it: the endpoint answered 200 with a
+    perfectly well-formed URL to a page that does not exist.
+
+    The address carries the name of the thing being broadcast and the name of
+    the graphic, because an operator pastes eight of these into OBS and then
+    reads them back in a list of browser sources. `/studio/<token>/scorebar`
+    told them nothing about which broadcast it belonged to. The token stays in
+    it: it is still the credential, and the slug is a label. CEO, 3 September
+    2026.
+    """
+    named_base = _named_base(owner)
+    return {
+        'urls': {kind: '%s/%s/%s' % (named_base, kind, token) for kind in kinds},
+        'slot_urls': {role: '%s/slot-%s/%s' % (named_base, role, token)
+                      for role, _label in BroadcastSlot.ROLES},
+        # The vertical output (B14): the same four layers at 1080 x 1920.
+        'portrait_slot_urls': {role: '%s/slot-%s/%s?shape=portrait' % (named_base, role, token)
+                               for role, _label in BroadcastSlot.ROLES},
+    }
+
+
+def _frontend():
     from django.conf import settings
 
-    frontend = str(getattr(settings, 'FRONTEND_URL', '') or '').rstrip('/')
-    page_base = '%s/studio/%s' % (frontend, session.token)
-    owner = session.owner
-    owner_slug = getattr(owner, 'slug', None) or (
-        session.event_id or session.tournament_id)
-    named_base = '%s/studio/%s' % (frontend, owner_slug)
+    return str(getattr(settings, 'FRONTEND_URL', '') or '').rstrip('/')
+
+
+def _named_base(owner):
+    return '%s/studio/%s' % (_frontend(), getattr(owner, 'slug', None) or owner.pk)
+
+
+def _permanent_links(owner, kinds, key=None):
+    """The links that never change: the owner's studio key in every one.
+
+    Plus `program_url`, the one address that stacks all four layers.
+    `key` is for a caller that has already read it, so a list of broadcasts
+    reads it once.
+    """
+    key = key or StudioKey.for_owner(owner).key
+    made = _links(owner, kinds, key)
+    out = {'permanent_%s' % name: urls for name, urls in made.items()}
+    out['program_url'] = '%s/program/%s' % (_named_base(owner), key)
+    return out
+
+
+def _session_payload(session, request, key=None, idle=None):
+    """`idle` is what is on air with no broadcast, for a caller listing many
+    ended ones: the answer is the same for every one of them."""
+    page_base = '%s/studio/%s' % (_frontend(), session.token)
     feed_base = request.build_absolute_uri('/studio/%s' % session.token)
+    owner = session.owner
     elements = _element_state(session)
     kinds = _kinds(session)
+    if idle is not None and not session.is_live:
+        on_air_now = idle
+    else:
+        on_air_now = _on_air_now(_on_air_rows(request, owner, session))
     payload = {
         'id': session.id,
         'name': session.name,
@@ -235,20 +395,19 @@ def _session_payload(session, request):
         'token': session.token,
         'started_at': session.started_at.isoformat(),
         'ended_at': session.ended_at.isoformat() if session.ended_at else None,
-        # The whole reason the feature exists: URLs somebody can paste.
-        # The address carries the name of the thing being broadcast and the
-        # name of the graphic, because an operator pastes eight of these into
-        # OBS and then reads them back in a list of browser sources.
-        # `/studio/<token>/scorebar` told them nothing about which broadcast it
-        # belonged to. The token stays in it: it is still the credential, and
-        # the slug is a label. CEO, 3 September 2026.
-        'urls': {kind: '%s/%s/%s' % (named_base, kind, session.token)
-                 for kind in kinds},
+        # The whole reason the feature exists: URLs somebody can paste. These
+        # carry this broadcast's token; `permanent_*` below carry the owner's
+        # studio key, and the console gives those out.
+        **_links(owner, kinds, session.token),
+        **_permanent_links(owner, kinds, key),
         # What the URLs were before this, so a source already pasted into a
         # machine at a venue keeps working for ever.
         'legacy_urls': {kind: '%s/%s' % (page_base, kind) for kind in kinds},
         'feed': '%s/feed/' % feed_base,
         'elements': elements,
+        # What is on air right now, in the order Program stacks it (PP).
+        'on_air_now': on_air_now,
+        'clock': clock_state(session),
         # THE FOUR LAYERS, and the four addresses an operator pastes once.
         #
         # This is what makes the studio usable in a gallery. Before it, going
@@ -265,14 +424,10 @@ def _session_payload(session, request):
             for o in (session.tournament.overlays.all() if session.tournament_id
                       else session.event.overlays.all())
         ],
-        'slot_urls': {role: '%s/slot-%s/%s' % (named_base, role, session.token)
-                      for role, _label in BroadcastSlot.ROLES},
         'legacy_slot_urls': {role: '%s/slot-%s' % (page_base, role)
                              for role, _label in BroadcastSlot.ROLES},
-        # The vertical output (B14): the same four layers at 1080 x 1920.
+        # The vertical output (B14) switch.
         'portrait': session.portrait,
-        'portrait_slot_urls': {role: '%s/slot-%s/%s?shape=portrait' % (named_base, role, session.token)
-                               for role, _label in BroadcastSlot.ROLES},
         # The house style, and what a console may offer for it.
         'defaults': presentation.resolve(session.defaults, None),
         'presentation_options': presentation.catalogue(),
@@ -285,8 +440,10 @@ def _session_payload(session, request):
             'station': session.on_air_station.slug if session.on_air_station_id else None,
             'match_id': session.on_air_match_id,
         },
-        # The overlay style every designed overlay follows (inbox 393).
-        'style': session.style or {},
+        # The overlay style every designed overlay follows (inbox 393): the
+        # show's production kit, in the shape the console has always read.
+        'style': production_kit.style_of(owner),
+        'kit': _kit_values(owner),
         # Whether the downloads are this owner's (inbox 397). The pictures and
         # videos are made in the organiser's browser from what the browser
         # source already draws, so this decides what the console offers; it
@@ -315,11 +472,14 @@ def _sessions(request, owner, kind):
         return _refuse(kind)
 
     if request.method == 'GET':
+        key = StudioKey.for_owner(owner).key
+        rows = list(owner.broadcast_sessions.all()[:20])
+        idle = None
+        if any(not s.is_live for s in rows):
+            idle = _on_air_now(_on_air_rows(request, owner, None))
         return _ok({
-            'sessions': [_session_payload(s, request)
-                         for s in owner.broadcast_sessions.all()[:20]],
-            'kinds': [{'kind': k, 'label': label}
-                      for k, label in BroadcastElement.kinds_for(kind)],
+            'sessions': [_session_payload(s, request, key, idle) for s in rows],
+            'kinds': _kind_list(kind),
         }, 'Broadcast sessions')
 
     # Ending the previous one rather than refusing. An operator starting a new
@@ -335,9 +495,8 @@ def _sessions(request, owner, kind):
         name=inputs.read_text(request.data, 'name', max_length=inputs.LONGEST_TEXT)[:120],
         started_by=user,
         # A brand is set once, not every broadcast day (inbox 393): the style
-        # and each designed overlay's own settings come across. Nothing comes
-        # across on air.
-        style=(previous.style if previous else {}) or {},
+        # is the owner's production kit, and each designed overlay's own
+        # settings come across. Nothing comes across on air.
     )
     if previous is not None:
         for row in previous.elements.filter(kind__in=BroadcastElement.DESIGNED_KINDS):
@@ -374,10 +533,10 @@ def _session_detail(request, owner, kind, session_id):
         # The overlay style (inbox 393). Refused whole when any part is not a
         # colour, a face or a picture, so a half-saved style never goes on air.
         try:
-            session.style = overlay_style.clean(request.data.get('style'))
+            style = overlay_style.clean(request.data.get('style'))
         except overlay_style.StyleError as err:
             return _err('That overlay style could not be read.', 'INVALID_STYLE', field=err.field)
-        session.save(update_fields=['style'])
+        production_kit.write_style(owner, style)
 
     if request.method == 'POST' and 'portrait' in request.data:
         # The vertical output, on or off for the whole broadcast (B14).
@@ -427,8 +586,23 @@ def _element(request, owner, kind, session_id, element_kind):
         return _err('This broadcast has ended. Start a new one.',
                     'BROADCAST_ENDED', status.HTTP_409_CONFLICT)
 
-    row, _made = BroadcastElement.objects.get_or_create(
+    BroadcastElement.objects.get_or_create(
         session=session, kind=element_kind, defaults={'payload': {}})
+    # Locked as a looks save is: of two saves from one version, one wins.
+    with transaction.atomic():
+        production_kit.lock(owner)
+        row = BroadcastElement.objects.select_for_update().get(session=session,
+                                                               kind=element_kind)
+        refused = _change_element(request, row)
+        if refused:
+            return refused
+    return _ok({'session': _session_payload(session, request)},
+               'Element updated.')
+
+
+def _change_element(request, row):
+    """What a POST changes on one graphic, or the refusal."""
+    owner = row.session.owner
 
     # The payload is merged rather than replaced, so an operator can nudge one
     # field mid-show without resending everything and without a race against
@@ -437,6 +611,13 @@ def _element(request, owner, kind, session_id, element_kind):
     if isinstance(payload, dict):
         merged = dict(row.payload or {})
         merged.update(payload)
+        designed = row.kind in BroadcastElement.DESIGNED_KINDS
+        if designed and 'design' in payload and not isinstance(payload['design'], dict):
+            return _error('Send the design as its settings.', 'BAD_DESIGN')
+        if designed and isinstance(payload.get('design'), dict):
+            refused = _design(request, owner, row, payload['design'], merged)
+            if refused:
+                return refused
         if 'options' in payload:
             # Validated here rather than at read time, so a typo is refused at
             # the press that made it and not discovered on air.
@@ -448,14 +629,39 @@ def _element(request, owner, kind, session_id, element_kind):
         # picture reference; the whole of one is a few kilobytes. Merged in
         # unbounded, one press could store megabytes that every overlay poll
         # then sends back out.
-        row.payload = inputs.bounded_json(merged, 'payload', max_chars=MOST_PAYLOAD)
+        # The looks of a designed graphic have their own limits (overlay_looks),
+        # judged above; on any other graphic nobody judged them, so they count.
+        design = merged.get('design')
+        own = dict(merged, design={k: v for k, v in design.items() if k != 'looks'}) \
+            if designed and isinstance(design, dict) else merged
+        inputs.bounded_json(own, 'payload', max_chars=MOST_PAYLOAD)
+        row.payload = merged
 
     if 'active' in request.data:
         row.is_active = inputs.read_bool(request.data, 'active')
 
     row.save()
-    return _ok({'session': _session_payload(session, request)},
-               'Element updated.')
+    return None
+
+
+def _design(request, owner, row, sent, merged):
+    """A design saved: its looks judged as an uploaded overlay's are, and a
+    save made from an older one refused. Writes into `merged`."""
+    stored = (row.payload or {}).get('design')
+    if not isinstance(stored, dict):
+        stored = {}
+    if graphic_looks.has_looks(stored) or sent.get('looks'):
+        made_from = request.data.get('version')
+        if not made_from:
+            return _error('Send the version you are changing.', 'VERSION_REQUIRED')
+        if made_from != graphic_looks.version(stored):
+            return _conflict(_Moved({'version': graphic_looks.version(stored),
+                                    'design': graphic_looks.shown(stored)}))
+    try:
+        merged['design'] = graphic_looks.clean(sent, owner, stored)
+    except overlay_looks.LooksError as err:
+        return _error(err.message, err.code, extra=err.data)
+    return None
 
 
 def _slot(request, owner, kind, session_id, role):
@@ -543,6 +749,57 @@ def session_detail(request, tournament_id, session_id):
     """GET the operator state. POST `{"end": true}` to finish the broadcast."""
     return _session_detail(request, find_owner('tournament', tournament_id),
                            'tournament', session_id)
+
+
+def _links_payload(request, owner, kind):
+    rows = BroadcastElement.kinds_for(kind)
+    out = _permanent_links(owner, [k for k, _label in rows])
+    out['kinds'] = _kind_list(kind)
+    out['slots'] = [{'role': role, 'label': label}
+                    for role, label in BroadcastSlot.ROLES]
+    live = owner.broadcast_sessions.filter(status='live').order_by('-id').first()
+    out['on_air_now'] = _on_air_now(_on_air_rows(request, owner, live))
+    return out
+
+
+def _studio_links(request, owner, kind, rotate=False):
+    if owner is None:
+        return _err('%s not found.' % ('Event' if kind == 'event' else 'Tournament'),
+                    'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    if not may_run_production(_viewer(request), owner):
+        return _refuse(kind)
+    if rotate:
+        StudioKey.for_owner(owner).rotate()
+        return _ok(_links_payload(request, owner, kind), 'New links made.')
+    return _ok(_links_payload(request, owner, kind), 'Studio links')
+
+
+@api_view(['GET'])
+def links(request, tournament_id):
+    """GET /tournament/<ref>/studio/links/ - the permanent addresses.
+
+    Needs no broadcast, so OBS can be set up before the first one.
+    """
+    return _studio_links(request, find_owner('tournament', tournament_id), 'tournament')
+
+
+@api_view(['POST'])
+def rotate_links(request, tournament_id):
+    """POST /tournament/<ref>/studio/links/rotate/ - new links; the old ones stop."""
+    return _studio_links(request, find_owner('tournament', tournament_id),
+                         'tournament', rotate=True)
+
+
+@api_view(['GET'])
+def event_links(request, event_id):
+    """GET /event/<ref>/studio/links/"""
+    return _studio_links(request, find_owner('event', event_id), 'event')
+
+
+@api_view(['POST'])
+def event_rotate_links(request, event_id):
+    """POST /event/<ref>/studio/links/rotate/"""
+    return _studio_links(request, find_owner('event', event_id), 'event', rotate=True)
 
 
 def clock_state(session):
@@ -634,6 +891,87 @@ def mvp(request, tournament_id):
     owner.save(update_fields=['mvp_registration', 'mvp_note'])
     from . import knockout_feed
     return _ok({'mvp': knockout_feed.mvp(owner, request)}, 'MVP saved.')
+
+
+#: Where a match stands for somebody choosing one: decided here once, so no
+#: screen keeps its own list of statuses. A status not named (a bye, a
+#: cancelled match) is nothing anybody can put on air and is not offered.
+_PHASES = {
+    'scheduled': 'to_come',
+    'in_progress': 'playing', 'pending_opponent_confirm': 'playing', 'disputed': 'playing',
+    'completed': 'played', 'walkover_p1': 'played', 'walkover_p2': 'played',
+}
+_SIDE_ORDER = {'winners': 0, 'losers': 1, 'grand_final': 2, 'placement': 3}
+
+
+@api_view(['GET'])
+def matches(request, tournament_id):
+    """GET /tournament/<ref>/studio/matches/ (inbox 715)
+
+    Every match of every drawn stage, by stage and round (a group stage by
+    group, then round), the stations, and what the live broadcast has on air.
+    Each match is the same shape the overlay feeds call `match`, with `phase`.
+    """
+    from . import on_air as on_air_rules
+    from .knockout_feed import Labels
+    from .models import TournamentStation
+    from .stations import station_row
+
+    owner = find_owner('tournament', tournament_id)
+    if owner is None:
+        return _err('Tournament not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    if not may_run_production(_viewer(request), owner):
+        return _refuse('tournament')
+
+    labels = Labels(owner.pk)
+    rows = list(on_air_rules._rows(owner).filter(status__in=_PHASES))
+    rows.sort(key=lambda m: (
+        (m.stage.order, m.stage_id) if m.stage_id else (-1, 0),
+        m.group_number or 0, _SIDE_ORDER.get(m.bracket_side, 9),
+        m.round_number, m.match_number))
+    # Both sides' pictures in one read, never one per match.
+    on_air_rules._preload_pictures(
+        request, *[side for m in rows for side in (m.participant_1, m.participant_2)])
+
+    stages, stage_by_id, round_by_key = [], {}, {}
+    for m in rows:
+        # No group records: the chooser does not show them.
+        shape = on_air_rules.match_shape(m, request, labels, {})
+        shape['phase'] = _PHASES[m.status]
+        stage = stage_by_id.get(m.stage_id)
+        if stage is None:
+            stage = stage_by_id[m.stage_id] = {
+                'stage_id': m.stage_id,
+                'label': m.stage.label if m.stage_id else '',
+                'format': m.stage.format if m.stage_id else owner.bracket_type,
+                'rounds': [],
+            }
+            stages.append(stage)
+        key = (m.stage_id, m.group_number, m.bracket_side, m.round_number, shape['round_label'])
+        rnd = round_by_key.get(key)
+        if rnd is None:
+            rnd = round_by_key[key] = {'label': shape['round_label'],
+                                       'group_name': shape['group_name'], 'matches': []}
+            stage['rounds'].append(rnd)
+        rnd['matches'].append(shape)
+
+    stations = [station_row(s) for s in TournamentStation.objects.filter(tournament=owner)
+                .order_by('position', 'id').prefetch_related('moderators')]
+
+    live = (owner.broadcast_sessions.filter(status='live')
+            .select_related('on_air_station', 'on_air_match').order_by('-id').first())
+    showing = on_air_rules.block(live, request, {}, labels) if live else None
+    on_air_now = {
+        'session_id': live.id if live else None,
+        'setting': {
+            'station': live.on_air_station.slug if live and live.on_air_station_id else None,
+            'match_id': live.on_air_match_id if live else None,
+        },
+        'station': showing['station'] if showing else '',
+        'match': showing['match'] if showing else None,
+        'next': showing['next'] if showing else None,
+    }
+    return _ok({'stages': stages, 'stations': stations, 'on_air': on_air_now}, 'Matches')
 
 
 @api_view(['POST'])
@@ -757,14 +1095,31 @@ def _retired(session):
         # there would throw on the way to drawing nothing.
         'rivalry': dict(BLANK_RIVALRY),
         'run_of_show': dict(BLANK_RUN_OF_SHOW),
+        'match': None,
+        'next': None,
+        'match_source': '',
+        'match_note': '',
+        'program': [],
         'version': 'retired-%s' % session.id,
     }, 'This broadcast has ended.')
 
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
+def catalogue(request):
+    """GET /studio/kinds/ - which graphics V-ENT draws, for the /production
+    page. Public: it is the same list whoever asks, and it carries no records."""
+    return _ok({'tournament': _kind_list('tournament'), 'event': _kind_list('event')},
+               'Graphics')
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
 def feed(request, token):
     """GET /studio/<token>/feed/ - everything on screen, plus the live data.
+
+    `<token>` is an owner's studio key (the links that never change) or one
+    broadcast's own token (what links carried before; they still open).
 
     Public by token, because a browser source cannot sign in. Nothing here is
     secret: it is the same standings or programme the public page shows,
@@ -775,14 +1130,49 @@ def feed(request, token):
     being the request that fails while it is on screen.
     """
     session = (BroadcastSession.objects
-               .select_related('tournament', 'event')
+               .select_related('tournament__production_kit', 'event__production_kit')
                .filter(token=str(token)).first())
     if session is None:
-        return _err('This broadcast link is not valid any more.', 'NOT_FOUND',
-                    status.HTTP_404_NOT_FOUND)
+        return _feed_by_key(request, str(token))
     if session.status != 'live':
         return _retired(session)
+    return _live_feed(request, session)
 
+
+def _feed_by_key(request, key):
+    """What the newest live broadcast of this key's owner shows, else waiting."""
+    row = (StudioKey.objects.select_related('tournament', 'event')
+           .filter(key=key).first())
+    if row is None:
+        return _err('This broadcast link is not valid any more.', 'NOT_FOUND',
+                    status.HTTP_404_NOT_FOUND)
+    session = row.owner.broadcast_sessions.filter(status='live').order_by('-id').first()
+    if session is None:
+        return _waiting(request, row)
+    answer = _live_feed(request, session)
+    answer.data['data']['via_key'] = True
+    return answer
+
+
+def _waiting(request, row):
+    """Nothing is live. Answered as a success, never a 404: a browser source
+    that 404s puts an error page on air, and this one has to draw nothing and
+    ask again."""
+    # Uploaded overlays need no broadcast, so Program draws them now.
+    program = _program(_on_air_rows(request, row.owner, None))
+    return _ok({
+        'waiting': True,
+        'via_key': True,
+        'kind': row.kind,
+        'session': None,
+        'elements': {},
+        'slots': {},
+        'program': program,
+        'version': 'waiting-%s-%s' % (row.pk, _program_stamp(program)),
+    }, 'No broadcast is running.')
+
+
+def _live_feed(request, session):
     elements = _element_state(session)
     raw = request._request if hasattr(request, '_request') else request
 
@@ -791,6 +1181,7 @@ def feed(request, token):
     # is a browser source with one request, and a second round trip to turn a
     # tag into a URL is a second chance to fail with a clip half on screen.
     owner, owner_kind = session.owner, session.kind
+    program = _program(_on_air_rows(request, owner, session))
     assets = [serialize_asset(a, request) for a in library_for(owner, owner_kind)]
     by_id = {a['id']: a for a in assets}
     for kind in BroadcastElement.MEDIA_KINDS:
@@ -845,7 +1236,8 @@ def feed(request, token):
     # implementation here would eventually disagree with the page the players
     # or the attendees are reading.
     if session.kind == 'event':
-        from .views_overlay_feed import (event_overlay_feed,
+        from . import place_clock
+        from .views_overlay_feed import (cue_rows, event_overlay_feed,
                                          run_of_show_for_event)
         inner = event_overlay_feed(raw, session.event.slug or session.event.event_id)
         data = (getattr(inner, 'data', {}) or {}).get('data') or {}
@@ -862,16 +1254,8 @@ def feed(request, token):
         programme = data.get('programme', []) or []
         if run_of_show.get('items'):
             if not programme:
-                programme = [
-                    {
-                        'title': cue.get('activity') or '',
-                        'room': cue.get('owner') or '',
-                        'speaker': cue.get('match') or '',
-                        'starts_at': cue.get('starts_at'),
-                        'ends_at': cue.get('ends_at'),
-                    }
-                    for cue in run_of_show['items']
-                ]
+                programme = cue_rows(run_of_show['items'],
+                                     place_clock.zone_of(session.event))
             # A published session still wins for what is ON, because that is
             # the schedule the audience is holding.
             if not event_block.get('now_on'):
@@ -888,12 +1272,15 @@ def feed(request, token):
         return _ok(dict(data, **{
             'session': {'id': session.id, 'name': session.name,
                         'is_live': True, 'theme': session.theme,
-                        'style': session.style or {}, 'portrait': session.portrait},
+                        'style': production_kit.style_of(owner), 'portrait': session.portrait,
+                        'kit': _kit_values(owner)},
             'kind': 'event',
             'elements': elements,
             # What each of the four layers is holding right now. A slot page
             # reads its own role out of this and renders whatever it names.
             'slots': _slot_state(session),
+            # What the Program link stacks, in order.
+            'program': program,
             'event': event_block,
             'programme': programme,
             'run_of_show': run_of_show,
@@ -902,18 +1289,30 @@ def feed(request, token):
             # The run stamp joins the version for the same reason it does on a
             # tournament: the cue on screen changes when the clock passes 14:00
             # and no row in any table moves when it does.
-            'version': '%s|%s|%s|%s' % (_version(session, elements),
-                                        data.get('version', ''), len(assets),
-                                        run_stamp),
+            'version': '%s|%s|%s|%s|%s' % (_version(session, elements),
+                                           data.get('version', ''), len(assets),
+                                           run_stamp, _program_stamp(program)),
         }), 'Studio feed')
 
     from .views_overlay_feed import (BLANK_BATTLE_ROYALE, BLANK_RIVALRY,
-                                     overlay_feed, run_of_show_for)
+                                     group_records, overlay_feed, run_of_show_for)
+    from .knockout_feed import Labels
     from . import on_air as on_air_rules
+    raw._vent_no_link = True
     inner = overlay_feed(raw, session.tournament.slug or session.tournament.tournament_id)
     data = (getattr(inner, 'data', {}) or {}).get('data') or {}
     # The match on air (B7): the scorebar and the versus card read it.
-    on_air_data = on_air_rules.block(session, request)
+    records = group_records(data.get('groups') or [])
+    labels = Labels(session.tournament.pk)
+    on_air_data = on_air_rules.block(session, request, records, labels)
+    # The match this link shows: its own `?m=` or `?station=`, else what this
+    # broadcast has on air.
+    link = on_air_rules.for_link(session.tournament, request, session, records, labels)
+    # A pinned graphic draws the pin, or nothing when the pin cannot be shown:
+    # never the match the broadcast happens to have on air.
+    if on_air_rules.query_option(request, 'm') or on_air_rules.query_option(request, 'station'):
+        on_air_data = {'station': '', 'pinned': True,
+                       'match': link['match'], 'next': link['next']}
 
     # The run of show, asked for again with the organiser's own access. The
     # public feed above withholds a sheet that is not published, and a private
@@ -931,11 +1330,14 @@ def feed(request, token):
     return _ok(dict(data, **{
         'session': {'id': session.id, 'name': session.name,
                     'is_live': True, 'theme': session.theme,
-                    'style': session.style or {}, 'portrait': session.portrait},
+                    'style': production_kit.style_of(owner), 'portrait': session.portrait,
+                    'kit': _kit_values(owner)},
         'kind': 'tournament',
         'elements': elements,
         # What each of the four layers is holding right now.
         'slots': _slot_state(session),
+        # What the Program link stacks, in order.
+        'program': program,
         'tournament': data.get('tournament', {}),
         'teams': data.get('teams', []),
         'live': data.get('live', []),
@@ -953,12 +1355,15 @@ def feed(request, token):
         # The match the broadcast has on air (B7). The scorebar and the versus
         # card draw from this, so the score on air is the match's own.
         'on_air': on_air_data,
+        **link,
         # The clock the operator runs (B8).
         'clock': clock_state(session),
-        'version': '%s|%s|%s|%s|%s|%s' % (_version(session, elements),
+        'version': '%s|%s|%s|%s|%s|%s|%s|%s' % (_version(session, elements),
                                           data.get('version', ''), len(assets),
                                           run_stamp, on_air_rules.stamp(on_air_data),
                                           '%s%s' % (bool((session.clock or {}).get('running')),
                                                     (session.clock or {}).get('started_at') or
-                                                    (session.clock or {}).get('elapsed_s'))),
+                                                    (session.clock or {}).get('elapsed_s')),
+                                          on_air_rules.link_stamp(link),
+                                          _program_stamp(program)),
     }), 'Studio feed')

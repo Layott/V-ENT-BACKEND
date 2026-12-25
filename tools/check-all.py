@@ -230,6 +230,14 @@ CATCHERS = [
     ('studio groups self-test',
      'the catcher catches a kind with no group, no label or no drawing',
      FRONTEND, ['node', 'scripts/check-studio-groups.mjs', '--self-test'], True),
+    # Production audit 715 (P6): a graphic loaded into a layer is restacked on
+    # Program, never drawn again from nothing.
+    ('program stack',
+     'nothing on air is mounted again when it is loaded into or out of a layer',
+     FRONTEND, ['node', 'scripts/check-program-stack.mjs'], True),
+    ('program stack self-test',
+     'the catcher catches layers drawn apart from the stack',
+     FRONTEND, ['node', 'scripts/check-program-stack.mjs', '--self-test'], True),
     # Inbox 476 (CEO, 16 October 2026): a video explainer for every format.
     # A format added with no explainer, or an explainer whose words exist in
     # English only, falls back silently; this is what notices.
@@ -260,6 +268,14 @@ CATCHERS = [
      'the catcher catches an unmapped item, a stale row, an unknown kind or preset, a missing reason',
      FRONTEND, ['node', 'scripts/check-overlay-coverage.mjs', '--self-test'], True),
 
+    # Home first, then "My tournaments" and search (25 December 2026): a grey
+    # card because the picture was asked of the site instead of the API.
+    ('background pictures',
+     "a record's picture becomes a background through bannerStyle only",
+     FRONTEND, ['node', 'scripts/check-background-pictures.mjs'], True),
+    ('background pictures self-test',
+     'the catcher catches a hand-written picture address and leaves bundled ones',
+     FRONTEND, ['node', 'scripts/check-background-pictures.mjs', '--self-test'], True),
     # "8/-", "8/0" and "8/undefined" for one uncapped tournament on four
     # screens, 28 September 2026, after "0/32 slots" and "0/64" before it.
     # Every count against a cap goes through slotsText in src/lib/slots.js.
@@ -492,6 +508,11 @@ CATCHERS = [
     ('overlay runtime',
      'the overlay runtime fills what it says it fills',
      ROOT, ['node', os.path.join(BACKEND, 'tools', 'check-overlay-runtime.mjs')], True),
+    # A break whose line had been rewritten stopped applying, and nothing ran
+    # the self-test to say so (25 December 2026).
+    ('overlay runtime self-test',
+     'every deliberate break of the runtime is still applied and still caught',
+     ROOT, ['node', os.path.join(BACKEND, 'tools', 'check-overlay-runtime.mjs'), '--self-test'], True),
 
     ('error copy',
      'no engineer sentence or raw server string shown to a person',
@@ -638,6 +659,15 @@ CATCHERS = [
     ('font families self-test',
      'the font family catcher still finds a name with no face',
      FRONTEND, ['node', 'scripts/check-font-families.mjs', '--self-test'], True),
+
+    # 24 December 2026 (inbox 724): the root and then 65 page wrappers hid their
+    # sideways overflow, which made each a scroll box, and nothing sticky stuck.
+    ('sticky wrappers',
+     'no page wrapper stops the sticky bars inside it',
+     FRONTEND, ['node', 'scripts/check-sticky.mjs'], True),
+    ('sticky wrappers self-test',
+     'the sticky catcher still tells a wrapper from a real scroller',
+     FRONTEND, ['node', 'scripts/check-sticky.mjs', '--self-test'], True),
 
     ('stale coming soon',
      'no coming-soon copy in front of something that is built',

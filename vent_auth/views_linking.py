@@ -375,7 +375,7 @@ def discord_callback(request):
     discord_id = str(profile.get('id') or '')
     avatar_hash = str(profile.get('avatar') or '')
     avatar = (DISCORD_AVATAR % (discord_id, avatar_hash)
-              if discord_id.isdigit() and avatar_hash.replace('_', '').isalnum() else '')
+              if discord_id.isdecimal() and avatar_hash.replace('_', '').isalnum() else '')
     claimed = _claim_or_taken(user, 'discord', handle, {
         # Discord's own id for this account. A handle is renameable and
         # reusable; the snowflake is neither, so it is what a direct message is
@@ -422,7 +422,7 @@ def steam_callback(request):
 
     claimed = inputs.read_text(request.query_params, 'openid.claimed_id', max_length=500)
     steam_id = claimed.rstrip('/').split('/')[-1]
-    if not steam_id.isdigit():
+    if not steam_id.isdecimal():
         return _finish('failed', 'steam', back)
 
     display, picture = _steam_profile(steam_id)

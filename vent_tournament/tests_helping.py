@@ -59,11 +59,23 @@ class HelpingTournamentsTests(TestCase):
         res = self.client.get(URL, **self.helper_auth)
         self.assertEqual(res.status_code, 200)
         rows = res.json()['data']
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]['id'], self.helped.tournament_id)
+        self.assertEqual({r['id'] for r in rows}, {self.helped.tournament_id, self.draft.tournament_id})
+        rows = [r for r in rows if r['id'] == self.helped.tournament_id]
         self.assertEqual(rows[0]['role'], 'staff')
         self.assertEqual(rows[0]['permissions'], ['report', 'place'])
         self.assertTrue(rows[0]['slug'])
+
+    def test_a_draft_opens_for_its_helpers_and_for_nobody_else(self):
+        """The notice says "open the console" the day they are added, draft or not."""
+        TournamentStaff.objects.filter(tournament=self.draft).update(permissions=['report'])
+        Tournament.objects.filter(pk=self.draft.pk).update(wizard_answers={'hide_location': True})
+        url = '/tournament/view-tournament/%s/' % self.draft.slug
+        seen = self.client.get(url, **self.helper_auth)
+        self.assertEqual(seen.status_code, 200, seen.content[:200])
+        self.assertNotIn('wizard_answers', seen.json()['data'])
+        self.assertIn('wizard_answers', self.client.get(url, **self.org_auth).json()['data'])
+        self.assertEqual(self.client.get(url, **self.stranger_auth).status_code, 404)
+        self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_stranger_sees_nothing(self):
         res = self.client.get(URL, **self.stranger_auth)

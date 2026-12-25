@@ -220,6 +220,9 @@ class FeedTests(TestCase):
         self.assertEqual((final['home'], final['away']), ('', ''))
         self.assertEqual((final['home_slot']['kind'], final['away_slot']['kind']), ('winner', 'winner'))
         self.assertEqual(final['home_slot']['from']['round'], 1)
+        self.assertEqual((final['home_shown'], final['away_shown']),
+                         ('Winner of round 1, match 1', 'Winner of round 1, match 2'))
+        self.assertEqual((final['state'], final['score_now']), ('Next', []))
 
     def test_feed_carries_happenings_newest_first(self):
         t, creator, _regs = field(4)

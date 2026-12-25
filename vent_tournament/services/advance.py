@@ -147,7 +147,17 @@ def _grand_final_reset(match, target):
     once and the reset decides it. Routing the winner into slot 1 like any
     other match would have put one player in a final against nobody.
     """
-    if match.winner_id is None:
+    if (match.winner_id is None or match.participant_1_id is None
+            or match.participant_2_id is None):
+        # Neither side turned up, here or further back: there is no decider to
+        # play. Whoever is alone goes on; after a match neither side of it
+        # came to, nobody does, and the replay is over with it.
+        target.participant_1 = match.winner
+        target.winner = match.winner
+        target.status = 'bye'
+        target.completed_at = timezone.now()
+        target.save(update_fields=['participant_1', 'winner', 'status', 'completed_at'])
+        cascade(target)
         return
     if match.winner_id == match.participant_1_id:
         target.participant_1 = match.winner
@@ -172,6 +182,7 @@ def _arm(match):
             stage_engine.arm_check_in(match)
         else:
             stage_engine.schedule(match)
+        stage_engine.settle_declined(match)
 
 
 def _is_replay(match, target):
@@ -292,37 +303,14 @@ def _maybe_complete(tournament_id):
     still_open = tournament.bracket_matches.filter(status__in=NON_TERMINAL_STATUSES).exists()
     if still_open:
         return
-    if not tournament.bracket_matches.exists():
-        return
-
-    # A tournament in stages is over when its LAST stage has been drawn and
-    # played, not when the matches that exist so far are finished. Without
-    # this the group stage finishing would have ended the whole tournament
-    # before the playoff was drawn.
-    stages = list(tournament.stages.all())
-    if stages:
-        last = stages[-1]
-        if last.drawn_at is None:
-            return
+    # A tournament in stages is over when every stage nobody leaves has been
+    # drawn and finished, not when the matches that exist so far are (a split
+    # league's bottom half finishing first ended it with the top half undrawn).
+    if tournament.stages.exists():
         from .. import stage_engine
-        if last.format == 'swiss' and not stage_engine.swiss_finished(last):
-            return
-        if last.format == 'battle_royale':
-            # A battle royale has no final match; the organiser finishes it.
-            return
-        stage_engine.assign_final_positions(tournament)
-        last.status = 'complete'
-        last.completed_at = timezone.now()
-        last.save(update_fields=['status', 'completed_at'])
-        tournament.status = 'completed'
-        tournament.completed_at = timezone.now()
-        tournament.save(update_fields=['status', 'completed_at'])
-        from .. import feeds, happenings
-        happenings.closed(last)
-        happenings.won(tournament)
-        # A qualifier's last stage closing by itself sends its feeds that go
-        # on close (P2): its result was the last thing they waited for.
-        feeds.send_on_close(last)
+        stage_engine.complete_if_over(tournament)
+        return
+    if not tournament.bracket_matches.exists():
         return
 
     assign_final_positions(tournament)
@@ -374,8 +362,21 @@ def _positions_round_robin(tournament):
     registration order, which is not the table anybody was shown (P0, F3)."""
     from . import league
 
-    _write_positions(tournament, {row['registration_id']: row['rank']
-                                  for row in league.team_table(tournament)})
+    # Whoever played nothing is never placed above somebody who played, and a
+    # table with nothing played gives no places.
+    took_part = {pid for pair in tournament.bracket_matches.filter(
+        status__in=('completed', 'walkover_p1', 'walkover_p2')).values_list(
+            'participant_1_id', 'participant_2_id') for pid in pair if pid}
+    if not took_part:
+        return
+    rows = league.team_table(tournament)
+    rows.sort(key=lambda r: (r['registration_id'] not in took_part, r['rank']))
+    ordered, played_ranks = {}, [r['rank'] for r in rows if r['registration_id'] in took_part]
+    for position, row in enumerate(rows, start=1):
+        ordered[row['registration_id']] = (
+            row['rank'] if row['registration_id'] in took_part
+            and row['rank'] <= len(played_ranks) else position)
+    _write_positions(tournament, ordered)
 
 
 def _write_positions(tournament, ordered):

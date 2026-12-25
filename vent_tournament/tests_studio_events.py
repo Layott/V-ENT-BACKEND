@@ -10,8 +10,9 @@ feed by token, the same permission function. What differs is the kinds of
 graphic and the data behind them, which is the whole point of one studio for
 both: nothing else may differ.
 """
-from datetime import timedelta
+from datetime import time, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from django.contrib.auth.hashers import make_password
 from django.test import TestCase, override_settings
@@ -19,7 +20,8 @@ from django.utils import timezone
 
 from vent_auth.models import Games, Users, UserWallet
 from vent_event.models import Event, EventSession, Sponsor
-from vent_tournament.models import BroadcastElement, BroadcastSession, Tournament
+from vent_tournament.models import (BroadcastElement, BroadcastSession, RunSheet, RunSheetDay,
+                                    RunSheetItem, Tournament)
 
 
 def a_user(name):
@@ -149,6 +151,21 @@ class EventStudioTests(TestCase):
         self.assertEqual(sorted(set(public) - set(studio)), [])
         self.assertEqual(studio['fonts'], public['fonts'])
         self.assertEqual(studio['asset'], public['asset'])
+
+    def test_a_private_run_sheet_row_has_the_same_shape_as_a_public_one(self):
+        EventSession.objects.filter(event=self.event).delete()
+        sheet = RunSheet.objects.create(event=self.event, time_zone='Africa/Lagos')
+        day = RunSheetDay.objects.create(
+            sheet=sheet, label='Day 1',
+            date=timezone.now().astimezone(ZoneInfo('Africa/Lagos')).date())
+        RunSheetItem.objects.create(day=day, activity='Doors', starts_at=time(18, 30),
+                                    ends_at=time(19, 0), position=0)
+        self.start()
+        token = BroadcastSession.objects.get().token
+        row = self.client.get('/studio/%s/feed/' % token).json()['data']['programme'][0]
+        self.assertEqual((row['starts_at'], row['starts_time'], row['ends_time']),
+                         ('18:30', '18:30', '19:00'))
+        self.assertTrue(row['starts_date'])
 
     def test_the_feed_carries_the_programme_the_doors_and_the_sponsors(self):
         s = self.start().json()['data']['session']

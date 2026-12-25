@@ -96,6 +96,17 @@ class ExportTests(TestCase):
             '/tournament/%s/export/' % self.tournament.pk, {'sheet': sheet},
             **(auth or self.auth))
 
+    def test_only_sheets_with_something_in_them_are_offered(self):
+        ready = lambda: self.get('available').json()['data']['sheets']
+        self.assertEqual(ready(), ['participants', 'results', 'places', 'standings'])
+        BracketMatch.objects.filter(pk=self.tie.pk).update(
+            status='scheduled', winner=None, score_p1=0, score_p2=0)
+        TieFixture.objects.filter(tie=self.tie).update(status='scheduled')
+        self.assertEqual(ready(), ['participants'])
+        TournamentRegistration.objects.filter(tournament=self.tournament).delete()
+        self.assertEqual(ready(), [])
+        self.assertIn(self.client.get(self.url('available')).status_code, (401, 403))
+
     # ------------------------------------------------------- participants
 
     def test_participants_come_out_with_a_header(self):

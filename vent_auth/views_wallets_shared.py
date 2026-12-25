@@ -148,7 +148,7 @@ def _handle(request, owner, wallet, may_read, may_spend, what, viewer=None):
 
     if action == 'set_pin':
         pin = inputs.read_text(request.data, 'pin', max_length=12, strip=False)
-        if not pin.isdigit() or not 4 <= len(pin) <= 6:
+        if not pin.isdecimal() or not 4 <= len(pin) <= 6:
             return _err('A PIN is 4 to 6 digits.', 'VALIDATION_ERROR')
         wallet.pin_hash = make_password(pin)
         wallet.save(update_fields=['pin_hash'])

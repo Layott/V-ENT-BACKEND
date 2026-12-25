@@ -241,8 +241,9 @@ class ThePromptAnswersTheFontQuestionTests(TestCase):
 
     def test_the_prompt_still_says_to_change_nothing_about_the_design(self):
         """The answer to "will it match the design": V-ENT never restyles it."""
-        from vent_tournament.views_overlays import DESIGNER_PROMPT_TOURNAMENT as p
-        self.assertIn('change NOTHING else', p)
+        from vent_tournament.views_overlays import DESIGNER_PROMPTS
+        p = DESIGNER_PROMPTS['tournament']['html']
+        self.assertIn('Change nothing but what is needed for data', p)
         self.assertIn('Keep every style', p)
 
     def test_both_prompts_carry_the_font_section(self):
@@ -298,19 +299,19 @@ class TheAnimatedAndStillQuestionTests(TestCase):
         from vent_tournament.views_overlays import DESIGNER_PROMPT_TOURNAMENT as p
         self.assertIn('ANIMATED OR STILL, BOTH ARE FINE', p)
 
-    def test_it_says_not_to_add_motion_to_a_still_design(self):
+    def test_it_lets_a_still_design_stay_still(self):
         from vent_tournament.views_overlays import DESIGNER_PROMPT_TOURNAMENT as p
-        self.assertIn('Do not add an animation to a still design', p)
+        self.assertIn('A single still frame may stay', p)
 
-    def test_it_says_to_leave_an_existing_animation_alone(self):
+    def test_it_says_to_keep_an_existing_animation(self):
         from vent_tournament.views_overlays import DESIGNER_PROMPT_TOURNAMENT as p
-        self.assertIn('leave the animation exactly as it is', p)
+        self.assertIn('Keep the motion the design or the file has', p)
 
-    def test_it_warns_about_infinite_without_banning_it(self):
-        """A ticker legitimately never stops. This is advice, not a rule."""
+    def test_it_allows_a_graphic_to_loop_for_ever(self):
+        """A ticker legitimately never stops, and the owner wants graphics
+        that keep moving (CEO, 10 December 2026)."""
         from vent_tournament.views_overlays import DESIGNER_PROMPT_TOURNAMENT as p
-        self.assertIn('infinite', p)
-        self.assertIn('like a ticker', p)
+        self.assertIn('may loop for ever, like a ticker', p)
 
     def test_both_prompts_carry_it(self):
         from vent_tournament.views_overlays import (

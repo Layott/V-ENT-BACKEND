@@ -12,6 +12,9 @@ organisation), the scoring table, the ruleset, the entry requirements, the prize
 table, the stage plan and the lines between its stages, the lineup and squad
 rules, and the sponsors.
 
+Also copied: the production kit's colours and built in fonts (never an uploaded
+file: production assets stay behind).
+
 Not copied: registrations, matches, results, disputes, payouts, ledger lines,
 invite codes, staff (people agree to run a tournament, they are not enlisted
 into a copy), production assets, a prize payout schedule (a run time belongs to
@@ -24,6 +27,7 @@ public until they publish it.
 """
 from django.db import transaction
 
+from . import production_kit
 from .models import Tournament
 
 #: Columns that describe what happened to a tournament or who it is, never how
@@ -32,7 +36,7 @@ SKIP_COLUMNS = {
     'tournament_id', 'slug', 'interaction_count', 'is_draft', 'status',
     'completed_at', 'cancelled_at', 'cancelled_reason', 'check_in_closed_at',
     'deleted_at', 'deleted_by', 'deleted_reason', 'tournament_creator',
-    'blueprint', 'blueprint_edition',
+    'blueprint', 'blueprint_edition', 'wizard_answers',
 }
 
 #: One-to-one settings rows, copied whole.
@@ -117,8 +121,19 @@ def duplicate(tournament, by, title=None):
 
     # The lines between stages (P1b) follow their stages: each one is copied
     # between the copies of the two stages it joined.
+    # A stage made for the one format is made again by the copy's own Generate,
+    # so the copy draws whatever format it is given. One whose rules somebody
+    # changed on the stage itself is copied: they are written nowhere else.
+    from . import stage_settings
+    from .services.bracket import automatic_stage
+    automatic = automatic_stage(tournament)
+    if automatic is not None and (automatic.settings or {}) != stage_settings.for_tournament(
+            tournament, automatic.format):
+        automatic = None
     copied = {}
     for stage in tournament.stages.all().order_by('order', 'pk'):
+        if automatic is not None and stage.pk == automatic.pk:
+            continue
         new_stage = _copy_row(stage, copy)
         new_stage.save()
         copied[stage.pk] = new_stage
@@ -128,6 +143,9 @@ def duplicate(tournament, by, title=None):
             _copy_line(line, copied[line.source_id], copied[line.target_id]).save()
 
     copy.sponsors.set(tournament.sponsors.all())
+    kit = production_kit.row_of(tournament)
+    if kit is not None and kit.data:
+        production_kit.save(copy, production_kit.blank_assets(kit.data))
     return copy
 
 

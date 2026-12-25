@@ -7,6 +7,8 @@ goes, control the animation". What would hurt on the day:
 * first place's name landing in the MVP's box (a field that is not the one chosen);
 * a stranger replaying or hiding a design on air.
 """
+import json
+
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
@@ -17,7 +19,7 @@ from vent_auth.models import Games
 
 from . import design_binding
 from .models import Tournament, TournamentOverlay
-from .tests_overlays import a_user
+from .tests_overlays import a_user, version_of
 
 LEADERBOARD = """<!doctype html><html><head><style>.row{animation:in .4s}</style></head><body>
 <div id="board">
@@ -99,7 +101,8 @@ class DesignBindingTests(TestCase):
              'row_fields': [{'selector': name_cell['selector'], 'kind': 'text', 'field': 'name'},
                             {'selector': face['selector'], 'kind': 'src', 'field': 'logo'}]},
         ]
-        res = self.client.post(self.base + 'bindings/', {'bindings': wiring}, format='json')
+        res = self.client.post(self.base + 'bindings/', {'version': version_of(self.client, self.base),
+                'bindings': wiring}, format='json')
         self.assertEqual(res.status_code, 200, res.content[:300])
         repeat = next(b for b in res.json()['data']['bindings'] if b['kind'] == 'repeat')
         self.assertEqual(repeat['limit'], 3)
@@ -115,7 +118,9 @@ class DesignBindingTests(TestCase):
     def test_a_binding_must_point_at_something_real(self):
         self._as(self.organiser)
         bad = [
-            ([{'selector': '#nothing', 'kind': 'text', 'field': 'knockout.mvp.name'}], 'UNKNOWN_ELEMENT'),
+            # Malformed. A well formed selector the file does not hold is taken,
+            # because the drawn page can name what its script fills (inbox 719).
+            ([{'selector': '#nothing, #mvp', 'kind': 'text', 'field': 'knockout.mvp.name'}], 'UNKNOWN_ELEMENT'),
             ([{'selector': '#mvp > span', 'kind': 'text', 'field': 'knockout.made_up'}], 'UNKNOWN_FIELD'),
             ([{'selector': '#mvp > span', 'kind': 'text', 'field': 'knockout.places'}], 'LIST_NEEDS_A_REPEAT'),
         ]
@@ -125,7 +130,8 @@ class DesignBindingTests(TestCase):
             for w in wiring:
                 if w['selector'] == '#mvp > span':
                     w['selector'] = real
-            res = self.client.post(self.base + 'bindings/', {'bindings': wiring}, format='json')
+            res = self.client.post(self.base + 'bindings/', {'version': version_of(self.client, self.base),
+                'bindings': wiring}, format='json')
             self.assertEqual(res.status_code, 400, (code, res.content[:200]))
             self.assertEqual(res.json()['code'], code)
         self.overlay.refresh_from_db()
@@ -160,6 +166,57 @@ class DesignBindingTests(TestCase):
         plain = APIClient().get('/overlay/%s/?s=not-a-broadcast' % self.overlay.token).content.decode()
         self.assertNotIn('/studio/', plain.split('data-feed=')[1].split(' ')[0])
 
+    def _feed_of(self, query=''):
+        page = APIClient().get('/overlay/%s/%s' % (self.overlay.token, query)).content.decode()
+        tag = page.split('id="vent-overlay-runtime"')[1].split('>')[0]
+        return tag.split('data-feed="')[1].split('"')[0], 'data-follow="1"' in tag
+
+    def test_with_no_s_the_page_follows_the_live_broadcast(self):
+        """Inbox 695: a page opened with no `?s=` reads the tournament's live
+        broadcast, and is told it is following so it can ask again."""
+        feed, follows = self._feed_of()
+        self.assertIn('/tournament/%s/overlay-feed/' % self._key(), feed)
+        self.assertTrue(follows)
+        self._as(self.organiser)
+        session = self.client.post('/tournament/%s/studio/sessions/' % self._key(), {'name': 'Day 1'},
+                                   format='json').json()['data']['session']
+        feed, follows = self._feed_of()
+        self.assertIn('/studio/%s/feed/' % session['token'], feed)
+        self.assertTrue(follows)
+
+    def test_s_off_stays_on_the_public_feed_and_a_named_broadcast_is_not_following(self):
+        self._as(self.organiser)
+        session = self.client.post('/tournament/%s/studio/sessions/' % self._key(), {'name': 'Day 1'},
+                                   format='json').json()['data']['session']
+        feed, follows = self._feed_of('?s=off')
+        self.assertNotIn('/studio/', feed)
+        self.assertFalse(follows)
+        feed, follows = self._feed_of('?s=%s' % session['token'])
+        self.assertIn('/studio/%s/feed/' % session['token'], feed)
+        self.assertFalse(follows)
+
+    def test_the_public_feed_says_a_broadcast_is_live_and_never_names_it(self):
+        url = '/tournament/%s/overlay-feed/' % self._key()
+        before = APIClient().get(url).json()['data']
+        self.assertIs(before['broadcast_live'], False)
+        self._as(self.organiser)
+        session = self.client.post('/tournament/%s/studio/sessions/' % self._key(), {'name': 'Day 1'},
+                                   format='json').json()['data']['session']
+        cache.clear()
+        raw = APIClient().get(url).content.decode()
+        self.assertIs(json.loads(raw)['data']['broadcast_live'], True)
+        self.assertNotIn(session['token'], raw)
+        self.assertNotEqual(json.loads(raw)['data']['version'], before['version'])
+
+    def test_the_runtime_reloads_a_following_page_at_most_once_a_minute(self):
+        import os
+        from django.conf import settings
+        with open(os.path.join(settings.BASE_DIR, 'static', 'overlay-runtime.js'), encoding='utf-8') as fh:
+            source = fh.read()
+        self.assertIn("getAttribute('data-follow')", source)
+        self.assertIn('if (followMoved(data)) return;', source)
+        self.assertIn('60000', source.split('function followMoved')[1].split('location.reload')[0])
+
 
 class WiringUsabilityTests(DesignBindingTests):
     """Inbox 670: the organiser could not find the score, the player names or
@@ -168,12 +225,13 @@ class WiringUsabilityTests(DesignBindingTests):
     def test_the_picker_is_grouped_and_names_players_scores_and_pictures(self):
         fields = self.listing()['fields']
         groups = {f['group'] for f in fields}
-        for wanted in ('Match on air', 'Up next', 'Tournament', 'Lists and tables'):
+        for wanted in ('The match this link shows', 'The match after it', 'Tournament',
+                       'Lists and tables'):
             self.assertIn(wanted, groups)
         by_key = {f['key']: f for f in fields}
-        self.assertEqual(by_key['on_air.match.home.name']['label'], 'Home player or team name')
-        self.assertEqual(by_key['on_air.match.away.score']['label'], 'Away score')
-        self.assertEqual(by_key['on_air.match.home.logo']['kind'], 'picture')
+        self.assertEqual(by_key['match.home.name']['label'], 'Home player or team name')
+        self.assertEqual(by_key['match.away.score']['label'], 'Away score')
+        self.assertEqual(by_key['match.home.logo']['kind'], 'picture')
         self.assertEqual(by_key['tournament.banner']['kind'], 'picture')
         self.assertIn('tournament.prize_pool', by_key)
         self.assertTrue(all(f.get('group') in design_binding.GROUPS for f in fields))
@@ -199,12 +257,10 @@ class WiringUsabilityTests(DesignBindingTests):
             return True
 
         for f in design_binding.field_catalogue():
-            if f['key'].startswith('clock.') or f['key'] == 'standings':
-                continue  # the clock is a broadcast's, and the table is `teams` renamed by the runtime
-            if f['key'].startswith('on_air.match.') or f['key'].startswith('on_air.next.'):
-                # no match on air in this fixture: only the block itself must exist
-                self.assertIn('on_air', feed, f['key'])
-                continue
+            if f['key'].startswith('clock.') or f['key'] in ('standings', 'players'):
+                continue  # the clock is a broadcast's; the runtime reads these lists from `teams`
+            if f['key'].startswith(('team.', 'player.')):
+                continue  # the runtime reads these from the `teams` rows
             self.assertTrue(reachable(f['key']), f['key'])
 
     def test_a_picture_can_be_fitted_and_positioned_and_a_bad_choice_is_refused(self):
@@ -212,27 +268,30 @@ class WiringUsabilityTests(DesignBindingTests):
         pic = next(e for e in data['elements'] if e['kind'] == 'src' and 'mvp' in e['selector'])
         ok = {'selector': pic['selector'], 'kind': 'src', 'field': 'on_air.match.home.logo',
               'fit': 'contain', 'position': 'top'}
-        res = self.client.post(self.base + 'bindings/', {'bindings': [ok]}, format='json')
+        res = self.client.post(self.base + 'bindings/', {'version': version_of(self.client, self.base),
+                'bindings': [ok]}, format='json')
         self.assertEqual(res.status_code, 200, res.content[:300])
         saved = res.json()['data']['bindings'][0]
         self.assertEqual((saved['fit'], saved['position']), ('contain', 'top'))
         page = APIClient().get('/overlay/%s/' % self.overlay.token).content.decode()
-        self.assertIn('on_air.match.home.logo', page)
+        self.assertIn('&quot;match.home.logo&quot;', page)
         self.assertIn('contain', page)
         bad = dict(ok, fit='stretch')
-        res = self.client.post(self.base + 'bindings/', {'bindings': [bad]}, format='json')
+        res = self.client.post(self.base + 'bindings/', {'version': version_of(self.client, self.base),
+                'bindings': [bad]}, format='json')
         self.assertEqual(res.json()['code'], 'BAD_FIT')
 
     def test_saving_twice_in_a_row_keeps_the_second(self):
         data = self.listing()
         name = self.by_sample(data['elements'], 'MVP NAME')['selector']
         for field in ('on_air.match.home.name', 'on_air.match.away.name'):
-            res = self.client.post(self.base + 'bindings/', {'bindings': [
+            res = self.client.post(self.base + 'bindings/', {'version': version_of(self.client, self.base),
+                'bindings': [
                 {'selector': name, 'kind': 'text', 'field': field}]}, format='json')
             self.assertEqual(res.status_code, 200)
         page = APIClient().get('/overlay/%s/' % self.overlay.token).content.decode()
-        self.assertIn('on_air.match.away.name', page)
-        self.assertNotIn('on_air.match.home.name', page)
+        self.assertIn('&quot;match.away.name&quot;', page)
+        self.assertNotIn('match.home.name', page)
 
     def test_the_feed_carries_the_match_on_air_with_players_scores_and_pictures(self):
         from .models import BracketMatch, TournamentStation

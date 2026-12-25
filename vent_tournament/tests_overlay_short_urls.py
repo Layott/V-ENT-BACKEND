@@ -161,21 +161,6 @@ class ShortOverlayUrlTests(TestCase):
                          'overlay/%s/score-bar/' % self.tournament.slug)
         self.assertNotIn(o.token, rows[0]['url'])
 
-    def test_rotate_through_the_api_leaves_the_url_alone(self):
-        o = make_overlay(self.t, 'Score bar.html')
-        self.client.credentials(HTTP_AUTHORIZATION='Bearer %s' % self.user.login_session_token)
-        res = self.client.post(
-            '/tournament/%s/overlays/%d/rotate/' % (self.tournament.slug, o.id))
-        self.assertEqual(res.status_code, 200, res.content)
-        self.assertTrue(res.data['data']['overlay']['url'].endswith(
-            '/overlay/%s/score-bar/' % self.tournament.slug))
-        old = o.token
-        o.refresh_from_db()
-        self.assertNotEqual(o.token, old)
-        self.assertEqual(self.client.get('/overlay/%s/' % old).status_code, 404)
-        self.assertEqual(
-            self.client.get('/overlay/%s/score-bar/' % self.tournament.slug).status_code, 200)
-
 
 class BackfillTests(TestCase):
     def test_backfill_gives_unique_names_per_owner(self):

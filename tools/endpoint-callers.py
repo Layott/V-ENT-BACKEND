@@ -71,6 +71,10 @@ INCLUDE = re.compile(r"""\bpath\(\s*['"]([^'"]*)['"]\s*,\s*include\(\s*['"]([^'"
 # here is a decision, not an oversight, which is the whole difference.
 DELIBERATE = {
     'admin/': 'Django admin',
+    # The screen does call these: DesignBinder.js asks `${base}/suggest/`, its
+    # base built by `overlayAddress`, which this reader does not follow.
+    'tournament/<str:tournament_id>/overlays/<int:overlay_id>/suggest/': 'asked by DesignBinder.js through overlayAddress',
+    'event/<str:event_id>/overlays/<int:overlay_id>/suggest/': 'asked by DesignBinder.js through overlayAddress',
     # Called by Flutterwave's servers, never by a screen (29 September 2026).
     'flutterwave/webhook/': 'called by Flutterwave when a payment moves, signed with FLW_SECRET_HASH',
     # Asked by the box before it requests a certificate for an organiser's
