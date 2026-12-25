@@ -81,7 +81,7 @@ def view(link, tournament):
                 handles[reg.id] = username or name
         row.update({
             'score_1': m.score_p1, 'score_2': m.score_p2, 'winner': handles.get(m.winner_id),
-            'status': m.status, 'scheduled_at': m.scheduled_at,
+            'status': m.status, 'scheduled_at': m.scheduled_at, 'started_at': m.started_at,
             'station': at.get(m.station) if m.station else None,
         })
         matches.append(row)

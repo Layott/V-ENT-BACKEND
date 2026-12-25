@@ -45,6 +45,10 @@ api_urlpatterns = [
     path('houses/<str:slug>/tournaments/<str:tournament_ref>/', houses.tournament_read),
     path('houses/<str:slug>/tournaments/<str:tournament_ref>/accept/', houses.tournament_accept),
     path('houses/<str:slug>/tournaments/<str:tournament_ref>/decline/', houses.tournament_decline),
+    path('houses/<str:slug>/tournaments/<str:tournament_ref>/matches/<int:match_id>/start/',
+         houses.match_start_press),
+    path('houses/<str:slug>/tournaments/<str:tournament_ref>/matches/<int:match_id>/start/undo/',
+         houses.match_start_undo),
     path('houses/<str:slug>/tournaments/<str:tournament_ref>/matches/<int:match_id>/station/',
          houses.match_station),
 

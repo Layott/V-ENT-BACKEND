@@ -268,7 +268,7 @@ addresses (details, participants, stats, bracket, stations).
 | `tournament` | slug, title, game, start_date, end_date, status, organiser, entrants |
 | `show_on` | `screens`: your venue's screens only. `site`: your website too. A private tournament is never `site` unless its organiser allowed it |
 | `stages` | label, order, format, status, groups |
-| `matches` | match_id, stage (its order), group, round, label, participant_1, participant_1_name, participant_2, participant_2_name, score_1, score_2, winner, status, scheduled_at, station |
+| `matches` | match_id, stage (its order), group, round, label, participant_1, participant_1_name, participant_2, participant_2_name, score_1, score_2, winner, status, scheduled_at, started_at, station |
 | `standings` | a ranked table for each stage |
 | `stations` | slug, name, consoles, streamed, working, from_house, house_station_id (your id) |
 
@@ -277,6 +277,33 @@ with `{"station": "st-7"}`: your id, or the station's name or slug; `""` clears
 it. One of your own ids that is not set up in this tournament answers
 `UNKNOWN_STATION`; it is never read as somebody else's name. `"allow_clash": true` keeps a clash. The refusals are those of the station
 write above, plus `STATION_NOT_WORKING`.
+
+**Starting a match.** `POST .../tournaments/<slug>/matches/<match_id>/start/`
+says it is being played: `status` becomes `in_progress` and `started_at` is set.
+No score is written, and a second press changes nothing. `.../start/undo/` takes a
+wrong press back while there is no score. Several matches are `in_progress` at
+once, each on its own station: read every row, never the first. A match started
+on V-ENT looks the same and you hear of it as `tournament_changed`.
+
+- `started_at` stays with a result. When the result is taken back, `status` is
+  `scheduled` and `started_at` is null again, so a later start has a later time.
+- A first live score starts a match too. A result can be recorded for a match
+  nobody started: it goes from `scheduled` to `completed`, `started_at` null.
+- `STATION_BUSY` carries `data.playing` (`match_id`, `label`, `station`), the match
+  still being played there. `{"allow_clash": true}` starts this one as well. Moving
+  a match that is being played onto that station answers `MATCH_CLASH` the same
+  way. Both look inside one tournament: when you host two at once, keeping them
+  off the same station is yours to do.
+- A tie of several games starts as one match; its games are not started one by one.
+
+Finished is `completed`, `walkover_p1`, `walkover_p2`, `bye` or `cancelled`.
+`pending_opponent_confirm` and `disputed` mean play is over and the result is not
+settled yet.
+
+**When the tournament is on.** `tournament.start_date` and `tournament.end_date`
+are in the list, in the read, and in the answer to `accept`. When the organiser
+of one you accepted moves either, you hear `tournament_changed`: read it again and move what you
+booked. `tournament_ended` means you are not hosting it any more.
 
 **Webhooks.** `PUT houses/webhook/` with `{"url": "https://..."}` (https, public).
 The signing secret is in the answer once; `{"rotate": true}` makes a new one and
@@ -330,6 +357,11 @@ def is_from_vent(secret, path, host, headers, body):
 | `BAD_STRUCTURE` | 400 | The list; `data.problems` is `[{path, problem}]` |
 | `TOO_MANY_BRANCHES`, `TOO_MANY_HOUSE_STATIONS` | 400 | Over the limits |
 | `STATION_NOT_WORKING` | 409 | That station is broken or removed |
+| `STATION_BUSY` | 409 | Another match is being played on that station; `data.playing` |
+| `SIDES_NOT_KNOWN` | 409 | A side of the match is not known yet |
+| `MATCH_NOT_OPEN` | 409 | The match is finished, or its result is being settled |
+| `MATCH_NOT_STARTED`, `MATCH_HAS_SCORE` | 409 | There is no start to take back |
+| `TOURNAMENT_CANCELLED`, `TOURNAMENT_FINISHED` | 409 | Nothing in it can be set or started |
 | `STUDIO_NO_ADDRESS` | 400 | No webhook address set |
 | `URL_NOT_HTTPS`, `URL_HAS_CREDENTIALS`, `URL_PRIVATE_HOST`, `URL_TOO_LONG` | 400 | The address |
 
