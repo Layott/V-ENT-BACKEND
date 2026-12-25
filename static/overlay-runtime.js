@@ -57,8 +57,9 @@
   var lastVersion = null;
 
   /* Sitting in a frame means the studio's wiring screen is showing us. A page
-     open as a browser source in OBS is the top window. */
-  var framed = Boolean(window.parent && window.parent !== window);
+     open as a browser source in OBS is the top window. The program link frames
+     us too and is on air, so it says so: `?air=1`. */
+  var framed = Boolean(window.parent && window.parent !== window) && option('air') === null;
 
   /* One option off this page's own address, its name read case blind: `?M=223`
      on air is `?m=223` (it failed at the Challengers Cup). null when absent,
@@ -290,6 +291,15 @@
     drawPicture(el);
     pictureSeen(el);
   }
+  /* A picture with a size and no address is drawn by the browser as an empty
+     box, on air as well (seen 25 December 2026 with a logo that was gone). The
+     editor keeps the box: it is the only thing there to press. */
+  function nothingToDraw(el, nothing) {
+    if (nothing === Boolean(el.__ventNothing)) return;
+    if (nothing) el.__ventSeenBefore = el.style.visibility;
+    el.__ventNothing = nothing;
+    el.style.visibility = nothing ? 'hidden' : el.__ventSeenBefore || '';
+  }
   /* The one place an address is chosen: the looks, else the feed, else the
      file's own. Wired and empty is nothing, whatever the looks say. */
   function drawPicture(el) {
@@ -312,6 +322,7 @@
       });
     }
     setAddress(el, url || own || '');
+    nothingToDraw(el, !framed && el.localName === 'img' && own === '' && !url && !el.__ventShowPicture);
     return Boolean(url);
   }
 

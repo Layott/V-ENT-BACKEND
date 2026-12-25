@@ -268,6 +268,14 @@ CATCHERS = [
      'the catcher catches an unmapped item, a stale row, an unknown kind or preset, a missing reason',
      FRONTEND, ['node', 'scripts/check-overlay-coverage.mjs', '--self-test'], True),
 
+    # Home first, then "My tournaments" and search (25 December 2026): a grey
+    # card because the picture was asked of the site instead of the API.
+    ('background pictures',
+     "a record's picture becomes a background through bannerStyle only",
+     FRONTEND, ['node', 'scripts/check-background-pictures.mjs'], True),
+    ('background pictures self-test',
+     'the catcher catches a hand-written picture address and leaves bundled ones',
+     FRONTEND, ['node', 'scripts/check-background-pictures.mjs', '--self-test'], True),
     # "8/-", "8/0" and "8/undefined" for one uncapped tournament on four
     # screens, 28 September 2026, after "0/32 slots" and "0/64" before it.
     # Every count against a cap goes through slotsText in src/lib/slots.js.
@@ -500,6 +508,11 @@ CATCHERS = [
     ('overlay runtime',
      'the overlay runtime fills what it says it fills',
      ROOT, ['node', os.path.join(BACKEND, 'tools', 'check-overlay-runtime.mjs')], True),
+    # A break whose line had been rewritten stopped applying, and nothing ran
+    # the self-test to say so (25 December 2026).
+    ('overlay runtime self-test',
+     'every deliberate break of the runtime is still applied and still caught',
+     ROOT, ['node', os.path.join(BACKEND, 'tools', 'check-overlay-runtime.mjs'), '--self-test'], True),
 
     ('error copy',
      'no engineer sentence or raw server string shown to a person',

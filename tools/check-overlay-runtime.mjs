@@ -731,6 +731,12 @@ async function checkMatch(source) {
     return { page: p, hero: p.body.find('hero'), fail: () => p.body.find('hero').listeners.error.forEach((fn) => fn()) };
   };
   want('no picture shows the one the file came with', (await pictured('', 'data:own')).hero.getAttribute('src'), 'data:own');
+  const unowned = await pictured('/media/gone.png', '');
+  want('a marked picture that loads is on screen', unowned.hero.style.visibility || '', '');
+  unowned.fail();
+  want('one that is gone, with none in the file, is hidden and not an empty box', unowned.hero.style.visibility, 'hidden');
+  want('so is one the feed has nothing for', (await pictured('', '')).hero.style.visibility, 'hidden');
+  want('the file\'s own picture is never hidden', (await pictured('', 'data:own')).hero.style.visibility || '', '');
   const lost = await pictured('/media/gone.png', 'data:own');
   want('a picture replaces the one in the file', lost.hero.getAttribute('src'), '/media/gone.png');
   lost.fail();
@@ -2536,6 +2542,7 @@ async function checkFirstAnswer(source) {
     .some((n) => n.attrs['data-vent-own'] === 'first' && /opacity:0/.test(n.textContent));
   want('on air a design stays clear until the feed answers', held(await run(source, { noAnswer: true })), true);
   want('it is shown once the feed has answered', held(await run(source)), false);
+  want('a file in the program link is on air, frame or not', held(await run(source, { noAnswer: true, framed: true, search: '?s=x&air=1' })), true);
   want('the studio shows the design while it waits', held(await run(source, { noAnswer: true, framed: true })), false);
   const plain = () => {
     const page = buildPage();
@@ -2601,6 +2608,7 @@ const breaks = [
   ['a swapped picture that failed never tried again',
     (s) => s.replace("var url = own === null && !el.__ventFed ? '' : el.__ventDressed || el.__ventFed || '';",
       "var url = own === null && !el.__ventFed ? '' : el.__ventFed || ''; if (el.__ventDressed) { setAddress(el, el.__ventDressed); return true; }")],
+  ['an empty box drawn where a picture is gone', (s) => s.replace("nothing ? 'hidden' :", "nothing ? '' :")],
   ['a picture that failed left broken',
     (s) => s.replace("badPictures[failed] = pictureTicks;", 'return;')],
   ['a picture asked for again on screen',
@@ -2928,11 +2936,11 @@ breaks.push(
       .replace('if (event.source !== window.parent) return;', '')
       .replace('if (!framed || !sample) return;', 'if (!sample) return;')],
   ['names from the file on air before the feed answers', (s) => s.replace('body{opacity:0!important}', '')],
+  ['a file in the program link taken for the editor', (s) => s.replace(" && option('air') === null", '')],
   ['a hold decided before the design has been read', (s) => s.replace("  if (!framed) {\n    waitingFirst", "  if (!framed && showsOurs()) {\n    waitingFirst").replace("  if (!framed) {\r\n    waitingFirst", "  if (!framed && showsOurs()) {\r\n    waitingFirst")],
   ['a design of somebody else never let go', (s) => s.replace('if (!showsOurs()) firstAnswer();', '')],
   ['a design never shown after the feed answered', (s) => s.replace('    firstAnswer();\n', '').replace('    firstAnswer();\r\n', '')],
-  ['the studio blank until the feed answers', (s) => s.replace('if (!framed && (BINDINGS.length ||', 'if ((BINDINGS.length ||')],
-  ['a design with nothing of ours held back', (s) => s.replace("(BINDINGS.length || typeof window.build === 'function'", "(true || typeof window.build === 'function'")],
+  ['the studio blank until the feed answers', (s) => s.replace(/if \(!framed\) \{(\r?\n\s+waitingFirst)/, 'if (true) {$1')],
   ['the made up match kept over the real one',
     (s) => s.replace('if (blank(data[key])) data[key]', 'if (true) data[key]')],
   ['typed words still held back', (s) => s.replace('waiting(el, !wired.some(', 'waiting(el, true || !wired.some(')],
