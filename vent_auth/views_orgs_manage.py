@@ -147,6 +147,10 @@ def org_update(request, org_id):
     if err:
         return err
 
+    wanted = inputs.read_text(request.data, 'org_type', max_length=20)
+    if wanted and wanted not in dict(Organization.TYPE_CHOICES):
+        return _error('That is not an organisation type.', 'UNKNOWN_ORG_TYPE', status.HTTP_400_BAD_REQUEST)
+
     changed = []
     name = (inputs.read_text(request.data, 'name', max_length=148)
             or inputs.read_text(request.data, 'org_name', max_length=148))
@@ -191,6 +195,8 @@ def org_update(request, org_id):
 
     if changed:
         org.save(update_fields=list(dict.fromkeys(changed)))
+    if wanted:
+        org.change_type(wanted, me.user)
     return _ok({'organization': serialize_org(request, org, me.user, detail=True),
                 'me': capabilities(me)},
                'Organization updated.')

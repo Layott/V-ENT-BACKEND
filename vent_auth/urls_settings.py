@@ -19,6 +19,7 @@ from . import views_challenges as challenges
 from . import views_clubs_actions as clubs
 from . import views_orgs_manage as orgm
 from . import views_gallery_release as gallery
+from vent_tournament import views_houses
 
 urlpatterns = [
     # Rankings (root-mounted: the /rankings page calls /ranking/ with no prefix)
@@ -27,6 +28,10 @@ urlpatterns = [
     # Organizations (root-mounted: the FE calls /organization/...)
     path('organization/list/', orgs.org_list),
     path('organization/create/', orgs.org_create),
+    path('organization/types/', orgs.org_types),
+    # What is played at a game house (inbox 753).
+    path('organization/<str:org_ref>/hosting/', views_houses.house_tournaments),
+    path('organization/<str:org_ref>/hosting/<str:row_ref>/leave/', views_houses.house_leave),
     # Literal routes FIRST. `<str:org_id>` matches a single segment, so
     # anything declared after it that is also a single segment is
     # unreachable: `linkable-teams` was, and answered 404 forever.

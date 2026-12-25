@@ -1,4 +1,4 @@
-from django.db import models
+from django.db import models, transaction
 from vent_auth.deletion import CASCADE_IN_ORDER
 from django.contrib.auth.models import AbstractUser
 from .premium import PremiumMixin
@@ -726,10 +726,15 @@ class Organization(PremiumMixin):
     #
     # `mixed` is the honest default for everything created before this existed:
     # claiming to know is worse than saying it has not been said.
+    #: A place people play at: consoles or PCs, a desk, a room. Tournaments can
+    #: be played there, and its people then set the stations (inbox 753).
+    GAME_HOUSE = 'game_house'
+
     TYPE_CHOICES = [
         ('team', 'Team or club'),
         ('esports', 'Esports organisation'),
         ('events', 'Event organiser'),
+        (GAME_HOUSE, 'Game house'),
         ('brand', 'Brand or sponsor'),
         ('community', 'Community or fan group'),
         ('mixed', 'A bit of everything'),
@@ -739,10 +744,12 @@ class Organization(PremiumMixin):
     # the console and the frontend agree without either one holding a second
     # copy of this table - the two-sources-of-truth fault this codebase keeps
     # producing.
+    # `hosting`: tournaments run by somebody else can be played here.
     CAPABILITIES_BY_TYPE = {
         'team':      {'teams': True,  'tournaments': True,  'events': False, 'ticketing': False, 'vendors': False},
         'esports':   {'teams': True,  'tournaments': True,  'events': True,  'ticketing': True,  'vendors': False},
         'events':    {'teams': False, 'tournaments': True,  'events': True,  'ticketing': True,  'vendors': True},
+        GAME_HOUSE:  {'teams': True,  'tournaments': True,  'events': True,  'ticketing': True,  'vendors': True},
         'brand':     {'teams': False, 'tournaments': False, 'events': True,  'ticketing': True,  'vendors': True},
         'community': {'teams': True,  'tournaments': True,  'events': True,  'ticketing': False, 'vendors': False},
         'mixed':     {'teams': True,  'tournaments': True,  'events': True,  'ticketing': True,  'vendors': True},
@@ -762,8 +769,25 @@ class Organization(PremiumMixin):
         `capabilities.ticketing` - instead of searching an array, which is the
         shape that ends up written two different ways on two screens.
         """
-        return dict(self.CAPABILITIES_BY_TYPE.get(
-            self.org_type, self.CAPABILITIES_BY_TYPE['mixed']))
+        return {**self.CAPABILITIES_BY_TYPE.get(
+            self.org_type, self.CAPABILITIES_BY_TYPE['mixed']),
+            'hosting': self.org_type == self.GAME_HOUSE}
+
+    def change_type(self, wanted, user):
+        """Set what kind of organisation this is. The one way it changes: one that
+        stops being a game house hosts nothing any more. False for no such type."""
+        if wanted not in dict(self.TYPE_CHOICES):
+            return False
+        with transaction.atomic():
+            # Locked, so a tournament cannot be added while the type changes.
+            was = Organization.objects.select_for_update().get(pk=self.pk).org_type
+            self.org_type = wanted
+            if wanted != was:
+                self.save(update_fields=['org_type'])
+                if was == self.GAME_HOUSE:
+                    from vent_tournament import houses
+                    houses.end_for(self, user)
+        return True
 
     # Identity
     tag = models.CharField(max_length=12, blank=True, default='')        # e.g. VEC

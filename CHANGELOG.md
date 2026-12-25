@@ -4,6 +4,12 @@ Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one p
 
 ## Unreleased
 
+## v1.9.0 - 2026-12-25
+
+### Added
+- Organisations have the type "Game house". An organiser can say a tournament is played at one (`/tournament/<name>/houses/`), and its owner and the managers who run its tournaments can set which station a match is played on (`/tournament/<name>/floor/`), nothing else.
+- Either side can end it, and it ends by itself when the organisation stops being a game house.
+
 ## v1.8.0 - 2026-12-25
 
 ### Changed

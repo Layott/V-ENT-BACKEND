@@ -79,6 +79,7 @@ def _row(org):
         'slug': org.slug,
         'name': org.org_name,
         'type': org.org_type,
+        'type_label': org.get_org_type_display(),
         'owner': org.org_owner.username if org.org_owner_id else '',
         'verified': kyc.org_verified(org),
         'members': OrgMember.objects.filter(org=org).count(),
@@ -247,10 +248,8 @@ def admin_organization_detail(request, org_ref):
 
     if action == 'set_type':
         wanted = str(request.data.get('org_type') or '').strip()
-        if wanted not in dict(Organization.TYPE_CHOICES):
+        if not org.change_type(wanted, admin):
             return _err('That is not an organisation type.', 'VALIDATION_ERROR')
-        org.org_type = wanted
-        org.save(update_fields=['org_type'])
         AdminAction.objects.create(
             admin=admin, action_type='set_organization_type',
             target_model='Organization', target_id=str(org.org_id),

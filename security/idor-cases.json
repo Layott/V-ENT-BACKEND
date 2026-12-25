@@ -10105,6 +10105,128 @@
      404
     ]
    }
+  },
+  {
+   "name": "B cannot see which game houses A's tournament is played at",
+   "route": "<str:tournament_id>/houses/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/walk-cup-fee/houses/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot say A's tournament is played at a game house",
+   "route": "<str:tournament_id>/houses/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/houses/",
+    "body": {
+     "house": "x"
+    },
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot take A's tournament back from a game house",
+   "route": "<str:tournament_id>/houses/<str:row_ref>/take-back/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/houses/gh_x/take-back/",
+    "body": {},
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot open the station list of A's tournament",
+   "route": "<str:tournament_id>/floor/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/walk-cup-fee/floor/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot set a station on A's match",
+   "route": "<str:tournament_id>/floor/<int:match_id>/station/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/floor/1/station/",
+    "body": {
+     "station": ""
+    },
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "generated": true,
+   "name": "B cannot see what is played at A's game house",
+   "route": "organization/<str:org_ref>/hosting/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/organization/{id}/hosting/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   },
+   "id": "walk-test-org",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "generated": true,
+   "name": "B cannot let go of a tournament for A's game house",
+   "route": "organization/<str:org_ref>/hosting/<str:row_ref>/leave/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/organization/{id}/hosting/gh_x/leave/",
+    "body": {},
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   },
+   "id": "walk-test-org",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
   }
  ]
 }

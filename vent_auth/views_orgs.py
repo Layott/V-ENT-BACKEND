@@ -259,6 +259,13 @@ def _parse_links(raw):
     return inputs.bounded_json(raw, 'social_links') if isinstance(raw, (list, dict)) else {}
 
 
+@api_view(['GET'])
+def org_types(request):
+    """The kinds of organisation there are, for every form that asks."""
+    return _ok({'types': [{'value': value, 'label': label} for value, label in Organization.TYPE_CHOICES]},
+               'Types retrieved.')
+
+
 @api_view(['POST'])
 def org_create(request):
     user, auth_error = _authenticate(request)
@@ -273,11 +280,16 @@ def org_create(request):
         return _error('An organization with that name already exists.',
                       'DUPLICATE', status.HTTP_409_CONFLICT)
 
+    org_type = inputs.read_text(request.data, 'org_type', max_length=20) or 'mixed'
+    if org_type not in dict(Organization.TYPE_CHOICES):
+        return _error('That is not an organisation type.', 'UNKNOWN_ORG_TYPE', status.HTTP_400_BAD_REQUEST)
+
     refused = uploads.files_refusal(request, ('logo', 'banner'))
     if refused:
         return refused
     org = Organization.objects.create(
         org_name=name[:148],
+        org_type=org_type,
         org_creator=user,
         org_owner=user,
         tag=inputs.read_text(request.data, 'tag', max_length=inputs.LONGEST_TEXT)[:12],

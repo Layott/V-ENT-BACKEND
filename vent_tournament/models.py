@@ -3625,6 +3625,36 @@ class BRNameAlias(models.Model):
         return '%s -> %s' % (self.screen_name, self.user_id or self.registration_id)
 
 
+def _house_ref():
+    import secrets
+    return 'gh_' + secrets.token_hex(8)
+
+
+class TournamentHouse(models.Model):
+    """A game house a tournament is played at (inbox 753). `houses` owns it.
+
+    The row stays when it ends, so who said so and when can be answered later.
+    One live row for each pair: `live_key` holds the pair while it is live and
+    NULL afterwards, because MySQL has no unique constraint with a condition.
+    """
+
+    ref = models.CharField(max_length=24, unique=True, default=_house_ref)
+    tournament = models.ForeignKey('Tournament', on_delete=models.CASCADE, related_name='houses')
+    organization = models.ForeignKey('vent_auth.Organization', on_delete=models.CASCADE,
+                                     related_name='hosted_tournaments')
+    added_by = models.ForeignKey(Users, on_delete=models.SET_NULL, null=True, related_name='+')
+    added_at = models.DateTimeField(auto_now_add=True)
+    ended_by = models.ForeignKey(Users, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    ended_at = models.DateTimeField(null=True, blank=True)
+    live_key = models.CharField(max_length=48, unique=True, null=True, blank=True)
+
+    class Meta:
+        ordering = ['added_at', 'id']
+
+    def __str__(self):
+        return '%s at %s' % (self.tournament_id, self.organization_id)
+
+
 class TournamentStation(models.Model):
     """A place a match is played: a desk with one console or two, streamed or not.
 

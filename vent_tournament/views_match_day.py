@@ -166,10 +166,8 @@ def set_place(request, match_id):
     except stations.PlaceRefused as exc:
         if exc.code == 'MATCH_CLASH':
             return _clash(exc.clashes)
-        if exc.code == 'MATCH_NOT_OPEN':
-            return _err('This match is not open.', exc.code, status.HTTP_409_CONFLICT)
-        return _err("That is not one of this tournament's stations.", exc.code,
-                    status.HTTP_400_BAD_REQUEST)
+        message, http = stations.REFUSALS[exc.code]
+        return _err(message, exc.code, http)
     return _ok({'match': match_shape.match_row(match, private=True), 'clashes': found},
                'Match placed.')
 

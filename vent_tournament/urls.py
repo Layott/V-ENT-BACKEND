@@ -14,6 +14,7 @@ from django.conf.urls.static import static
 from . import views_formats
 from . import views_intake
 from . import views_venue
+from . import views_houses
 from . import views_stations
 from . import views_game_settings
 from . import views_br
@@ -87,6 +88,14 @@ urlpatterns = [
          views_game_settings.stage_settings, name="stage_game_settings"),
     path("<str:tournament_id>/matches/<int:match_id>/game-settings/",
          views_game_settings.match_settings, name="match_game_settings"),
+    # A game house the tournament is played at, and the floor where its people
+    # set each match's station (inbox 753).
+    path("<str:tournament_id>/houses/", views_houses.tournament_houses, name="tournament_houses"),
+    path("<str:tournament_id>/houses/<str:row_ref>/take-back/", views_houses.house_take_back,
+         name="house_take_back"),
+    path("<str:tournament_id>/floor/", views_houses.floor, name="floor"),
+    path("<str:tournament_id>/floor/<int:match_id>/station/", views_houses.floor_station,
+         name="floor_station"),
     path("<str:tournament_id>/stations/", views_stations.station_list, name="stations"),
     path("<str:tournament_id>/stations/<str:station_slug>/", views_stations.station_detail,
          name="station_detail"),

@@ -159,6 +159,25 @@ def placement_problem(tournament, label):
     return None
 
 
+#: What each refusal of `place` says, and the status it is answered with. One
+#: list for the console, a game house and the partner API.
+REFUSALS = {
+    'MATCH_NOT_OPEN': ('This match is not open.', 409),
+    'MATCH_CLASH': ('That puts a person or a station in two matches at once.', 409),
+    'UNKNOWN_STATION': ("That is not one of this tournament's stations.", 400),
+    'TOURNAMENT_CANCELLED': ('This tournament was cancelled, so nothing more can be done to it.', 409),
+    'TOURNAMENT_FINISHED': ('This tournament has finished.', 409),
+}
+
+
+def closed(tournament):
+    """The code for why no match here can be placed any more, or None. A draft
+    is not closed: the organiser sets the room up before publishing."""
+    from .bracket_edit import lifecycle_refusal
+    code = lifecycle_refusal(tournament)
+    return code if code in REFUSALS else None
+
+
 class PlaceRefused(Exception):
     """Why a match could not be placed: `code`, and the clashes for MATCH_CLASH."""
 
@@ -188,6 +207,9 @@ def place(match, station=None, wave=None, allow_clash=False):
                   .get(pk=match.pk))
         if locked.status not in OPEN:
             raise PlaceRefused('MATCH_NOT_OPEN')
+        over = closed(locked.tournament)
+        if over:
+            raise PlaceRefused(over)
         if station is not None and placement_problem(locked.tournament, station):
             raise PlaceRefused('UNKNOWN_STATION')
         found = clashes(locked, station=station)
@@ -201,6 +223,65 @@ def place(match, station=None, wave=None, allow_clash=False):
             locked.save(update_fields=list(changes))
     match.refresh_from_db()
     return found
+
+
+def place_by_key(match, key, allow_clash=False):
+    """`place`, for somebody who may only use the stations the organiser set up,
+    never free text: a game house or a venue partner. `key` is a station's name
+    or slug, '' to clear."""
+    if key:
+        names = [row.name for row in defined(match.tournament)]
+        if key not in names:
+            row = resolve(match.tournament, key)[0] if names else None
+            if row is None:
+                raise PlaceRefused('UNKNOWN_STATION')
+            key = row.name
+    return place(match, station=key, allow_clash=allow_clash)
+
+
+def clashes_shown(found, readable):
+    """The clash list for somebody who may read only the tournaments in
+    `readable` (slugs). Any other says only that there is a clash, when, and on
+    which station."""
+    return [row if row['tournament']['slug'] in readable
+            else dict(row, match_id=None, person='', tournament=None) for row in found]
+
+
+def match_label(m):
+    side = {'losers': 'Losers ', 'grand_final': 'Grand final ',
+            'placement': 'Placement '}.get(m.bracket_side, '')
+    group = f'Group {m.group_number}, ' if m.group_number else ''
+    stage = f'{m.stage.label}: ' if m.stage_id and m.stage.label else ''
+    words = f'{side}round {m.round_number}, match {m.match_number}'
+    return f'{stage}{group}{words[0].upper()}{words[1:]}'
+
+
+def floor(tournament):
+    """The stations and the open matches, with where each is played: what a
+    venue partner reads over the API and a game house sees on its floor."""
+    from .match_shape import names
+
+    def sides(m):
+        """`participant_1` is what the bracket answers; `_name` is what to show."""
+        out = {}
+        for side, reg in (('participant_1', m.participant_1), ('participant_2', m.participant_2)):
+            name, username = names(reg)
+            out[side], out[side + '_name'] = username or name, name
+        return out
+
+    matches = (BracketMatch.objects
+               .filter(tournament=tournament, status__in=OPEN)
+               .select_related('stage', 'participant_1__team', 'participant_1__user',
+                               'participant_1__squad', 'participant_2__team',
+                               'participant_2__user', 'participant_2__squad')
+               .order_by(*BracketMatch.SCHEDULE_ORDER))
+    return {
+        'stations': [{'slug': s.slug, 'name': s.name, 'consoles': s.consoles,
+                      'streamed': s.streamed} for s in defined(tournament)],
+        'matches': [{'match_id': m.id, 'label': match_label(m), **sides(m),
+                     'status': m.status, 'scheduled_at': m.scheduled_at,
+                     'station': m.station} for m in matches],
+    }
 
 
 def rename_on_matches(tournament, old, new):
