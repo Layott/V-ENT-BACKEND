@@ -2,7 +2,7 @@
 
 Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one product.
 
-## Unreleased
+## v1.5.0 - 2026-12-25
 
 ### Added
 - Overlay library: 94 ready overlays, each tested against the same rules, with the list of every type and its default.
