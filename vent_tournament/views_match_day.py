@@ -155,26 +155,21 @@ def set_place(request, match_id):
     if not may_record_results(user, match.tournament):
         return _err('Only the people running this tournament can place a match.',
                     'FORBIDDEN', status.HTTP_403_FORBIDDEN)
-    if match.status not in ('scheduled', 'in_progress'):
-        return _err('This match is not open.', 'MATCH_NOT_OPEN', status.HTTP_409_CONFLICT)
     # A key sent blank clears the label, so presence decides, not emptiness.
     station = (inputs.read_text(request.data, 'station', max_length=40)
-               if 'station' in request.data else match.station)
+               if 'station' in request.data else None)
     wave = (inputs.read_text(request.data, 'wave', max_length=40)
-            if 'wave' in request.data else match.wave)
-    # Once the tournament has stations (B6), the label must be one of them.
-    if 'station' in request.data and stations.placement_problem(match.tournament, station):
-        return _err("That is not one of this tournament's stations.", 'UNKNOWN_STATION',
+            if 'wave' in request.data else None)
+    try:
+        found = stations.place(match, station=station, wave=wave,
+                               allow_clash=lambda: inputs.read_bool(request.data, 'allow_clash'))
+    except stations.PlaceRefused as exc:
+        if exc.code == 'MATCH_CLASH':
+            return _clash(exc.clashes)
+        if exc.code == 'MATCH_NOT_OPEN':
+            return _err('This match is not open.', exc.code, status.HTTP_409_CONFLICT)
+        return _err("That is not one of this tournament's stations.", exc.code,
                     status.HTTP_400_BAD_REQUEST)
-    found = stations.clashes(match, station=station)
-    if found and not inputs.read_bool(request.data, 'allow_clash'):
-        return _clash(found)
-
-    with transaction.atomic():
-        locked = BracketMatch.objects.select_for_update().get(pk=match.pk)
-        locked.station, locked.wave = station, wave
-        locked.save(update_fields=['station', 'wave'])
-    match.refresh_from_db()
     return _ok({'match': match_shape.match_row(match, private=True), 'clashes': found},
                'Match placed.')
 

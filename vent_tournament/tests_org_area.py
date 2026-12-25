@@ -301,6 +301,7 @@ PUBLIC = {
     '<str:tournament_id>/stat-settings/',    # how the table scores
     '<str:tournament_id>/head-to-head/',
     '<str:tournament_id>/matches/<int:match_id>/stats/',
+    '<str:tournament_id>/join/<str:code>/claim/',  # the caller says which name is theirs
 }
 
 ADMITTED = (200, 201, 204, 400, 402, 404, 405, 409, 415, 422)
@@ -310,7 +311,8 @@ REFUSED = (401, 403, 404)
 # The only writes among them: each acts on the caller's own row. A write on any
 # other public address is a leak.
 PUBLIC_WRITES = ('<str:tournament_id>/lineup/', '<str:tournament_id>/lineup/submit/',
-                 '<str:tournament_id>/registration-draft/')
+                 '<str:tournament_id>/registration-draft/',
+                 '<str:tournament_id>/join/<str:code>/claim/')
 BY_HAND = ('delete/', 'restore/', 'cancel/', 'delete-draft/<str:tournament_id>/')
 
 

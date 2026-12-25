@@ -244,6 +244,23 @@ def people_who_record(tournament):
     return ids
 
 
+def people_who_place(tournament):
+    """Ids of everybody to tell when somebody is waiting to be let into a
+    place: the organiser, the organisation's tournaments people and helpers
+    holding `place`. The same people `may_place` lets in, without V-ENT's own
+    admins."""
+    ids = {tournament.tournament_creator_id}
+    org = tournament.tournament_organization
+    if org is not None:
+        ids.add(org.org_owner_id)
+        ids.update(row.user_id for row in OrgMember.objects.filter(org=org)
+                   if row.may_run(OrgMember.SCOPE_TOURNAMENTS))
+    ids.update(row.user_id for row in tournament.staff.all()
+               if 'place' in (row.permissions or []))
+    ids.discard(None)
+    return ids
+
+
 def match_for(match_id, user, matches):
     """The match when `user` plays in it or helps run its tournament, else None.
 

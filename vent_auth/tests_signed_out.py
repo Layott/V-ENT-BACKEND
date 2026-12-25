@@ -127,3 +127,34 @@ class SignedOutWritesTests(TestCase):
         self.refused(self.client.post(
             '/club/create/', data={'name': 'Anon Club'},
             content_type='application/json'))
+
+
+class SignedOutJoinLinkTests(TestCase):
+    """The join link is read by anybody holding it (inbox 742); changing it,
+    claiming a name (743) and answering a claim need an account."""
+
+    def setUp(self):
+        from vent_tournament.models import Tournament, TournamentInvite
+        owner = Users.objects.create(
+            username='so_cup', email='so_cup@vent.test', is_active=True)
+        self.t = Tournament.objects.create(
+            tournament_title='Signed Out Link Cup', tournament_creator=owner,
+            is_draft=False, entry_fee='Free', entry_fee_price=0)
+        TournamentInvite.objects.create(tournament=self.t, code='OPENME', lets_claim=True)
+
+    def url(self, tail):
+        return '/tournament/%s/%s' % (self.t.slug, tail)
+
+    def test_the_link_is_public_and_names_nobody(self):
+        res = self.client.get(self.url('join/OPENME/'))
+        self.assertEqual(res.status_code, 200, res.content[:200])
+        self.assertEqual(res.json()['data']['slots'], [])
+
+    def test_every_action_needs_an_account(self):
+        post = lambda tail: self.client.post(
+            self.url(tail), data={}, content_type='application/json')
+        for res in (post('invites/'), post('invites/OPENME/'),
+                    self.client.delete(self.url('invites/OPENME/')),
+                    post('join/OPENME/claim/'), self.client.get(self.url('claims/')),
+                    post('claims/sc_x/'), post('claims/sc_x/withdraw/')):
+            self.assertIn(res.status_code, (401, 403), res.content[:200])

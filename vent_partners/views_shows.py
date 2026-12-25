@@ -1,4 +1,5 @@
-"""The organiser's side of private shows: who may show this, give, take back.
+"""The organiser's side of partner permissions: who may show this, and who may
+set this tournament's stations; give and take back.
 
 Only somebody who may manage the tournament or run the event gets in. Anybody
 else gets the answer a record that does not exist gets (R88), before anything
@@ -109,3 +110,53 @@ def show_take_back(request, kind, ref, grant_ref):
     if shows.take_back(kind, record, grant_ref, user) is None:
         return _err('That permission was not found.', 'SHOW_NOT_FOUND', status.HTTP_404_NOT_FOUND)
     return _ok(_card(kind, record), 'Taken back.')
+
+
+def _stations_card(tournament):
+    return {
+        # A private one also needs a show permission before a venue can reach it.
+        'private': shows.is_private(shows.TOURNAMENT, tournament),
+        'partners': [_partner(p) for p in shows.stations_eligible()],
+        'grants': [{
+            'ref': g.ref,
+            'partner': _partner(g.partner),
+            'given_by': g.given_by.username if g.given_by_id else None,
+            'given_at': g.given_at,
+        } for g in shows.station_grants(tournament)],
+    }
+
+
+@api_view(['GET', 'POST'])
+@limited('partner-stations', 60)
+def station_grants(request, ref):
+    """GET lists which partners may set stations here and which could;
+    POST {partner} allows one (inbox 744)."""
+    user, record, error = _record(request, shows.TOURNAMENT, ref)
+    if error is not None:
+        return error
+    if request.method == 'GET':
+        return _ok(_stations_card(record), 'Who may set stations')
+
+    slug = inputs.read_text(request.data, 'partner', max_length=160, required=True)
+    partner = next((p for p in shows.stations_eligible() if p.slug == slug), None)
+    if partner is None:
+        return _err('That partner cannot be given this.', 'PARTNER_NOT_ALLOWED')
+    try:
+        with transaction.atomic():
+            shows.give_stations(partner, record, user)
+    except IntegrityError:
+        return _err('That partner can already set stations here.', 'STATIONS_ALREADY_GIVEN',
+                    status.HTTP_409_CONFLICT)
+    return _ok(_stations_card(record), 'Allowed.', status.HTTP_201_CREATED)
+
+
+@api_view(['POST'])
+@limited('partner-stations', 60)
+def station_take_back(request, ref, grant_ref):
+    """POST: end one permission. The partner's very next write is refused."""
+    user, record, error = _record(request, shows.TOURNAMENT, ref)
+    if error is not None:
+        return error
+    if shows.take_back_stations(record, grant_ref, user) is None:
+        return _err('That permission was not found.', 'SHOW_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    return _ok(_stations_card(record), 'Taken back.')

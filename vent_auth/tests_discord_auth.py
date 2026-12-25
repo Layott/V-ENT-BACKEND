@@ -63,6 +63,14 @@ class StartTests(TestCase):
         self.assertEqual(res.status_code, 503)
         self.assertEqual(res.json().get('code'), 'DISCORD_SIGNIN_NOT_SET')
 
+    def test_the_check_answers_without_an_error_either_way(self):
+        for env, ready in (({'DISCORD_CLIENT_ID': '', 'DISCORD_CLIENT_SECRET': ''}, False),
+                           (CONFIGURED, True)):
+            with mock.patch.dict('os.environ', env):
+                res = self.client.get('/auth/discord/start/?check=1')
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()['data'], {'configured': ready})
+
     @mock.patch.dict('os.environ', CONFIGURED)
     def test_start_is_public_because_the_whole_point_is_having_no_account(self):
         res = self.client.get('/auth/discord/start/')

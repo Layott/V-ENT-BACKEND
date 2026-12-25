@@ -714,6 +714,7 @@ def admin_tournament_sent(request, tournament_ref):
     from vent_tournament.models import (ScheduledReminder, Tournament,
                                         TournamentInvitation, TournamentInvite)
 
+    from vent_tournament import invite_codes
     from vent_tournament.lookup import find as find_tournament
 
     tournament = find_tournament(tournament_ref)
@@ -767,10 +768,9 @@ def admin_tournament_sent(request, tournament_ref):
     ]
 
     codes = [
-        {'id': c.id, 'code': c.code, 'label': c.label,
-         'used_count': c.used_count, 'max_uses': c.max_uses,
-         'created_by': _person(c.created_by), 'created_at': c.created_at}
-        for c in TournamentInvite.objects.select_related('created_by')
+        dict(invite_codes.row(c),
+             created_by=_person(c.created_by), created_at=c.created_at)
+        for c in TournamentInvite.objects.select_related('created_by', 'tournament')
                                          .filter(tournament=tournament)
     ]
 

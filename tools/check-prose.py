@@ -122,6 +122,9 @@ def _skip(name):
 
 def walk():
     for base, dirs, names in os.walk(ROOT):
+        if 'pyvenv.cfg' in names:   # a Python environment, whatever it is called
+            dirs[:] = []
+            continue
         dirs[:] = [d for d in dirs if not _skip(d)]
         for name in names:
             if os.path.splitext(name)[1].lower() in TEXT_EXT:
