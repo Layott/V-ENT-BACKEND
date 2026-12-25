@@ -6,7 +6,8 @@ tournaments at the same time." A station is where a match is played ("PC 3",
 on the match from the console.
 
 A clash is one of two things inside one break of the match's start (the
-tournament's match_interval_minutes, the same break the automatic times use):
+tournament's match_interval_minutes, the same break the automatic times use),
+or a match already being played moved onto a station where another one is:
 
   * a person due at another open match, in this tournament or in any
     tournament joined to it by a feed, either way, however far along the chain;
@@ -61,6 +62,14 @@ def _people(match):
     return out
 
 
+def playing_on(match, station):
+    """The other matches of this tournament being played on `station` now."""
+    station = (station or '').strip()
+    others = BracketMatch.objects.filter(tournament_id=match.tournament_id, status='in_progress')
+    others = others.filter(station__iexact=station) if station else others.none()
+    return others.exclude(pk=match.pk).order_by(*BracketMatch.SCHEDULE_ORDER)
+
+
 def clashes(match, when=None, station=None):
     """What `match` clashes with if it starts at `when` on `station`.
 
@@ -69,9 +78,22 @@ def clashes(match, when=None, station=None):
     'person' with that person's username (one row per person).
     """
     when = when or match.scheduled_at
+    moved = station is not None and station.strip().lower() != match.station.strip().lower()
     station = (match.station if station is None else station).strip().lower()
+
+    def about(other, at):
+        return {'match_id': other.id, 'scheduled_at': at, 'station': other.station,
+                'wave': other.wave, 'tournament': {'slug': other.tournament.slug,
+                                                   'title': other.tournament.tournament_title}}
+
+    # Both are being played, so their times do not matter: it says when the
+    # other one began.
+    out = [{**about(other, other.started_at or other.scheduled_at), 'kind': 'station', 'person': ''}
+           for other in playing_on(match, station).select_related('tournament')
+           ] if moved and match.status == 'in_progress' else []
+    said = {row['match_id'] for row in out}
     if when is None:
-        return []
+        return out
     minutes = tournament_options.clean(match.tournament.options)['match_interval_minutes']
     window = timedelta(minutes=minutes)
     others = (BracketMatch.objects
@@ -84,17 +106,9 @@ def clashes(match, when=None, station=None):
               .select_related('tournament', 'participant_1', 'participant_2')
               .order_by('scheduled_at', 'id'))
     mine = _people(match)
-    out = []
     for other in others:
-        row = {
-            'match_id': other.id,
-            'scheduled_at': other.scheduled_at,
-            'station': other.station,
-            'wave': other.wave,
-            'tournament': {'slug': other.tournament.slug,
-                           'title': other.tournament.tournament_title},
-        }
-        if station and other.station.strip().lower() == station:
+        row = about(other, other.scheduled_at)
+        if station and other.id not in said and other.station.strip().lower() == station:
             out.append({**row, 'kind': 'station', 'person': ''})
         theirs = _people(other)
         for user_id in sorted(set(mine) & set(theirs)):
@@ -291,6 +305,7 @@ def floor(tournament):
     """The stations and the open matches, with where each is played: what a
     venue partner reads over the API and a game house sees on its floor."""
     from .match_shape import names
+    from .match_start import offer
 
     def sides(m):
         """`participant_1` is what the bracket answers; `_name` is what to show."""
@@ -302,7 +317,7 @@ def floor(tournament):
 
     matches = (BracketMatch.objects
                .filter(tournament=tournament, status__in=OPEN)
-               .select_related('stage', 'participant_1__team', 'participant_1__user',
+               .select_related('stage', 'tournament', 'participant_1__team', 'participant_1__user',
                                'participant_1__squad', 'participant_2__team',
                                'participant_2__user', 'participant_2__squad')
                .order_by(*BracketMatch.SCHEDULE_ORDER))
@@ -311,6 +326,7 @@ def floor(tournament):
                       'streamed': s.streamed, **house_fields(s)} for s in defined(tournament)],
         'matches': [{'match_id': m.id, 'label': match_label(m), **sides(m),
                      'status': m.status, 'scheduled_at': m.scheduled_at,
+                     'started_at': m.started_at, 'start': offer(m),
                      'station': m.station} for m in matches],
     }
 
@@ -326,7 +342,7 @@ def board(tournament, station, *, private=False):
     running order (both sides known first), and the last results here."""
     from . import match_shape
     here = BracketMatch.objects.filter(tournament=tournament, station=station.name) \
-        .select_related('participant_1', 'participant_2', 'winner')
+        .select_related('tournament', 'participant_1', 'participant_2', 'winner')
     # A reported or disputed match is still this station's until it is
     # settled; each row carries its status so the screen can say which it is.
     playing = list(here.filter(status__in=UNSETTLED).order_by(*BracketMatch.SCHEDULE_ORDER))

@@ -141,7 +141,8 @@ class ADismissedDisputeChangesNothing(TestCase):
         self.dismiss(self.raise_it())
         stage_engine.sweep_no_shows(self.t)
         self.semi.refresh_from_db()
-        self.assertEqual((self.semi.status, self.semi.winner_id), ('scheduled', None))
+        # It says when it began (758), so it is still being played, 0-0 or not.
+        self.assertEqual((self.semi.status, self.semi.winner_id), ('in_progress', None))
 
     def test_settled_once(self):
         dispute = self.raise_it()

@@ -10,6 +10,7 @@ What is private stays private here, decided once: the room code and password
 go only to the two sides and to staff, because a code on a public page is an
 invitation to walk into somebody else's match.
 """
+from . import match_start
 
 
 def names(reg):
@@ -211,6 +212,10 @@ def match_row(m, *, private=False, staff=False):
         'status': m.status,
         'forfeit_reason': m.forfeit_reason,
         'scheduled_at': m.scheduled_at,
+        # When it began, and what may be pressed about that: 'start', 'undo' or
+        # None (inbox 758). Decided once, so no screen keeps its own list.
+        'started_at': m.started_at,
+        'start': match_start.offer(m),
         'completed_at': m.completed_at,
         # Where and in which slot (P4b): public, because a player needs to
         # find the machine and a spectator the table.

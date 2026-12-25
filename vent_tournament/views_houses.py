@@ -6,6 +6,8 @@
     POST /tournament/<ref>/houses/<row>/take-back/       it is not any more
     GET  /tournament/<ref>/floor/                        whoever may set stations: the stations and the open matches
     POST /tournament/<ref>/floor/<match_id>/station/     {station: name or slug, '' clears; allow_clash}
+    POST /tournament/<ref>/floor/<match_id>/start/       it is being played (inbox 758); allow_clash
+    POST /tournament/<ref>/floor/<match_id>/start/undo/  a wrong press, while there is no score
     GET  /organization/<org>/hosting/                    the house's people: what is asked and played there
     POST /organization/<org>/hosting/<row>/accept/       the house says yes
     POST /organization/<org>/hosting/<row>/leave/        the house does not host it
@@ -24,7 +26,7 @@ from vent_auth.models import OrgMember
 from vent_auth.throttle import limited
 from vent_auth.views_orgs_manage import _require
 
-from . import house_stations, houses, stations
+from . import house_stations, houses, match_start, stations
 from .access import may_manage, role_of
 from .lookup import find
 from .models import BracketMatch, TournamentStation
@@ -166,17 +168,48 @@ def floor(request, tournament_id):
     return _ok(_floor(tournament), 'Stations')
 
 
-@api_view(['POST'])
-@limited('floor', 240)
-def floor_station(request, tournament_id, match_id):
+def _floor_match(request, tournament_id, match_id):
+    """(user, tournament, match, error) for a press on one match of the floor."""
     user, tournament, error = _tournament(request, tournament_id, houses.may_set_stations)
     if error is not None:
-        return error
+        return user, None, None, error
     # Looked up inside this tournament, so another one's match is just missing.
     match = (BracketMatch.objects.select_related('tournament')
              .filter(pk=match_id, tournament=tournament).first())
     if match is None:
-        return _err('No such match.', 'MATCH_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+        return user, tournament, None, _err('No such match.', 'MATCH_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    return user, tournament, match, None
+
+
+def _floor_start(request, tournament_id, match_id, taking_back):
+    _user, tournament, match, error = _floor_match(request, tournament_id, match_id)
+    if error is not None:
+        return error
+    refused, said = match_start.press(match, request.data, taking_back)
+    if refused:
+        code, message, http, data = refused
+        return _err(message, code, http, data)
+    return _ok(_floor(tournament), said)
+
+
+@api_view(['POST'])
+@limited('floor', 240)
+def floor_start(request, tournament_id, match_id):
+    return _floor_start(request, tournament_id, match_id, False)
+
+
+@api_view(['POST'])
+@limited('floor', 240)
+def floor_start_undo(request, tournament_id, match_id):
+    return _floor_start(request, tournament_id, match_id, True)
+
+
+@api_view(['POST'])
+@limited('floor', 240)
+def floor_station(request, tournament_id, match_id):
+    user, tournament, match, error = _floor_match(request, tournament_id, match_id)
+    if error is not None:
+        return error
     body = request.data
     if not hasattr(body, 'keys') or body.get('station') is None:
         return _err('Say which station, or none.', 'STATION_REQUIRED')

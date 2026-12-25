@@ -391,6 +391,7 @@ def tournament_bracket(request, tournament_id):
             'winner': name_of(m.winner),
             'status': m.status,
             'scheduled_at': m.scheduled_at,
+            'started_at': m.started_at,
             'completed_at': m.completed_at,
             # Where it is played; '' while nobody has said.
             'station': m.station,

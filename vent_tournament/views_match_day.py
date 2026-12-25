@@ -24,7 +24,7 @@ from rest_framework.response import Response
 from vent_auth.actors import actor_from_request
 from vent_auth.throttle import limited
 
-from . import lookup, match_shape, results, stage_engine, stage_settings, stations
+from . import lookup, match_shape, match_start, results, stage_engine, stage_settings, stations
 from .access import match_for, may_record_results
 from .models import BracketMatch, TournamentDispute
 from vent_auth import inputs
@@ -209,16 +209,52 @@ def live_score(request, match_id):
         except results.ResultError as exc:
             return _err(exc.message, exc.code, field=exc.field)
         locked.score_p1, locked.score_p2 = s1, s2
-        # It is being played, so its check-in is over.
-        locked.check_in_deadline = None
-        fields = ['score_p1', 'score_p2', 'status', 'check_in_deadline']
+        fields = ['score_p1', 'score_p2']
         if 'penalties_p1' in request.data or 'penalties_p2' in request.data:
             locked.penalties_p1, locked.penalties_p2 = p1, p2
             fields += ['penalties_p1', 'penalties_p2']
-        locked.status = 'in_progress'
+        match_start.mark(locked, fields)
         locked.save(update_fields=fields)
     match.refresh_from_db()
     return _ok({'match': match_shape.match_row(match, private=True)}, 'Score updated.')
+
+
+def _start(request, match_id, taking_back):
+    user, err = actor_from_request(request)
+    if err:
+        return err
+    match, err = _match(match_id, user)
+    if err:
+        return err
+    if not may_record_results(user, match.tournament):
+        return _err('Only the people running this tournament can start a match.',
+                    'FORBIDDEN', status.HTTP_403_FORBIDDEN)
+    refused, said = match_start.press(match, request.data, taking_back)
+    if refused:
+        code, message, http, data = refused
+        return Response({'status': 'error', 'code': code, 'message': message,
+                         'data': data or {}}, status=http)
+    return _ok({'match': match_shape.match_row(match, private=True)}, said)
+
+
+@api_view(['POST'])
+@limited('match_start', 120)
+def start_match(request, match_id):
+    """POST /tournament/match/<id>/start/ - staff say it is being played (inbox 758).
+
+    No score is written, and pressing it twice is harmless. A station with
+    another match being played on it is refused with STATION_BUSY and that
+    match, unless {"allow_clash": true} says to start this one as well.
+    """
+    return _start(request, match_id, False)
+
+
+@api_view(['POST'])
+@limited('match_start', 120)
+def undo_start(request, match_id):
+    """POST /tournament/match/<id>/start/undo/ - a wrong press, taken back
+    while there is no score."""
+    return _start(request, match_id, True)
 
 
 @api_view(['POST'])

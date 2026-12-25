@@ -356,9 +356,11 @@ def _stuck(tournament, now):
                       .order_by('-submitted_at').first())
             if latest is not None and now - latest.submitted_at > UNCONFIRMED_AFTER:
                 out.append(_item('unconfirmed', since=latest.submitted_at, match=m, stage=m.stage))
-        elif (m.status in ('scheduled', 'in_progress') and m.scheduled_at is not None
-              and now - m.scheduled_at > LATE_AFTER):
-            out.append(_item('late', since=m.scheduled_at, match=m, stage=m.stage))
+        elif m.status in ('scheduled', 'in_progress'):
+            # One being played is late from when it began, not from its slot.
+            since = (m.started_at if m.status == 'in_progress' else None) or m.scheduled_at
+            if m.scheduled_at is not None and now - since > LATE_AFTER:
+                out.append(_item('late', since=since, match=m, stage=m.stage))
     return out
 
 

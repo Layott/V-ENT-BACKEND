@@ -357,10 +357,9 @@ def _with(half, game, p1, p2):
 
 def _playing(match, fields):
     """An agreed half time means the match is under way: its check-in is over."""
+    from . import match_start
     if match.status == 'scheduled':
-        match.status = 'in_progress'
-        match.check_in_deadline = None
-        fields += ['status', 'check_in_deadline']
+        match_start.mark(match, fields)
 
 
 def pending_half_reports(match):
@@ -870,7 +869,8 @@ def rule_on_dispute(dispute, status, note, user):
             # Thrown out with nothing reported: the match stands as it was, its
             # check-ins, its deadline and its live score with it. Clearing them
             # let the side that never came dispute its way out of the forfeit.
-            match.status = 'in_progress' if match.score_p1 or match.score_p2 else 'scheduled'
+            match.status = ('in_progress' if match.started_at or match.score_p1 or match.score_p2
+                            else 'scheduled')
             match.save(update_fields=['status'])
             return dispute
         try:

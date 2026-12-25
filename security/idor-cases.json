@@ -10526,6 +10526,100 @@
      "station": ""
     }
    }
+  },
+  {
+   "name": "B cannot start A's match from the floor",
+   "route": "<str:tournament_id>/floor/<int:match_id>/start/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/floor/1/start/",
+    "body": {},
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot take back the start of A's match from the floor",
+   "route": "<str:tournament_id>/floor/<int:match_id>/start/undo/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/floor/1/start/undo/",
+    "body": {},
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "A signed-in session is no key: B cannot start a match through a game house",
+   "route": "houses/<str:slug>/tournaments/<str:tournament_ref>/matches/<int:match_id>/start/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/api/v1/houses/walk-test-org/tournaments/walk-cup-fee/matches/1/start/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {}
+   }
+  },
+  {
+   "name": "A signed-in session is no key: B cannot take back a start through a game house",
+   "route": "houses/<str:slug>/tournaments/<str:tournament_ref>/matches/<int:match_id>/start/undo/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/api/v1/houses/walk-test-org/tournaments/walk-cup-fee/matches/1/start/undo/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {}
+   }
+  },
+  {
+   "name": "B cannot start a match of A's tournament",
+   "route": "tournament/match/<int:match_id>/start/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/match/{id}/start/",
+    "body": {}
+   },
+   "id": "R88MISSING",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "a match that is nothing to do with the caller answers the same 404 as a missing one"
+   }
+  },
+  {
+   "name": "B cannot take back the start of a match of A's tournament",
+   "route": "tournament/match/<int:match_id>/start/undo/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/match/{id}/start/undo/",
+    "body": {}
+   },
+   "id": "R88MISSING",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "a match that is nothing to do with the caller answers the same 404 as a missing one"
+   }
   }
  ]
 }

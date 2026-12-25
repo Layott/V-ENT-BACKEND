@@ -4,6 +4,16 @@ Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one p
 
 ## Unreleased
 
+## v1.10.0 - 2026-12-25
+
+### Added
+- A match can be started: `POST /tournament/match/<id>/start/` for whoever records results, `/tournament/<name>/floor/<match>/start/` for a game house's people, and the same for its own system on the partner API. No score is written, twice is harmless, `/start/undo/` takes a wrong press back while there is no score, and `started_at` says when. Several matches play at once; a station plays one unless told otherwise (`STATION_BUSY`).
+- The site has one Start match button, in Match Control, the match room, a station's desk and the floor.
+
+### Changed
+- A game house's system is told at once of a result taken back and of a moved tournament, not up to a minute later. Its read of a tournament carries `started_at` for each match.
+- A match being played is called late from when it began, not from its slot.
+
 ## v1.9.0 - 2026-12-25
 
 ### Changed

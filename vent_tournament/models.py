@@ -936,6 +936,9 @@ class BracketMatch(models.Model):
     score_p2 = models.IntegerField(default=0)
     status = models.CharField(max_length=24, choices=STATUS_CHOICES, default='scheduled')
     scheduled_at = models.DateTimeField(null=True, blank=True)
+    # When it began (inbox 758). Written by `match_start` alone; a result keeps
+    # it and taking the result back clears it.
+    started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     # Who entered this result and when. Results can now be recorded by a
     # scorekeeper the organiser named, so "who put this score in" is a

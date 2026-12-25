@@ -6,6 +6,7 @@
     GET              /api/v1/houses/<house>/tournaments/<tournament>/
     POST             .../<tournament>/accept/   and   /decline/
     POST             .../<tournament>/matches/<match_id>/station/
+    POST             .../<tournament>/matches/<match_id>/start/   and   /start/undo/
     GET PUT DELETE   /api/v1/houses/webhook/
     POST             /api/v1/houses/webhook/ping/
 
@@ -22,7 +23,7 @@ from rest_framework.permissions import AllowAny
 from vent_auth import inputs
 from vent_auth.models import Organization
 from vent_auth.slugs import find_by_ref
-from vent_tournament import house_stations, houses, lookup, stations
+from vent_tournament import house_stations, houses, lookup, match_start, stations
 from vent_tournament.models import BracketMatch
 
 from . import house_links, house_read, studio_delivery, studio_urls
@@ -155,21 +156,63 @@ def tournament_decline(request, slug, tournament_ref):
                'Declined.')
 
 
+def _hosted_match(request, slug, tournament_ref, match_id):
+    """(link, tournament, match, error): a match the house may act on."""
+    link, row, error = _hosting(request, slug, tournament_ref)
+    if error is not None:
+        return None, None, None, error
+    if row.accepted_at is None:
+        return link, None, None, _table_refusal(house_stations.HouseRefused('HOUSE_NOT_ACCEPTED'))
+    match = (BracketMatch.objects.select_related('tournament')
+             .filter(pk=match_id, tournament=row.tournament).first())
+    if match is None:
+        return link, row.tournament, None, _missing('No such match.', 'MATCH_NOT_FOUND')
+    return link, row.tournament, match, None
+
+
+def _set_result(match):
+    return {'match_id': match.id, 'station': match.station, 'scheduled_at': match.scheduled_at,
+            'started_at': match.started_at, 'status': match.status}
+
+
+def _press_start(request, slug, tournament_ref, match_id, taking_back):
+    _row, tournament, match, error = _hosted_match(request, slug, tournament_ref, match_id)
+    if error is not None:
+        return error
+    refused, said = match_start.press(match, request.data, taking_back)
+    if refused:
+        code, message, http, data = refused
+        return _refuse(message, code, http, data)
+    logger.info('game house system %s: %s match %s (tournament %s)', request.partner.slug,
+                'took back the start of' if taking_back else 'started', match.id, tournament.pk)
+    return _ok({'match': _set_result(match)}, said)
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@requires_scope(SCOPE)
+def match_start_press(request, slug, tournament_ref, match_id):
+    """It is being played (inbox 758). {"allow_clash": true} starts it although
+    another match is being played on its station."""
+    return _press_start(request, slug, tournament_ref, match_id, False)
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@requires_scope(SCOPE)
+def match_start_undo(request, slug, tournament_ref, match_id):
+    """A wrong press, taken back while there is no score."""
+    return _press_start(request, slug, tournament_ref, match_id, True)
+
+
 @api_view(['POST'])
 @permission_classes([AllowAny])
 @requires_scope(SCOPE)
 def match_station(request, slug, tournament_ref, match_id):
     """{"station": your id for it, or its name or slug ('' clears), "allow_clash": bool}."""
-    link, row, error = _hosting(request, slug, tournament_ref)
+    link, tournament, match, error = _hosted_match(request, slug, tournament_ref, match_id)
     if error is not None:
         return error
-    tournament = row.tournament
-    if row.accepted_at is None:
-        return _table_refusal(house_stations.HouseRefused('HOUSE_NOT_ACCEPTED'))
-    match = (BracketMatch.objects.select_related('tournament')
-             .filter(pk=match_id, tournament=tournament).first())
-    if match is None:
-        return _missing('No such match.', 'MATCH_NOT_FOUND')
     body = request.data
     if not hasattr(body, 'keys') or body.get('station') is None:
         return _refuse('Send `station`: your id, a name or slug, or "" to clear it.', 'STATION_REQUIRED')
@@ -192,8 +235,7 @@ def match_station(request, slug, tournament_ref, match_id):
         return _refuse(message, exc.code, http, data)
     logger.info('game house system %s set the station of match %s (tournament %s) to %r',
                 request.partner.slug, match.id, tournament.pk, match.station)
-    return _ok({'match': {'match_id': match.id, 'station': match.station,
-                          'scheduled_at': match.scheduled_at, 'status': match.status},
+    return _ok({'match': _set_result(match),
                 'clashes': _clashes(request.partner, tournament, found)}, 'Station set.')
 
 

@@ -819,8 +819,8 @@ def reopen(match, user, preview=False, cascade=False, because=None):
 
     BracketMatch.objects.filter(pk=match.pk).update(
         status='scheduled', winner_id=None, score_p1=0, score_p2=0,
-        penalties_p1=None, penalties_p2=None, games=[], half_time=None, completed_at=None,
-        forfeit_reason='', recorded_by=None, recorded_at=None,
+        penalties_p1=None, penalties_p2=None, games=[], half_time=None, started_at=None,
+        completed_at=None, forfeit_reason='', recorded_by=None, recorded_at=None,
         # No automatic forfeit on a match somebody took back, and nobody is
         # held to a check-in made for the result that is gone.
         check_in_deadline=None, checked_in_p1_at=None, checked_in_p2_at=None)
