@@ -16,8 +16,9 @@ from vent_auth.views_notifications import create_notification
 
 from . import access, catalogue, money
 from .models import (Bookmark, ChapterComment, PromoMessage, ReaderSettings,
-                     ReadingProgress, Series, SeriesFollow, SeriesRating,
-                     SeriesSubscription)
+                     ReadingProgress, Series, SeriesFollow, SeriesSubscription)
+from vent_reviews import service as reviews
+
 from .views_series import (_chapter_row, _err, _find_chapter, _find_series,
                            _ok, _person, _series_row, _viewer)
 from vent_auth.text import count as _count
@@ -103,39 +104,6 @@ def series_follow(request, reference):
         return _ok({'following': False}, 'You are not following it any more.')
     SeriesFollow.objects.create(user=user, series=series)
     return _ok({'following': True}, 'You will be told when a chapter lands.')
-
-
-@api_view(['POST'])
-def series_rate(request, reference):
-    user, err = _need_user(request)
-    if err:
-        return err
-    series, _moved = _find_series(reference)
-    if series is None:
-        return _err('No such comic.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
-
-    try:
-        stars = inputs.read_int(request.data, 'stars', required=True)
-    except (TypeError, ValueError):
-        return _err('How many stars?', 'STARS_REQUIRED')
-    if not 1 <= stars <= 5:
-        return _err('One to five.', 'BAD_STARS')
-
-    row = SeriesRating.objects.filter(user=user, series=series).first()
-    if row:
-        # The totals are kept on the series so a list can sort by rating
-        # without joining. Changing a rating adjusts them rather than
-        # recounting, which is why the old value has to come off first.
-        series.rating_total = series.rating_total - row.stars + stars
-        row.stars = stars
-        row.save(update_fields=['stars'])
-    else:
-        SeriesRating.objects.create(user=user, series=series, stars=stars)
-        series.rating_total += stars
-        series.rating_count += 1
-    series.save(update_fields=['rating_total', 'rating_count'])
-    return _ok({'rating': series.rating, 'ratings': series.rating_count,
-                'my_rating': stars}, 'Rated.')
 
 
 @api_view(['GET', 'POST'])
@@ -237,6 +205,10 @@ def my_list(request):
         user=user).select_related('series', 'series__author')
     bookmarks = Bookmark.objects.filter(
         user=user).select_related('chapter', 'chapter__series')
+
+    # One query for every comic on the page, then each row asks nothing.
+    following, progress, subscriptions = list(following), list(progress), list(subscriptions)
+    reviews.attach('series', [r.series for r in following + progress + subscriptions])
 
     return _ok({
         'following': [_series_row(request, f.series, user) for f in following],

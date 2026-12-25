@@ -17,10 +17,11 @@ rule ends up holding at six doors and not ten:
 """
 from decimal import Decimal
 
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import F, Q
 from django.utils import timezone
 
-from .models import Ticket, Vendor, VendorOrder, VendorStaff
+from .models import Ticket, Vendor, VendorOrder, VendorSlot, VendorSlotPurchase, VendorStaff
 from .permissions import may_run_event
 
 # Orders still waiting to be handed over at the stall.
@@ -169,6 +170,121 @@ def _notify(user, title, body, metadata):
                             link='/events/vendor-shop', metadata=metadata, email=False)
     except Exception:  # a notification is never worth losing the sale over
         pass
+
+
+def orders_owed(event):
+    """Paid orders nobody can collect once the event is off. A delivery is
+    left alone: the stall can still send it."""
+    return VendorOrder.objects.filter(vendor__event=event, status__in=('paid', 'ready'),
+                                      fulfilment='collect', total_vc__gt=0)
+
+
+def refund_event_orders(event):
+    """Refund every order waiting to be collected at a cancelled event.
+    Returns {'orders', 'coins', 'short'}: `short` names the orders whose stall
+    no longer holds what it was paid. Those stay paid, the stall is told, and
+    the retry door asks again."""
+    from .views_vendor_shop import _refund_cancelled
+    done, coins, short = 0, 0, []
+    for pk in list(orders_owed(event).order_by('id').values_list('pk', flat=True)):
+        with transaction.atomic():
+            order = (VendorOrder.objects.select_for_update()
+                     .select_related('vendor', 'buyer').get(pk=pk))
+            if order.status not in ('paid', 'ready'):
+                continue
+            stall = Vendor.objects.select_for_update().get(pk=order.vendor_id)
+            refused = _refund_cancelled(order, stall) is not None
+            if not refused:
+                order.status = 'cancelled'
+                order.save(update_fields=['status'])
+        meta = {'vendor_id': stall.pk, 'order_code': order.code, 'kind': 'event_cancelled'}
+        if refused:
+            short.append(order.code)
+            for person in _people(stall):
+                _notify(person, 'Order %s still has to be refunded' % order.code,
+                        '%s was cancelled. Your wallet holds less than the %s VC this order paid '
+                        'you. Top it up, and V-ENT refunds the buyer.' % (event.name, order.vendor_paid_vc), meta)
+            continue
+        done += 1
+        coins += order.total_vc
+        _notify(order.buyer, 'Order %s refunded' % order.code,
+                '%s was cancelled, so %s VC for your order at %s is back in your wallet.'
+                % (event.name, order.total_vc, stall.name), meta)
+        for person in _people(stall):
+            _notify(person, 'Order %s cancelled' % order.code,
+                    '%s was cancelled, so the buyer was refunded %s VC.' % (event.name, order.total_vc), meta)
+    return {'orders': done, 'coins': coins, 'short': short}
+
+
+def refund_pitch(purchase, event):
+    """Give a pitch's price back out of the organiser's wallet. Called inside a
+    transaction. Returns (coins returned, refusal); a refusal is
+    (code, message, extra) and nothing has moved."""
+    from vent_auth import coins as _coins
+    from vent_auth.models import Transaction, UserWallet
+    purchase = (VendorSlotPurchase.objects.select_for_update()
+                .select_related('slot', 'buyer').get(pk=purchase.pk))
+    if purchase.refunded_at:
+        return 0, None
+    refund = purchase.price_vc
+    if refund > 0:
+        payer = None
+        if event.creator_id and event.creator_id != purchase.buyer_id:
+            payer = UserWallet.objects.select_for_update().filter(user_id=event.creator_id).first()
+            held = payer.wallet_balance if payer else 0
+            if held < refund:
+                return 0, ('CANNOT_REFUND_STALL',
+                           'This refunds %s VC to %s from your wallet, and it holds %s VC.'
+                           % (refund, purchase.buyer.username, _coins.label(held)),
+                           {'needed_vc': refund, 'balance_vc': _coins.as_json(held)})
+        buyer = UserWallet.objects.select_for_update().filter(user_id=purchase.buyer_id).first()
+        if buyer is None:
+            return 0, ('NO_WALLET', 'The buyer has no wallet to refund into.', None)
+        said = '%s at %s refunded' % (purchase.slot.name, event.name)
+        if payer is not None:
+            payer.wallet_balance -= refund
+            payer.save(update_fields=['wallet_balance'])
+            Transaction.objects.create(wallet=payer, type='refund', amount=-refund,
+                                       description=said, status='completed')
+        buyer.wallet_balance += refund
+        buyer.save(update_fields=['wallet_balance'])
+        Transaction.objects.create(wallet=buyer, type='refund', amount=refund,
+                                   description=said, status='completed')
+    # The pitch goes back on the shelf: it was never used.
+    VendorSlot.objects.filter(id=purchase.slot_id, sold__gt=0).update(sold=F('sold') - 1)
+    purchase.refunded_at = timezone.now()
+    purchase.save(update_fields=['refunded_at'])
+    return refund, None
+
+
+def pitches_owed(event):
+    """Paid pitches at an event that is off, not given back yet. A stall the
+    organiser had already closed keeps its rule: closing refunds nothing."""
+    return (VendorSlotPurchase.objects.filter(slot__event=event, price_vc__gt=0,
+                                              refunded_at__isnull=True)
+            .exclude(vendor__status='closed'))
+
+
+def refund_event_pitches(event):
+    """Every pitch paid for at a cancelled event goes back to whoever bought
+    it, and its stall closes. `pitches_short` is the coins the organiser's
+    wallet could not cover; the organiser is told and the retry asks again."""
+    done, coins, short = 0, 0, 0
+    for pk in list(pitches_owed(event).order_by('id').values_list('pk', flat=True)):
+        with transaction.atomic():
+            purchase = VendorSlotPurchase.objects.select_related('slot', 'buyer', 'vendor').get(pk=pk)
+            back, refused = refund_pitch(purchase, event)
+            if refused is None and purchase.vendor_id:
+                Vendor.objects.filter(pk=purchase.vendor_id).update(status='closed')
+        if refused:
+            short += purchase.price_vc
+            continue
+        if back:
+            done, coins = done + 1, coins + back
+            _notify(purchase.buyer, '%s refunded' % purchase.slot.name,
+                    '%s was cancelled, so the %s VC you paid for your pitch is back in your wallet.'
+                    % (event.name, back), {'event_id': event.pk, 'kind': 'event_cancelled'})
+    return {'pitches': done, 'pitches_coins': coins, 'pitches_short': short}
 
 
 def alert_low_stock(products):

@@ -23,6 +23,7 @@ from datetime import timedelta
 import random
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from . import formats, ranking, results, stage_settings
@@ -1109,8 +1110,7 @@ def advance(stage, user, order=None, orders=None, ignore_disputes=False, draw_ne
         raise StageEngineError('LAST_STAGE')
     if not stage_finished(stage):
         raise StageEngineError('STAGE_NOT_FINISHED', open=open_count(stage))
-    open_disputes = tournament.disputes.filter(
-        status__in=('open', 'under_review'), match__stage=stage).count()
+    open_disputes = results.gating_disputes(tournament.disputes.filter(match__stage=stage)).count()
     if open_disputes and not ignore_disputes:
         raise StageEngineError('DISPUTES_OPEN', count=open_disputes)
 
@@ -1226,8 +1226,7 @@ def _close_by_itself(stage):
                if line.fire == 'on_close' and line.fired_at is None]
         if not due or stage.status == 'complete' or not stage_finished(stage):
             return None
-        if stage.tournament.disputes.filter(status__in=('open', 'under_review'),
-                                            match__stage=stage).exists():
+        if results.gating_disputes(stage.tournament.disputes.filter(match__stage=stage)).exists():
             return None
         with transaction.atomic():
             return advance(stage, stage.tournament.tournament_creator, modes=('on_close',))
@@ -1760,19 +1759,27 @@ def sweep_no_shows(tournament=None, now=None):
 
 def settle_auto_confirm(match, now=None):
     """Confirm a reported score nobody contested within the organiser's window
-    (`auto_confirm_minutes`, P4b). It goes through `results.confirm_report`, the
-    function the opponent's agreement calls. A disputed match is never touched:
-    its status is no longer pending. A report that cannot stand is left for the
-    organiser. True when the match was confirmed."""
-    from . import options as tournament_options, results
-    from .models import BracketMatch, MatchScore
+    (`auto_confirm_minutes`, P4b): the full-time one, and each half-time one
+    (inbox 653), each on its own. It goes through the function the opponent's
+    agreement calls. A disputed report is never touched, and one that cannot
+    stand is left for the organiser. True when anything was confirmed."""
+    from . import options as tournament_options
 
     now = now or timezone.now()
-    if match.status != 'pending_opponent_confirm':
-        return False
     # Minutes, or halves of this match's half length (inbox 652).
     minutes = tournament_options.auto_confirm_window(match)
     if not minutes:
+        return False
+    half = _auto_confirm_halves(match, minutes, now)
+    full = _auto_confirm_full(match, minutes, now)
+    return half or full
+
+
+def _auto_confirm_full(match, minutes, now):
+    from . import results
+    from .models import BracketMatch, MatchScore
+
+    if match.status != 'pending_opponent_confirm':
         return False
     with transaction.atomic():
         locked = BracketMatch.objects.select_for_update().select_related(
@@ -1780,7 +1787,7 @@ def settle_auto_confirm(match, now=None):
         if locked.status != 'pending_opponent_confirm':
             return False
         submission = (MatchScore.objects
-                      .filter(match=locked, confirmed=False, superseded_by__isnull=True)
+                      .filter(match=locked, confirmed=False, superseded_by__isnull=True, period='full')
                       .order_by('-submitted_at').first())
         if submission is None or submission.submitted_at + timedelta(minutes=minutes) > now:
             return False
@@ -1791,11 +1798,38 @@ def settle_auto_confirm(match, now=None):
     return True
 
 
+def _auto_confirm_halves(match, minutes, now):
+    from . import results
+
+    # Before kick off with a check-in running, a side that is not there is the
+    # forfeit's to settle: its report must not start the match and stop that.
+    if (match.status == 'scheduled' and match.check_in_deadline
+            and not (on_time(match, 1) and on_time(match, 2))):
+        return False
+    due = list(results.pending_half_reports(match)
+               .filter(submitted_at__lte=now - timedelta(minutes=minutes)))
+    confirmed = False
+    for report in due:
+        if results.ever_disputed(match, report):
+            continue
+        try:
+            results.confirm_half(match, report, automatic=True)
+        except results.ResultError:
+            continue
+        match.refresh_from_db()
+        confirmed = True
+    return confirmed
+
+
 def sweep_auto_confirms(tournament=None, now=None):
     from .models import BracketMatch
 
     now = now or timezone.now()
-    qs = BracketMatch.objects.filter(status='pending_opponent_confirm')
+    qs = BracketMatch.objects.filter(
+        Q(status='pending_opponent_confirm')
+        | Q(score_submissions__period='half', score_submissions__confirmed=False,
+            score_submissions__rejected=False, score_submissions__superseded_by__isnull=True)
+    ).distinct()
     if tournament is not None:
         qs = qs.filter(tournament=tournament)
     return sum(1 for m in qs.select_related('tournament') if settle_auto_confirm(m, now))

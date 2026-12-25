@@ -821,13 +821,14 @@ def admin_list_tournaments(request):
         pass
 
     ordering_map = {
-        '-created_at': '-start_date_and_time',
-        'created_at': 'start_date_and_time',
+        # A tournament keeps no created date; its number counts up as made.
+        '-created_at': '-tournament_id',
+        'created_at': 'tournament_id',
         'name': 'tournament_title',
         '-prize_pool': '-_prize',
         '-participants_count': '-_participants',
     }
-    ordering = ordering_map.get(request.GET.get('ordering'), '-start_date_and_time')
+    ordering = ordering_map.get(request.GET.get('ordering'), '-tournament_id')
     qs = qs.order_by(ordering)
 
     page, page_size, offset = _paginate(request, default_size=20)
@@ -848,7 +849,7 @@ def admin_list_tournaments(request):
             'prize_pool': float(t._prize) if t._prize is not None else 0,
             # As typed and in coins (inbox 444).
             'prize': prize_shown(t.prize_currency, t._prize or 0, t._prize_typed),
-            'created_at': t.start_date_and_time,
+            'start_date': t.start_date_and_time,
             **softdelete.deletion_row(t),
         }
         for t in rows
@@ -888,6 +889,7 @@ def admin_get_tournament(request, tournament_id):
             'participant': r.team.team_name if r.team else r.user.username if r.user else '-',
             'type': 'team' if r.team else 'individual',
             'status': r.status,
+            'status_said': r.status_said,
             'entry_fee_paid': r.entry_fee_paid,
             'registered_at': r.registered_at,
         }
@@ -978,7 +980,7 @@ def admin_override_match_score(request, match_id):
     except results.ResultError as exc:
         return Response(
             {'code': exc.code, 'status': 'error',
-             'message': 'That result cannot stand for this match.',
+             'message': exc.message or 'That result cannot stand for this match.',
              'data': {'field': exc.field}},
             status=status.HTTP_400_BAD_REQUEST)
 
@@ -997,48 +999,21 @@ def admin_cancel_tournament(request, tournament_id):
     from vent_tournament.models import Tournament
 
     tournament = get_object_or_404(Tournament, tournament_id=tournament_id)
-    reason = request.data.get('reason', '')
+    from vent_tournament import bracket_edit
+    from vent_tournament.services import cancel as cancel_service
+    reason = inputs.read_text(request.data, 'reason', max_length=500)
 
     if tournament.is_draft:
         return Response(
             { 'code': 'CANNOT_CANCEL_DRAFT_TOURNAMENT','status': 'error', 'message': 'Cannot cancel a draft tournament'},
             status=status.HTTP_400_BAD_REQUEST,
         )
-
-    # Refund entry fees for everybody still in, waiting for an answer or not.
-    # Whole cancel + refund must be atomic (F2): either every refund lands or
-    # none do. Each wallet row is locked before crediting (F12).
-    refunded = 0
-    entry_fee_coins = int(float(tournament.entry_fee_price))
-    with transaction.atomic():
-        if entry_fee_coins > 0:
-            from vent_tournament.services import wallet as wallet_service
-            paid_regs = list(
-                tournament.registrations
-                .select_for_update()
-                .filter(status__in=('pending', 'confirmed'), entry_fee_paid=True)
-                .select_related('user', 'team')
-            )
-            # A team entry is paid by its owner and refunded to them; this
-            # used to skip every registration with no user on it.
-            locked_wallets = wallet_service.lock_wallets_for_registrations(paid_regs)
-            for reg in paid_regs:
-                if wallet_service.refund_entry(
-                        reg, locked_wallets, reason='Tournament cancelled by an admin',
-                        description=f'Refund - cancelled tournament: {tournament.tournament_title}'):
-                    refunded += 1
-
-            tournament.registrations.update(status='withdrawn')
-
-        # The tournament itself is marked, not only its entries. Without this
-        # the console refunded everybody and then went on listing the
-        # tournament as ongoing, and `_tournament_status` had no value it could
-        # return that said what had happened.
-        tournament.status = 'cancelled'
-        tournament.cancelled_at = timezone.now()
-        tournament.cancelled_reason = str(reason or '')[:2000]
-        tournament.save(update_fields=['status', 'cancelled_at',
-                                       'cancelled_reason'])
+    try:
+        refunded = cancel_service.cancel(tournament, admin, reason)['refunded']
+    except cancel_service.CannotCancel as exc:
+        return Response(
+            {'status': 'error', 'code': exc.code, 'message': bracket_edit.SENTENCES[exc.code]},
+            status=status.HTTP_409_CONFLICT)
 
     _log_action(admin, 'cancel_tournament', 'Tournament', tournament_id,
                 reason=reason, metadata={'refunded_count': refunded})

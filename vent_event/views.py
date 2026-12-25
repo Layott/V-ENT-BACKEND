@@ -21,6 +21,7 @@ from .serializers import serialize_event_card, serialize_event_detail
 from vent_auth import uploads
 from vent_auth import inputs
 from vent_auth import fuzzy
+from vent_reviews import service as reviews
 
 
 def _event_by_ref(ref, **extra):
@@ -142,6 +143,18 @@ def _min_age_from(raw):
     except (TypeError, ValueError):
         value = 1 if str(raw).lower() in ('true', 'yes', 'on') else 0
     return 18 if value >= 18 or value == 1 else 0
+
+
+@api_view(['GET'])
+def price_currencies(request):
+    """GET /event/price-currencies/ - the currencies an event's ticket prices
+    may be set in, naira first, each with its step and the least a card can be
+    charged in it (inbox 642). Only what the live Flutterwave account has
+    proven, so the create and edit pickers cannot offer one nobody can pay in.
+    Public: the list is the same for everybody and says nothing private."""
+    from . import money as _money
+    return Response({'status': 'success', 'message': 'Currencies',
+                     'data': {'currencies': _money.chargeable()}})
 
 
 @api_view(['POST'])
@@ -283,6 +296,13 @@ def create_event(request):
     refused = uploads.files_refusal(request, None)
     if refused:
         return refused
+    # The currency the ticket prices are in and charged in (inbox 642). One
+    # the account cannot charge would make an event nobody can pay for.
+    from . import money as _money
+    price_currency = _money.code_of(data.get('currency'))
+    refused = _money.refuse_currency(price_currency)
+    if refused:
+        return refused
     try:
         with transaction.atomic():
             event = Event.objects.create(
@@ -290,7 +310,7 @@ def create_event(request):
                 creator=user,
                 game=game,
                 series=series,
-                currency=(str(data.get('currency') or 'NGN').upper()[:3]),
+                currency=price_currency,
                 event_type=event_type,
                 category=category,
                 desc=description,
@@ -323,14 +343,13 @@ def create_event(request):
                 tier_name = (tier.get('name') or '').strip()
                 if not tier_name:
                     continue
-                try:
-                    price = float(tier.get('price') or 0)
-                except (ValueError, TypeError):
-                    price = 0
-                # Whole coins only; a 1,500 naira type charged one coin from
-                # a wallet until 12 September 2026. See vent_event/pricing.py.
-                from .pricing import refuse_if_not_whole
-                refused = refuse_if_not_whole(price, field='ticket_types', prefix=tier_name)
+                price = tier.get('price') or 0
+                # The rule for the event's currency: whole coins in naira (a
+                # 1,500 naira type charged one coin from a wallet until 12
+                # September 2026), the currency's own step and the gateway's
+                # minimum in anything else. See vent_event/money.py.
+                refused = _money.refuse_price(price_currency, price, field='ticket_types',
+                                              prefix=tier_name)
                 if refused is not None:
                     transaction.set_rollback(True)
                     return refused
@@ -348,7 +367,7 @@ def create_event(request):
                         day = None
 
                 TicketTier.objects.create(
-                    event=event, name=tier_name, price=price,
+                    event=event, name=tier_name, price=_money.local(price, price_currency),
                     quantity=max(quantity, 0), perks=(tier.get('perks') or '').strip(),
                     day=day, day_label=(tier.get('day_label') or '').strip(),
                 )
@@ -491,8 +510,12 @@ def get_all_events(request):
     featured = list(base.order_by('-interaction_count')[:5])
     upcoming = list(base.filter(start_date__gte=now).order_by('start_date')[:5])
 
+    # One ratings query for every card on the page, whichever list it is in.
+    everything = list(base)
+    reviews.attach('event', everything + events + featured + upcoming)
+
     by_game = {}
-    for event in base:
+    for event in everything:
         game_name = event.game.game_title if event.game else 'Other'
         by_game.setdefault(game_name, []).append(serialize_event_card(request, event))
 
@@ -776,11 +799,33 @@ def edit_event(request, event_id):
     # Editable after creation (CEO, 12 November 2026, inbox 591). An empty
     # value is naira, never a blank code: the walk of 12 November sent "" from
     # a picker and the server stored it, so the event had no currency at all.
+    #
+    # The currency is what the prices are IN (inbox 642), so changing it
+    # moves every tier price to the new currency at today's rate rather than
+    # leaving 5,000 naira to read as 5,000 pounds. Tickets already sold keep
+    # the price they were sold at.
+    converted_tiers = []
     if 'currency' in data:
         raw = (data.get('currency') or '').strip().upper() or 'NGN'
         if len(raw) != 3 or not raw.isalpha():
             return _error('A currency is three letters.', 'INVALID_CURRENCY',
                           status.HTTP_400_BAD_REQUEST)
+        from . import money as _money
+        refused = _money.refuse_currency(raw)
+        if refused:
+            return refused
+        before = _money.currency_of(event)
+        if raw != before:
+            from vent_auth import flutterwave_currency as _fx
+            try:
+                per_from, per_to = _money.rate(before), _money.rate(raw)
+            except _fx.CurrencyError as exc:
+                return _error(exc.message, exc.code, status.HTTP_503_SERVICE_UNAVAILABLE)
+            for tier in event.ticket_tiers.all():
+                for name in ('price', 'early_bird_price', 'group_price'):
+                    setattr(tier, name, _money.convert_price(
+                        getattr(tier, name), before, raw, per_from, per_to))
+                converted_tiers.append(tier)
         event.currency = raw
         updated.append('currency')
 
@@ -910,9 +955,8 @@ def edit_event(request, event_id):
             return _error('Virtual link is required for virtual and hybrid events.',
                           'LINK_REQUIRED', status.HTTP_400_BAD_REQUEST)
 
-    if 'is_active' in data:
-        event.is_active = str(data.get('is_active')).lower() in ('1', 'true', 'yes')
-        updated.append('is_active')
+    # Not `is_active`: calling an event off refunds people and bringing it back
+    # does not, so each has its own door (views_delete.py).
     if 'min_age' in data:
         event.min_age = _min_age_from(data.get('min_age'))
         updated.append('min_age')
@@ -952,6 +996,13 @@ def edit_event(request, event_id):
     # save() adds `slug` itself when the name changed, so a rename keeps every
     # link ever shared instead of silently dropping the new slug.
     event.save(update_fields=updated + ['last_updated'])
+    if 'is_listed' in updated:
+        # A venue's permission to show an unlisted one ends here (inbox 651).
+        from vent_partners import shows
+        shows.end_if_public(shows.EVENT, event, user)
+    # The tier prices moved to the new currency, saved with it (inbox 642).
+    for tier in converted_tiers:
+        tier.save(update_fields=['price', 'early_bird_price', 'group_price'])
     if social_links is not None:
         for platform, url in social_links.items():
             SocialLink.objects.filter(event=event, platform=platform).delete()

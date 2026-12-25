@@ -25,6 +25,7 @@ from .permissions import (
     error, may_manage_org, may_manage_plan, ok, require_viewer, viewer,
 )
 from vent_auth import inputs
+from vent_reviews import service as reviews
 
 
 def _plan_by_ref(ref):
@@ -83,7 +84,7 @@ def plan_list(request):
     return ok({
         'plans': [serializers.plan_row(p, request=request,
                                        include_private=privileged)
-                  for p in rows],
+                  for p in reviews.attach('membership', rows)],
         'can_manage': bool(privileged),
     })
 

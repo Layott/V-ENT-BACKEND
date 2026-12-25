@@ -2,6 +2,48 @@
 
 Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one product.
 
+## Unreleased
+
+## v1.6.0 - 2026-12-25
+
+### Added
+- An event's tickets can be priced and charged in any currency the payment account takes, pounds included.
+- `GET /event/<name>/access/` says what the reader may do on an event; a new helper is told and given the way in.
+- An organiser can allow an approved venue partner to show a private tournament or an unlisted event, and take it back; the partner API then answers for it to that partner only, with `show_on`.
+- The people who hold an organisation's tournaments area can run its tournaments; money, prizes, helpers and cancelling stay the organiser's.
+- Reviews: one model for events, tournaments, stalls, products, marketplace listings, series, memberships and Premium, written only by people who used the thing, with reporting and moderation. The old marketplace and anime ratings moved into it.
+- `GET /reviews/waiting/` lists what a signed-in person can still review.
+- Football half-time scores: reported, confirmed, disputed and corrected apart from the full-time score, and on the overlay feed, exports, venue file and partner bracket.
+
+### Security
+- Match reports, answers and disputes are limited to twenty a minute for each player.
+- A wrong wallet PIN at a stall counts towards the lock, as at every other door.
+- The sign-in screen's email lookup answers only what comes next and is limited. The old one gave a username for any email address.
+- The partner API no longer answers for an unlisted event by its id unless its organiser has allowed that partner.
+
+### Fixed
+- Attaching a tournament to an organisation takes the tournaments area, and somebody who plays cannot rule their own side's dispute.
+- An entry the organiser declined is told apart from one the player took back.
+- `api.v-ent.co/favicon.ico` answers.
+- Cancelling a tournament tells everybody who was in, with the reason and what came back; the organiser's cancel and an admin's are one rule, and neither can run twice.
+- Cancelling an event refunds orders waiting to be collected at its stalls and the pitches people paid for, not only tickets.
+- Nothing is sold at an event that has been called off, and a card payment that lands after the cancel is sent back.
+- An entry made while a tournament is being cancelled is refused instead of charged.
+- A payment page that comes back twice at once issues one set of tickets, and a card refund already with the gateway is not asked for again.
+- Editing an event can no longer cancel or restore it without the refunds; each has its own door.
+- A match nobody played (a walkover, a cancelled match) takes no score and no dispute.
+- A dispute reaches everybody who can rule on it, not the organiser alone.
+- A tournament's page data says when an event ticket is the only way in and what service fee a player pays on top.
+- The admin tournaments list called the start date the created date.
+- Somebody still waiting to be accepted is not on the stream, and putting them in a match accepts them.
+- The overlay editor measures every picture in a design, so a soft one is said to be soft.
+
+### Changed
+- Each ready design says where its video windows are.
+
+### Internal
+- A check for date fields that store the event instead of the date.
+
 ## v1.5.0 - 2026-12-25
 
 ### Added

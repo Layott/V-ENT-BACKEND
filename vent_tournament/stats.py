@@ -384,7 +384,7 @@ def compute(tournament):
     # above holds only entrants with a head-to-head result, which in a battle
     # royale is nobody (walk, 29 September 2026: the picker was empty).
     field = [match_shape.entrant(reg) for reg in (
-        tournament.registrations.filter(status__in=('confirmed', 'pending', 'disqualified'))
+        tournament.registrations.filter(status__in=('confirmed', 'disqualified'))
         .select_related('user', 'team', 'squad').order_by('seed', 'id'))]
     return {
         'field': field,

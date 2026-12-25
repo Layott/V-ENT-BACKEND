@@ -10,6 +10,7 @@ detail, and create endpoints all emit an identical Event object.
 from urllib.parse import quote_plus
 
 from django.utils import timezone
+from vent_reviews import service as reviews
 
 from .site import public as site_public
 
@@ -73,7 +74,9 @@ def serialize_ticket_tier(tier):
     return {
         'id': tier.id,
         'name': tier.name,
+        # In the event's currency (inbox 642): naira unless the event says so.
         'price': str(tier.price),
+        'currency': getattr(tier.event, 'currency', 'NGN') or 'NGN',
         'quantity': quantity,
         'sold': sold,
         'available': max(quantity - sold, 0),
@@ -188,6 +191,7 @@ def serialize_event_card(request, event):
         # the detail payload only, and left on the card to be "done later", is
         # the same bug in slower motion.
         'has_run_of_show': _has_public_run_of_show(event),
+        'rating': reviews.rating_of('event', event),
     }
 
 

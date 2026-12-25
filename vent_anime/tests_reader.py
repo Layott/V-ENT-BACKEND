@@ -16,7 +16,7 @@ from vent_auth.models import Notification, UserWallet, Users
 
 from .models import (AnimeAd, Bookmark, Chapter, ChapterComment,
                      ReaderSettings, ReadingProgress, Series, SeriesFollow,
-                     SeriesRating, SeriesSubscription)
+                     SeriesSubscription)
 
 
 def make_user(i, *, coins=0, is_premium=False):
@@ -72,25 +72,11 @@ class FollowingAndRatingTests(TestCase):
         self.assertFalse(Notification.objects.filter(
             user=self.reader, category='anime_chapter').exists())
 
-    def test_a_rating_is_one_to_five(self):
-        url = '/anime/series/%s/rate/' % self.series.slug
-        self.assertEqual(
-            client_for(self.reader).post(url, {'stars': 6},
-                                         format='json').status_code, 400)
-        res = client_for(self.reader).post(url, {'stars': 4}, format='json')
-        self.assertEqual(res.data['data']['rating'], 4.0)
-
-    def test_changing_a_rating_does_not_count_twice(self):
-        url = '/anime/series/%s/rate/' % self.series.slug
-        client_for(self.reader).post(url, {'stars': 5}, format='json')
-        res = client_for(self.reader).post(url, {'stars': 1}, format='json')
-        self.assertEqual(res.data['data']['ratings'], 1)
-        self.assertEqual(res.data['data']['rating'], 1.0)
-
     def test_an_unrated_comic_has_no_rating_rather_than_zero(self):
         """Zero would bury everything new under everything mediocre."""
         res = APIClient().get('/anime/series/')
-        self.assertIsNone(res.data['data']['series'][0]['rating'])
+        self.assertEqual(res.data['data']['series'][0]['rating'],
+                         {'average': None, 'count': 0})
 
 
 @override_settings(ANIME_ENABLED=True)

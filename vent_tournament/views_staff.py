@@ -19,7 +19,8 @@ from rest_framework.response import Response
 from vent_auth import inputs
 from vent_auth.models import Users
 
-from .access import PermissionsError, access_payload, clean_permissions, may_manage
+from .access import PermissionsError, access_payload, clean_permissions, may_own
+from vent_auth.models import OrgMember
 from .models import TournamentStaff
 from .production_access import find_owner, viewer as _viewer
 
@@ -86,6 +87,20 @@ def access(request, tournament_id):
     return _ok(access_payload(_viewer(request), tournament), 'Access')
 
 
+def _organisation_people(tournament):
+    org = tournament.tournament_organization
+    if org is None:
+        return None
+    people = {org.org_owner_id: (org.org_owner, 'owner')}
+    for row in OrgMember.objects.filter(org=org).select_related('user'):
+        if row.user_id not in people and row.may_run(OrgMember.SCOPE_TOURNAMENTS):
+            people[row.user_id] = (row.user, row.role)
+    from vent_auth.views_community import _person as described
+    return {'name': org.org_name, 'slug': org.slug,
+            'people': [dict(described(None, person), role=role)
+                       for person, role in people.values()]}
+
+
 @api_view(['GET', 'POST'])
 def staff(request, tournament_id):
     """GET the helpers. POST `{"username": ..., "permissions": [...]}` to add one.
@@ -100,13 +115,16 @@ def staff(request, tournament_id):
     user = _viewer(request)
     if user is None:
         return _err('Sign in first.', 'AUTH_REQUIRED', status.HTTP_401_UNAUTHORIZED)
-    if not may_manage(user, tournament):
+    if not may_own(user, tournament):
         return _err('Only the organiser can decide who enters results.',
                     'NOT_TOURNAMENT_ORGANIZER', status.HTTP_403_FORBIDDEN)
 
     from vent_auth.models import RoleInvite
     if request.method == 'GET':
         return _ok({'staff': _staff_rows(tournament),
+                    # Who runs it through the organisation, so the organiser
+                    # sees everybody who can act, not only the named helpers.
+                    'organisation': _organisation_people(tournament),
                     'invites': [_invite_row(i) for i in RoleInvite.objects.filter(
                         tournament=tournament, status=RoleInvite.STATUS_PENDING)
                         .order_by('-created_at')]}, 'Scorekeepers')
@@ -152,7 +170,7 @@ def staff_remove(request, tournament_id, user_id):
     user = _viewer(request)
     if user is None:
         return _err('Sign in first.', 'AUTH_REQUIRED', status.HTTP_401_UNAUTHORIZED)
-    if not may_manage(user, tournament):
+    if not may_own(user, tournament):
         return _err('Only the organiser can decide who enters results.',
                     'NOT_TOURNAMENT_ORGANIZER', status.HTTP_403_FORBIDDEN)
     if request.method == 'PATCH':

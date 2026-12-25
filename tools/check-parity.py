@@ -79,6 +79,13 @@ def present(text, pattern):
 # A probe is (path relative to its repo, regex).
 PAIRS = [
     (
+        'a venue can be allowed to show a private one',
+        'Inbox 651: a venue reads only public records without a grant.',
+        'event', (FRONTEND, 'src/app/events/edit-event/page.js', r'<VenueShows'),
+        'tournament', (FRONTEND, 'src/app/tournaments/edit-tournament/page.js',
+                       r'<VenueShows'),
+    ),
+    (
         'a soft delete endpoint',
         'The organiser can remove it and an admin can put it back.',
         'event', (BACKEND, 'vent_event/views_delete.py', r'def delete_event'),
@@ -308,7 +315,7 @@ PAIRS = [
         'happen." A tournament cancel refunded entry fees for weeks while an '
         'event had no organiser cancel at all and the admin cancel refunded nobody.',
         'event', (BACKEND, 'vent_event/views_delete.py', r'def cancel_event[\s\S]*refund_event'),
-        'tournament', (BACKEND, 'vent_tournament/views_bracket.py', r'def cancel_tournament[\s\S]*refund_entry\('),
+        'tournament', (BACKEND, 'vent_tournament/services/cancel.py', r'def cancel\([\s\S]*refund_entry\('),
     ),
 
     # P8, approved sites (design 14c): an event's tickets and a tournament's

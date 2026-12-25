@@ -202,6 +202,8 @@ def match_row(m, *, private=False, staff=False):
         'score_p2': m.score_p2,
         'penalties_p1': m.penalties_p1,
         'penalties_p2': m.penalties_p2,
+        # [{game, p1, p2}], the half-time score of each game (inbox 653).
+        'half_time': m.half_time or [],
         'games': m.games or [],
         'best_of': m.best_of,
         'legs': m.legs,

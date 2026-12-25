@@ -30,6 +30,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from . import availability, checkout
+from .live import hold_live
 from .models import AbandonedCheckout, Event, Ticket, TicketTier
 from vent_auth.errors import gateway_down, gateway_refused
 from vent_auth import inputs
@@ -296,8 +297,15 @@ def _buyer(request):
 
 
 def _issue(event, tier, quantity, email, answers, unit_ngn, unit_vc, reference='',
-           referral=None, buyer=None, promo=None):
-    """Turn a paid-for or free order into tickets."""
+           referral=None, buyer=None, promo=None, priced=None):
+    """Turn a paid-for or free order into tickets.
+
+    `priced` is the quote the order was charged at. Passed by every caller,
+    because an event priced in pounds is converted at a rate, and the rate
+    when the tickets are issued is not the rate the card was charged at."""
+    from . import ledger as _ledger
+    if priced is None:
+        priced = _ledger.quote(tier, quantity, event, channel='naira', promo=promo)
     from .views_tickets import _new_code
 
     order_answers, per_person, attendees = answers
@@ -310,6 +318,7 @@ def _issue(event, tier, quantity, email, answers, unit_ngn, unit_vc, reference='
                 event=event, tier=tier, user=buyer,
                 code=_new_code(),
                 price_vc=unit_vc, price_ngn=unit_ngn, promo=promo,
+                price_currency=priced['currency'], price_local=priced['unit_local'],
                 attendee_name=str(who.get('name') or '').strip()[:120],
                 attendee_email=str(who.get('email') or email).strip()[:254],
                 attendee_phone=(str(who.get('phone') or '').strip()[:40]
@@ -332,10 +341,7 @@ def _issue(event, tier, quantity, email, answers, unit_ngn, unit_vc, reference='
         # ledger built on one of them is the same feature built for half the
         # product. Both surfaces, one job. Priced WITH the promo, because the
         # organiser is owed what was paid, not the list price.
-        from . import ledger as _ledger
-        _ledger.record_sale(event, tickets,
-                            _ledger.quote(tier, quantity, event, channel='naira', promo=promo),
-                            referral=referral)
+        _ledger.record_sale(event, tickets, priced, referral=referral)
     return tickets
 
 
@@ -409,7 +415,11 @@ def guest_buy(request, event_id):
     # card is charged, exact, not reconciled afterwards. A guest has no wallet
     # to take it from later, and a fee collected from nowhere is a fee nobody
     # paid. The quote knows the channel and puts the fee where it can go.
-    priced = _ledger.quote(tier, quantity, event, channel='naira', promo=promo)
+    from vent_auth import flutterwave_currency as _fx
+    try:
+        priced = _ledger.quote(tier, quantity, event, channel='naira', promo=promo)
+    except _fx.CurrencyError as exc:
+        return _err(exc.message, exc.code, status.HTTP_503_SERVICE_UNAVAILABLE)
     unit_ngn = priced['unit_ngn']
     unit_vc = priced['unit_vc']
     fee_ngn = priced['buyer_fee_ngn']
@@ -426,8 +436,10 @@ def guest_buy(request, event_id):
             # kind two people can take in the same second with no gateway in
             # between, and the check above was made before the lock. Locking
             # the event first and the type second, as buy_ticket does.
-            from .models import Event as _Event, TicketTier as _Tier
-            _Event.objects.select_for_update().filter(pk=event.pk).first()
+            from .models import TicketTier as _Tier
+            if not hold_live(event):
+                return _err('This event was cancelled.', 'EVENT_CANCELLED',
+                            status.HTTP_409_CONFLICT)
             tier = _Tier.objects.select_for_update().get(pk=tier.pk)
             err = _room_or_error(event, tier, quantity)
             if err:
@@ -438,7 +450,7 @@ def guest_buy(request, event_id):
             tickets = _issue(event, tier, quantity, email, answers, unit_ngn, unit_vc,
                              buyer=_buyer(request),
                              referral=_referral_from(request, event),
-                             promo=promo)
+                             promo=promo, priced=priced)
         _send_them(tickets)
         _games.join_picks(tickets[0] if tickets else None, game_picks)
         return _ok({
@@ -451,7 +463,9 @@ def guest_buy(request, event_id):
 
     # ------------------------------------------------------------------ paid
     from vent_auth.pay import choose_provider
-    if choose_provider(request.data.get('provider')) == 'flutterwave':
+    from . import money as _money
+    if (_money.is_foreign(event)
+            or choose_provider(request.data.get('provider')) == 'flutterwave'):
         return _start_flutterwave(request, event, tier, quantity, email, answers,
                                   promo, total_ngn, fee_ngn, priced, game_picks)
 
@@ -535,6 +549,31 @@ def guest_buy(request, event_id):
     }, 'Continue to payment.')
 
 
+#: Text fields of a quote; every other string in a frozen quote is a number.
+_QUOTE_TEXT = {'currency', 'fee_bearer', 'channel', 'promo_code'}
+
+
+def _freeze(priced):
+    """A quote as JSON, kept with the order. Decimals as text so nothing is
+    rounded through a float on the way."""
+    from decimal import Decimal
+    return {k: (str(v) if isinstance(v, Decimal) else v) for k, v in priced.items()}
+
+
+def _thaw(frozen):
+    """The quote back from `_freeze`."""
+    from decimal import Decimal, InvalidOperation
+    out = {}
+    for key, value in (frozen or {}).items():
+        if isinstance(value, str) and key not in _QUOTE_TEXT:
+            try:
+                value = Decimal(value)
+            except InvalidOperation:
+                pass
+        out[key] = value
+    return out
+
+
 def _start_flutterwave(request, event, tier, quantity, email, answers, promo, total_ngn,
                        fee_ngn, priced, game_picks=()):
     """A guest paying through Flutterwave. The order is kept against the
@@ -555,14 +594,32 @@ def _start_flutterwave(request, event, tier, quantity, email, answers, promo, to
         'promo': promo.code if promo is not None else '',
         'buyer_id': buyer.user_id if buyer else None,
         'games': list(game_picks),
+        # The quote the card is charged at. The tickets are issued at it,
+        # whatever the tier costs by the time the money is confirmed: the
+        # walk of 7 December charged GBP 10, the organiser changed the price
+        # to GBP 12.50, and the re-quoted ticket said GBP 12.50.
+        'priced': _freeze(priced),
     }
+    # An event priced in pounds is charged its own price in pounds, pinned,
+    # rather than a naira figure converted back (which lands a penny off).
+    # A naira event lets the payer choose, as before (inbox 361).
+    from . import money as _money
+    amount_ngn = float(total_ngn)
+    if _money.is_foreign(event):
+        amount_ngn = priced['total_ngn']
+        paying = {'currency': priced['currency'],
+                  'quote_token': flutterwave_currency.pinned(
+                      priced['currency'], priced['total_local'], priced['rate'],
+                      amount_ngn)}
+    else:
+        paying = flutterwave_currency.choice(request)
     try:
         started = flutterwave.start(
-            reference=reference, amount_ngn=float(total_ngn), email=email,
+            reference=reference, amount_ngn=amount_ngn, email=email,
             callback_url=request.data.get('callback_url') or '',
             title=event.name[:60], description='%s x %s' % (quantity, tier.name),
             meta={'event_id': event.event_id, 'tier_id': tier.id},
-            **flutterwave_currency.choice(request))
+            **paying)
     except flutterwave_currency.CurrencyError as exc:
         return _err(exc.message, exc.code, status.HTTP_400_BAD_REQUEST)
     except flutterwave.Unreachable:
@@ -578,6 +635,9 @@ def _start_flutterwave(request, event, tier, quantity, email, answers, promo, to
         'paid': True, 'fee_ngn': fee_ngn, 'fee_bearer': priced['fee_bearer'],
         'total_ngn': total_ngn, 'test_mode': flutterwave.is_test(),
         'amount_ngn': float(total_ngn), 'email': email, 'provider': 'flutterwave',
+        # What the card is charged, in the currency it is charged in.
+        'currency': started.get('currency') or 'NGN',
+        'amount': started.get('amount') or str(total_ngn),
     }, 'Continue to payment.')
 
 
@@ -600,8 +660,8 @@ def _games_of(tickets):
 def fulfil_flutterwave(reference, request=None):
     """Confirm a Flutterwave ticket payment and issue the tickets, once.
 
-    Returns (code, tickets): code is 'issued', 'already', 'not_paid',
-    'not_found' or 'unreachable'. The pending checkout row is locked, so the
+    Returns (code, tickets): code is 'issued', 'already', 'cancelled',
+    'not_paid', 'not_found' or 'unreachable'. The pending checkout row is locked, so the
     browser returning and the webhook arriving together issue one set.
     """
     from django.db import transaction as _tx
@@ -614,7 +674,7 @@ def fulfil_flutterwave(reference, request=None):
         pending = AbandonedCheckout.objects.select_for_update().filter(reference=reference).first()
         existing = list(Ticket.objects.filter(payment_reference=reference))
         if existing:
-            return 'already', existing
+            return ('already' if existing[0].event.is_active else 'cancelled'), existing
         if pending is None or not pending.order:
             return 'not_found', []
         try:
@@ -628,6 +688,7 @@ def fulfil_flutterwave(reference, request=None):
         tier = TicketTier.objects.filter(pk=order.get('tier_id'), event=event).first() if event else None
         if event is None or tier is None:
             return 'not_found', []
+        live = hold_live(event)
         quantity = int(order.get('quantity') or 1)
         attendees = order.get('attendees') or [{} for _ in range(quantity)]
         while len(attendees) < quantity:
@@ -640,7 +701,16 @@ def fulfil_flutterwave(reference, request=None):
             except checkout.CheckoutError:
                 per_person.append({})
         promo = _promos.honour(event, order.get('promo'), tier)
-        priced = _ledger.quote(tier, quantity, event, channel='naira', promo=promo)
+        # The rate the card was charged at, for an event priced in another
+        # currency: the naira the ledger records is what that charge was worth.
+        from vent_auth.models import ForeignCharge
+        charge = ForeignCharge.objects.filter(reference=reference).first()
+        if order.get('priced'):
+            priced = _thaw(order['priced'])
+        else:
+            # An order started before the quote was kept with it.
+            priced = _ledger.quote(tier, quantity, event, channel='naira', promo=promo,
+                                   rate=charge.rate if charge is not None else None)
         buyer = _buyer(request) if request is not None else None
         if buyer is None and order.get('buyer_id'):
             buyer = _Users.objects.filter(pk=order['buyer_id']).first()
@@ -648,9 +718,12 @@ def fulfil_flutterwave(reference, request=None):
                          (order.get('answers') or {}, per_person, attendees),
                          priced['unit_ngn'], priced['unit_vc'], reference=reference,
                          referral=_refs_resolve(event, order.get('ref')),
-                         buyer=buyer, promo=promo)
+                         buyer=buyer, promo=promo, priced=priced)
         pending.converted_at = timezone.now()
         pending.save(update_fields=['converted_at'])
+    if not live:
+        _send_back(tickets)
+        return 'cancelled', tickets
     _send_them(tickets)
     from . import game_entries as _games
     _games.join_picks(tickets[0] if tickets else None, _stored_picks(order.get('games')))
@@ -686,6 +759,8 @@ def guest_verify(request):
         if code == 'not_paid':
             return _err('That payment has not gone through.', 'PAYMENT_NOT_COMPLETE',
                         status.HTTP_402_PAYMENT_REQUIRED)
+        if code == 'cancelled':
+            return _paid_for_cancelled()
         return _ok({'tickets': [_ticket_row(t) for t in tickets],
                     'already_issued': code == 'already',
                     'games': _games_of(tickets)},
@@ -698,6 +773,8 @@ def guest_verify(request):
         AbandonedCheckout.objects.filter(
             reference=reference, converted_at__isnull=True
         ).update(converted_at=timezone.now())
+        if not existing[0].event.is_active:
+            return _paid_for_cancelled()
         return _ok({'tickets': [_ticket_row(t) for t in existing],
                     'already_issued': True,
                     'games': _games_of(existing)},
@@ -751,14 +828,24 @@ def guest_verify(request):
     from . import promos as _promos
     promo = _promos.honour(event, meta.get('promo'), tier)
     priced = _ledger.quote(tier, quantity, event, channel='naira', promo=promo)
-    tickets = _issue(event, tier, quantity, email,
-                     (meta.get('answers') or {}, per_person, attendees),
-                     priced['unit_ngn'], priced['unit_vc'], reference=reference,
-                     referral=_refs_resolve(event, meta.get('ref')),
-                     buyer=_buyer(request), promo=promo)
-    _send_them(tickets)
-    from . import game_entries as _games
-    _games.join_picks(tickets[0] if tickets else None, _stored_picks(meta.get('games')))
+    from django.db import transaction as _tx
+    with _tx.atomic():
+        live = hold_live(event)
+        # Asked again under the lock: the page can come back twice at once.
+        existing = list(Ticket.objects.filter(payment_reference=reference))
+        tickets = existing or _issue(event, tier, quantity, email,
+                         (meta.get('answers') or {}, per_person, attendees),
+                         priced['unit_ngn'], priced['unit_vc'], reference=reference,
+                         referral=_refs_resolve(event, meta.get('ref')),
+                         buyer=_buyer(request), promo=promo, priced=priced)
+    if existing:
+        pass                            # the other request sends them
+    elif live:
+        _send_them(tickets)
+        from . import game_entries as _games
+        _games.join_picks(tickets[0] if tickets else None, _stored_picks(meta.get('games')))
+    else:
+        _send_back(tickets)
 
     # They came back. The row stops being somebody to chase and becomes a
     # number in the funnel until it is swept.
@@ -766,8 +853,10 @@ def guest_verify(request):
         reference=reference, converted_at__isnull=True
     ).update(converted_at=timezone.now())
 
+    if not live:
+        return _paid_for_cancelled()
     return _ok({'tickets': [_ticket_row(t) for t in tickets],
-                'already_issued': False,
+                'already_issued': bool(existing),
                 'games': _games_of(tickets)},
                'Paid. Your tickets are on their way to %s.' % email,
                status.HTTP_201_CREATED)
@@ -801,6 +890,20 @@ def guest_lookup(request):
 
     from .views_tickets import serialize_ticket
     return _ok({'ticket': serialize_ticket(ticket)}, 'Your ticket')
+
+
+def _send_back(tickets):
+    """The card was charged after the event was cancelled. The tickets are
+    issued so the payment has a record, and refunded at once; one the gateway
+    refuses waits for the admin's retry like any other."""
+    from . import refunds
+    for ticket in tickets:
+        refunds.refund_ticket(ticket, 'Event cancelled before the payment arrived')
+
+
+def _paid_for_cancelled():
+    return _err('This event was cancelled. What you paid is on its way back to you.',
+                'PAID_EVENT_CANCELLED', status.HTTP_409_CONFLICT)
 
 
 def _send_them(tickets):

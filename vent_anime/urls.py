@@ -29,8 +29,6 @@ urlpatterns = [
          gated(views_reader.series_subscribe), name='anime_series_subscribe'),
     path('series/<str:reference>/follow/', gated(views_reader.series_follow),
          name='anime_series_follow'),
-    path('series/<str:reference>/rate/', gated(views_reader.series_rate),
-         name='anime_series_rate'),
     path('series/<str:reference>/boost/', gated(views_reader.series_boost),
          name='anime_series_boost'),
     path('series/<str:reference>/promo/', gated(views_reader.series_promo),

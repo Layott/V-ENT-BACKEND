@@ -2539,6 +2539,24 @@
   },
   {
    "generated": true,
+   "name": "POST tournament/match/<int:match_id>/half-time/ as B",
+   "route": "tournament/match/<int:match_id>/half-time/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "body": {"half_time": []},
+    "path": "/tournament/match/{id}/half-time/"
+   },
+   "id": "1",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "generated": true,
    "name": "POST tournament/match/<int:match_id>/time/ as B",
    "route": "tournament/match/<int:match_id>/time/",
    "attempt": {
@@ -9782,6 +9800,123 @@
     "expect": [
      401
     ]
+   }
+  },
+  {
+   "name": "B cannot read who may show A's tournament",
+   "route": "shows/tournament/<str:ref>/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/partners/shows/tournament/walk-cup-finished/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot let a venue show A's tournament",
+   "route": "shows/tournament/<str:ref>/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/partners/shows/tournament/walk-cup-finished/",
+    "body": {
+     "partner": "walk-venue",
+     "show_on": "site"
+    },
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot take back a venue's permission on A's tournament",
+   "route": "shows/tournament/<str:ref>/<str:grant_ref>/take-back/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/partners/shows/tournament/walk-cup-finished/sg_0000000000000000/take-back/",
+    "body": {},
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot read who may show A's event",
+   "route": "shows/event/<str:ref>/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/partners/shows/event/walk-con-5e6c/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot let a venue show A's event",
+   "route": "shows/event/<str:ref>/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/partners/shows/event/walk-con-5e6c/",
+    "body": {
+     "partner": "walk-venue",
+     "show_on": "site"
+    },
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot take back a venue's permission on A's event",
+   "route": "shows/event/<str:ref>/<str:grant_ref>/take-back/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/partners/shows/event/walk-con-5e6c/sg_0000000000000000/take-back/",
+    "body": {},
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot hide or restore anybody's review",
+   "route": "reviews/<token>/moderate/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/reviews/rv_walkreview1/moderate/",
+    "body": {
+     "action": "hide",
+     "reason": "not mine to decide"
+    }
+   }
+  },
+  {
+   "name": "B reporting a review that is not there is told only that",
+   "route": "reviews/<token>/report/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/reviews/rv_nothing00000/report/",
+    "body": {}
    }
   }
  ]

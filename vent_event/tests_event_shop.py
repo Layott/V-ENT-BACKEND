@@ -323,3 +323,51 @@ class DoorCardTests(EventShopBase):
         rows = self.client.get('/event/my-stalls/%s/orders/' % self.s.slug,
                                **auth(self.organiser)).json()['data']['orders']
         self.assertTrue(rows[0]['buyer_here'])
+
+
+class EventCancelledOrdersTests(EventShopBase):
+    """Cancelling an event gave tickets back and kept what was ordered from its
+    stalls: things nobody can collect any more."""
+
+    def setUp(self):
+        super().setUp()
+        self.open_shop()
+        self.stall = self.shop()
+        self.hoodie = self.product(self.stall, price=Decimal('3000'))
+        self.before = balance(self.buyer)
+        res = self.buy(self.stall, self.hoodie, qty=2)
+        self.assertEqual(res.status_code, 201, res.content[:300])
+        self.order = VendorOrder.objects.get(vendor=self.stall)
+        self.assertLess(balance(self.buyer), self.before)
+
+    def cancel(self):
+        return self.client.post('/event/%s/cancel/' % self.event.slug, {'reason': 'No hall'},
+                                format='json', **auth(self.organiser)).json()['data']['refunds']
+
+    def test_the_buyer_gets_it_back_once_and_the_stock_returns(self):
+        from vent_event import refunds
+        out = self.cancel()
+        self.assertEqual((out['orders'], out['orders_short']), (1, []))
+        self.order.refresh_from_db()
+        self.hoodie.refresh_from_db()
+        self.assertEqual((self.order.status, self.hoodie.stock), ('cancelled', 10))
+        self.assertEqual(balance(self.buyer), self.before)
+        self.assertEqual(refunds.refund_event(self.event, 'again')['orders'], 0)
+        self.assertEqual(balance(self.buyer), self.before)
+        self.assertEqual(refunds.still_owed(self.event), 0)
+
+    def test_a_stall_that_spent_it_is_named_and_the_next_try_settles_it(self):
+        from vent_event import refunds
+        UserWallet.objects.filter(user=self.organiser).update(wallet_balance=0)
+        self.assertEqual(self.cancel()['orders_short'], [self.order.code])
+        self.order.refresh_from_db()
+        self.assertEqual((self.order.status, refunds.still_owed(self.event)), ('paid', 1))
+        UserWallet.objects.filter(user=self.organiser).update(wallet_balance=100)
+        self.assertEqual(refunds.refund_event(self.event, 'again')['orders'], 1)
+        self.assertEqual(balance(self.buyer), self.before)
+
+    def test_one_already_handed_over_or_on_its_way_is_left(self):
+        for status, how in (('collected', 'collect'), ('paid', 'deliver')):
+            VendorOrder.objects.filter(pk=self.order.pk).update(status=status, fulfilment=how)
+            from vent_event import refunds
+            self.assertEqual(refunds.refund_event(self.event, 'x')['orders'], 0)

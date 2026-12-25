@@ -33,6 +33,7 @@ from vent_auth.actors import actor_from_request, may_override
 from vent_auth.models import TeamMembers
 from vent_auth.views_notifications import create_notification
 
+from .access import runs_it
 from .models import BracketMatch, Tournament, TournamentRegistration
 from .options import check_in_state
 from vent_auth import inputs
@@ -60,7 +61,7 @@ def _organiser(request, tournament):
     user, err = actor_from_request(request)
     if err:
         return None, err
-    if tournament.tournament_creator_id == user.user_id:
+    if runs_it(user, tournament):
         return user, None
     if may_override(user, 'cancel_tournament'):
         return user, None

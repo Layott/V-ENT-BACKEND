@@ -118,7 +118,7 @@ class AccessTests(TestCase):
                                        permissions=['caster', 'structure'])
         res = client_for(self.helper).get('/tournament/%s/access/' % self.t.slug)
         self.assertEqual(res.json()['data'], {
-            'role': 'staff', 'can_manage': False, 'can_record_results': False,
+            'role': 'staff', 'can_manage': False, 'may_own': False, 'can_record_results': False,
             'is_entrant': False, 'permissions': ['structure', 'caster']})
         res = client_for(self.organiser).get('/tournament/%s/access/' % self.t.slug)
         self.assertEqual(res.json()['data']['permissions'], list(access.PERMISSIONS))

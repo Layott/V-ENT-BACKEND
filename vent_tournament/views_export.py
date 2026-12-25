@@ -30,8 +30,10 @@ from rest_framework.response import Response
 from vent_auth.actors import actor_from_request, may_override
 from vent_auth import premium
 
+from .access import runs_it
 from . import documents
 from .models import BracketEdit, BracketMatch, TieFixture, Tournament, TournamentRegistration
+from .results import half_text
 from .services import league
 from vent_auth import inputs
 
@@ -62,7 +64,7 @@ def _organiser(request, tournament):
     user, err = actor_from_request(request)
     if err:
         return None, err
-    if tournament.tournament_creator_id == user.user_id:
+    if runs_it(user, tournament):
         return user, None
     if may_override(user, 'cancel_tournament'):
         return user, None
@@ -191,7 +193,7 @@ def _participants(tournament, request):
             'team' if r.entrant_kind == 'team' else r.entrant_kind,
             _entrant_name(r),
             r.user.email if r.user_id else '',
-            r.status,
+            r.status_said,
             'yes' if r.entry_fee_paid else 'no',
             r.seed if r.seed is not None else '',
             r.registered_at.isoformat() if r.registered_at else '',
@@ -240,6 +242,7 @@ def _results(tournament, request):
             _when(tie.recorded_at),
             _when(tie.completed_at),
             reopens.get(tie.pk, 0),
+            half_text(tie.half_time),
         ]
         seats = list(TieFixture.objects.filter(tie=tie)
                      .select_related('player_1', 'player_2').order_by('slot'))
@@ -274,7 +277,7 @@ def _results(tournament, request):
         'seat', 'side_1', 'player_1', 'goals_1', 'goals_2', 'player_2',
         'side_2', 'status',
         'winner', 'penalties_1', 'penalties_2', 'station', 'recorded_by',
-        'recorded_at', 'completed_at', 'times_reopened',
+        'recorded_at', 'completed_at', 'times_reopened', 'half_time',
     ], rows)
 
 
@@ -310,8 +313,10 @@ def _places(tournament, request):
          for p in places(tournament, request)])
 
 
-def _score_line(p1, p2, score, penalties):
+def _score_line(p1, p2, score, penalties, half=None):
     line = '%s %s-%s %s' % (p1 or 'TBD', score[0], score[1], p2 or 'TBD')
+    if half:
+        line += ' (half time %s)' % half_text(half)
     if penalties and any(v is not None for v in penalties):
         line += ' (penalties %s-%s)' % (_pens(penalties[0]), _pens(penalties[1]))
     return line
@@ -322,7 +327,8 @@ def _edit_summary(kind, detail):
     if kind == 'reopen':
         was = detail.get('was') or {}
         line = 'Was %s' % _score_line(was.get('p1'), was.get('p2'),
-                                      was.get('score') or ['', ''], was.get('penalties'))
+                                      was.get('score') or ['', ''], was.get('penalties'),
+                                      was.get('half_time'))
         if was.get('recorded_by'):
             line += ', entered by %s' % was['recorded_by']
         if detail.get('because'):
@@ -350,7 +356,7 @@ def _activity(tournament, request):
             _when(m.recorded_at), m.recorded_by.username if m.recorded_by_id else '',
             'Result entered', m.pk, m.round_number, m.match_number,
             _score_line(_entrant_name(m.participant_1), _entrant_name(m.participant_2),
-                        [m.score_p1, m.score_p2], [m.penalties_p1, m.penalties_p2]),
+                        [m.score_p1, m.score_p2], [m.penalties_p1, m.penalties_p2], m.half_time),
         ]))
     for edit in (BracketEdit.objects.filter(tournament=tournament)
                  .select_related('user')):
@@ -366,7 +372,7 @@ def _activity(tournament, request):
                     'Result entered (later taken back)', detail.get('match', ''),
                     was.get('round_number', ''), was.get('match_number', ''),
                     _score_line(was.get('p1'), was.get('p2'), was.get('score') or ['', ''],
-                                was.get('penalties')),
+                                was.get('penalties'), was.get('half_time')),
                 ]))
         events.append((edit.at, [
             _when(edit.at), edit.user.username if edit.user_id else '',

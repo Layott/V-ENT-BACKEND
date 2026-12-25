@@ -11,6 +11,7 @@ from django.urls import path
 
 from . import views_api as api
 from . import views_manage as manage
+from . import views_shows as shows
 from . import views_sso as sso
 from . import views_studios as studios
 from . import views_studio_api as studio_api
@@ -80,6 +81,15 @@ partner_urlpatterns = [
     path('studios/<str:slug>/usage/', studios.game_usage),
     path('admin/studios/', studios.admin_studios),
     path('admin/studios/<str:slug>/review/', studios.admin_review_game),
+
+    # Private shows: which partner may show a private tournament or event
+    # (inbox 651). The organiser's own session, never an API key.
+    path('shows/tournament/<str:ref>/', shows.show_grants, {'kind': 'tournament'}),
+    path('shows/tournament/<str:ref>/<str:grant_ref>/take-back/', shows.show_take_back,
+         {'kind': 'tournament'}),
+    path('shows/event/<str:ref>/', shows.show_grants, {'kind': 'event'}),
+    path('shows/event/<str:ref>/<str:grant_ref>/take-back/', shows.show_take_back,
+         {'kind': 'event'}),
 
     # Admin review
     path('admin/list/', manage.admin_list),

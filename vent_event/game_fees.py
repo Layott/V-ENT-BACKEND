@@ -83,6 +83,8 @@ def join_paid(game, ticket, payer, pin):
 
     with transaction.atomic():
         locked = EventGame.objects.select_for_update().select_related('event').get(pk=game.pk)
+        if not locked.event.is_active:
+            raise GameFeeError('This event was cancelled.', 'EVENT_CANCELLED', 409)
         if locked.status != EventGame.OPEN:
             raise GameFeeError('Sign ups for this game are closed.', 'GAME_NOT_OPEN', 409)
         entry = EventGameEntry.objects.filter(game=locked, ticket=ticket).first()

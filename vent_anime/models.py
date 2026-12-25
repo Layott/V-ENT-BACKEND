@@ -83,6 +83,8 @@ class Series(models.Model):
     #: Counted rather than computed on every list, because "most viewed" is a
     #: sort and sorting by a count of another table does not scale past a page.
     views = models.PositiveIntegerField(default=0)
+    # Dead since inbox 721: ratings are read from `vent_reviews.service`. Kept
+    # for one release because the columns are NOT NULL; drop with the old tables.
     rating_total = models.PositiveIntegerField(default=0)
     rating_count = models.PositiveIntegerField(default=0)
 
@@ -110,17 +112,6 @@ class Series(models.Model):
 
     def __str__(self):
         return self.title
-
-    @property
-    def rating(self):
-        """Out of five, to one decimal, or None when nobody has rated it.
-
-        None rather than 0: an unrated comic is not a badly rated one, and a
-        list that sorts them together is a list that buries everything new.
-        """
-        if not self.rating_count:
-            return None
-        return round(self.rating_total / self.rating_count, 1)
 
     def is_boosted(self, now=None):
         return bool(self.boosted_until
@@ -339,22 +330,6 @@ class ChapterComment(models.Model):
 
     class Meta:
         ordering = ['created_at']
-
-
-class SeriesRating(models.Model):
-    """One reader's rating of one series, out of five, changeable."""
-
-    rating_id = models.AutoField(primary_key=True)
-    user = models.ForeignKey(Users, on_delete=models.CASCADE,
-                             related_name='anime_ratings')
-    series = models.ForeignKey(Series, on_delete=models.CASCADE,
-                               related_name='ratings')
-    stars = models.PositiveSmallIntegerField()
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        unique_together = [('user', 'series')]
 
 
 class PromoMessage(models.Model):

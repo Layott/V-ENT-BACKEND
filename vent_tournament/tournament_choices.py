@@ -202,6 +202,15 @@ def check_still_open(tournament, before):
                       http=status.HTTP_409_CONFLICT)
 
 
+def sent_answers(data):
+    """The wizard answers as sent, keys and all, after `read_answers` has
+    accepted them."""
+    raw = data.get('wizard_answers')
+    if isinstance(raw, str):
+        raw = json.loads(raw) if raw.strip() else {}
+    return raw if isinstance(raw, dict) else {}
+
+
 def read_answers(data):
     """The wizard's own answers, or None when none were sent."""
     raw = data.get('wizard_answers')

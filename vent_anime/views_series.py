@@ -21,7 +21,9 @@ from vent_auth.views_notifications import create_notification
 from . import access, catalogue, money
 from .models import (AnimeAd, Bookmark, Chapter, ChapterComment, Page,
                      PromoMessage, ReaderSettings, ReadingProgress, Series,
-                     SeriesFollow, SeriesRating, SeriesSubscription, Volume)
+                     SeriesFollow, SeriesSubscription, Volume)
+from vent_reviews import service as reviews, subjects
+
 from vent_auth import uploads
 from vent_auth import inputs
 from vent_auth import fuzzy
@@ -80,8 +82,8 @@ def _series_row(request, series, viewer=None, deep=False):
         'pricing': series.pricing,
         'chapter_price_vc': series.chapter_price_vc,
         'subscription_price_vc': series.subscription_price_vc,
-        'rating': series.rating,
-        'ratings': series.rating_count,
+        'rating': reviews.rating_of('series', series),
+        'ratings': reviews.rating_of('series', series)['count'],
         'views': series.views,
         'boosted': series.is_boosted(),
         'chapters': series.chapters.count(),
@@ -107,8 +109,8 @@ def _series_row(request, series, viewer=None, deep=False):
         row['subscribed_until'] = (subscription.until
                                    if subscription and subscription.is_live()
                                    else None)
-        rating = SeriesRating.objects.filter(user=viewer, series=series).first()
-        row['my_rating'] = rating.stars if rating else None
+        own = reviews.mine(subjects.SUBJECTS['series'], series, viewer)
+        row['my_rating'] = own.stars if own else None
         progress = ReadingProgress.objects.filter(
             user=viewer, series=series).select_related('chapter').first()
         row['continue'] = ({'chapter': progress.chapter.slug,
@@ -281,7 +283,8 @@ def series_list(request):
     if search:
         # Forgiving: close and partial names match too (vent_auth/fuzzy.py, inbox 383).
         qs = fuzzy.search(qs, search, ['title', 'synopsis'])
-    rows = [_series_row(request, s, viewer) for s in qs[:200]]
+    rows = [_series_row(request, s, viewer)
+            for s in reviews.attach('series', qs[:200])]
 
     sort = request.GET.get('sort') or 'rating'
     if sort == 'newest':
@@ -293,7 +296,8 @@ def series_list(request):
     else:
         # Unrated last rather than first: a comic nobody has rated is not a
         # badly rated one, and sorting them together buries everything new.
-        rows.sort(key=lambda r: (r['rating'] is None, -(r['rating'] or 0)))
+        rows.sort(key=lambda r: (r['rating']['average'] is None,
+                                 -(r['rating']['average'] or 0)))
 
     # A boost lifts a comic in the ORDER, which is a real effect on a real
     # list, rather than drawing a badge on it. It never changes the numbers.

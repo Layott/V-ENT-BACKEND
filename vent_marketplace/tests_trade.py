@@ -10,7 +10,9 @@ from django.test import TestCase, override_settings
 from vent_auth.models import AdminSetting, Transaction, UserReport, UserWallet
 
 from . import holds
-from .models import Bid, Listing, Purchase, Review
+from vent_reviews.models import Review
+
+from .models import Bid, Listing, Purchase
 from .tests_switch import client_for, make_user
 
 

@@ -75,6 +75,8 @@ def _match_names():
                'their picture or logo, on an img', 'picture'),
             _e(MATCH_GROUP, base + 'tag', '%s short name' % word, 'their short tag'),
             _e(MATCH_GROUP, base + 'penalties', '%s penalties' % word, 'their penalty score'),
+            _e(MATCH_GROUP, base + 'half_time', '%s half-time score' % word,
+               'their score at half time, empty until it is in'),
         ]
         for key, label in RECORD_FIELDS:
             out.append(_e(MATCH_GROUP, base + 'record.' + key, '%s group %s' % (word, label),

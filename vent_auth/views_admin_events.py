@@ -95,7 +95,7 @@ def _person(user):
 
 def _refunds_owed(event):
     from vent_event import refunds
-    return refunds.still_owed(event)
+    return refunds.owed(event)
 
 
 def _record(admin, action, target_id, reason='', **metadata):
@@ -108,6 +108,14 @@ def _record(admin, action, target_id, reason='', **metadata):
 # ---------------------------------------------------------------------------
 # X1: one event, with its real numbers
 # ---------------------------------------------------------------------------
+
+def _ngn_text(event, amount):
+    """A tier price's naira value today, as text; '' when there is no rate
+    for the event's currency just now (inbox 642)."""
+    from vent_event import money as _money
+    value = _money.tier_ngn(event, amount)
+    return str(value) if value is not None else ''
+
 
 @api_view(['GET'])
 @admin_role_required(READ_ROLES)
@@ -147,7 +155,10 @@ def admin_event_detail(request, event_ref):
 
     tiers = [
         {
-            'id': t.id, 'name': t.name, 'price_ngn': str(t.price),
+            'id': t.id, 'name': t.name,
+            # In the event's currency, with its naira value today (inbox 642).
+            'currency': event.currency or 'NGN', 'price_local': str(t.price),
+            'price_ngn': _ngn_text(event, t.price),
             # `quantity` is the tier's own allowance, and null means it is only
             # bounded by the room.
             'quantity': t.quantity, 'sold': t.sold,
@@ -211,7 +222,7 @@ def admin_event_detail(request, event_ref):
             'revenue_ngn': str(counts['revenue_ngn'] or 0),
             # Live paid tickets on a cancelled event: what a card network
             # refused the first time, for the retry door. 0 on a live event.
-            'refunds_owed': 0 if event.is_active else _refunds_owed(event),
+            'refunds_owed': None if event.is_active else _refunds_owed(event),
         },
         'tiers': tiers,
         'managers': managers,
@@ -324,7 +335,7 @@ def admin_event_refunds(request, event_ref):
             refunded=summary['refunded'], coins=summary['coins'],
             ngn=summary['ngn'], failed=summary['failed'])
     return _ok({'refunds': {k: v for k, v in summary.items() if k != 'outcomes'},
-                'still_owed': refunds.still_owed(event)},
+                'still_owed': refunds.still_owed(event), 'owed': refunds.owed(event)},
                'Refunds run.')
 
 
@@ -340,11 +351,23 @@ def _tell_everybody_about_the_state(event, action, reason, admin, refunds_summar
             # No gateway named: refunds.py sends a card payment back through
             # whichever one took it, and production has had no Paystack key
             # since Flutterwave went live (inbox 411).
-            money = (' %s paid tickets were refunded (%s VC to wallets, card payments '
-                     'to the card that paid).' % (refunds_summary['refunded'], refunds_summary['coins']))
+            money = (' %s paid tickets were refunded (%s VC to wallets; a card '
+                     'payment made without an account goes back to the card).' % (refunds_summary['refunded'], refunds_summary['coins']))
             if refunds_summary['failed']:
                 money += (' %d card refunds were refused by the gateway and are being '
                           'retried.' % len(refunds_summary['failed']))
+            if refunds_summary.get('orders'):
+                money += (' Stall orders were refunded too: %s VC.'
+                          % refunds_summary['orders_coins'])
+            if refunds_summary.get('pitches'):
+                money += (' Stall pitches were refunded from your wallet: %s VC.'
+                          % refunds_summary['pitches_coins'])
+            if refunds_summary.get('pitches_short'):
+                money += (' Your wallet could not cover %s VC of stall pitches. Top it up, '
+                          'and V-ENT refunds them.' % refunds_summary['pitches_short'])
+            if refunds_summary.get('orders_short'):
+                money += (' Orders the stall has to top up for first: %s.'
+                          % ', '.join(refunds_summary['orders_short']))
         # The organiser cancelling their own event is told what came back;
         # an admin cancelling it is named.
         if admin is not None and admin.user_id == event.creator_id:
@@ -359,8 +382,8 @@ def _tell_everybody_about_the_state(event, action, reason, admin, refunds_summar
         holder_title = '%s was cancelled' % event.name
         holder_body = ('The event you hold a ticket for was cancelled. '
                        'Reason: %s. Your ticket no longer admits anybody. What you '
-                       'paid is on its way back: to your wallet if you paid from it, '
-                       'or to the card you paid with within a few days.'
+                       'paid is on its way back: to your V-ENT wallet, or to your card '
+                       'within a few days if you bought without an account.'
                        % reason)
     else:
         organiser_title = '%s is back on' % event.name

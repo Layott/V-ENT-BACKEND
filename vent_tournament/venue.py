@@ -22,6 +22,7 @@ along when a row points at them. A link that leads anywhere else is cleared if
 it may be empty, and the row is left out if it may not.
 """
 import base64
+import contextlib
 import json
 
 from django.core import serializers
@@ -277,6 +278,7 @@ def results(tournament):
             'score_p1': match.score_p1, 'score_p2': match.score_p2,
             'penalties_p1': match.penalties_p1, 'penalties_p2': match.penalties_p2,
             'winner': match.winner_id, 'station': match.station or '',
+            'half_time': match.half_time or [],
             'recorded_by': match.recorded_by.username if match.recorded_by_id else '',
             'recorded_at': match.recorded_at.isoformat() if match.recorded_at else None,
             'corrections': edits.get(match.pk, []),
@@ -299,6 +301,7 @@ def apply_results(tournament, data, *, actor, commit=False):
     """
     from django.utils.dateparse import parse_datetime
     from vent_auth.models import Users
+    from vent_auth.views_notifications import nobody_told
     from . import results as result_rules
     from .models import BracketMatch
 
@@ -309,7 +312,7 @@ def apply_results(tournament, data, *, actor, commit=False):
     rows = sorted([r for r in (data.get('results') or []) if isinstance(r, dict)], key=_order_key)
     out = []
     try:
-        with transaction.atomic():
+        with (contextlib.nullcontext() if commit else nobody_told()), transaction.atomic():
             for row in rows:
                 outcome = {'match': row.get('match'), 'round': row.get('round'),
                            'match_number': row.get('match_number')}
@@ -325,21 +328,49 @@ def apply_results(tournament, data, *, actor, commit=False):
                                            match.penalties_p2, match.winner_id) == (
                         row.get('score_p1'), row.get('score_p2'), row.get('penalties_p1'),
                         row.get('penalties_p2'), row.get('winner'))
+                    # A half time taken at the venue and missing here is taken;
+                    # another one is a difference. A file without one says nothing.
+                    half = row.get('half_time') or []
+                    if same and half and half != (match.half_time or []):
+                        if match.half_time:
+                            same = False
+                        else:
+                            recorder = Users.objects.filter(
+                                username=row.get('recorded_by') or '').first() or actor
+                            try:
+                                with transaction.atomic():
+                                    result_rules.set_half_times(match, half, recorder)
+                            except result_rules.ResultError as exc:
+                                out.append(dict(outcome, code='RESULT_REFUSED', reason=exc.code))
+                            else:
+                                out.append(dict(outcome, code='APPLIED'))
+                            continue
                     out.append(dict(outcome, code='ALREADY_THERE' if same else 'LIVE_DIFFERS'))
                     continue
                 if not same_sides:
                     out.append(dict(outcome, code='SIDES_DIFFER'))
                     continue
+                half = row.get('half_time') or []
+                if half and match.half_time and half != match.half_time:
+                    out.append(dict(outcome, code='LIVE_DIFFERS'))
+                    continue
+                recorder = Users.objects.filter(username=row.get('recorded_by') or '').first() or actor
                 try:
-                    decision = result_rules.decide(
-                        match, row.get('score_p1'), row.get('score_p2'),
-                        penalties_p1=row.get('penalties_p1'), penalties_p2=row.get('penalties_p2'),
-                        winner_id=row.get('winner'))
+                    with transaction.atomic():
+                        before = match.half_time
+                        if half and not before:
+                            match.half_time = result_rules.clean_half_times(match, half)
+                        decision = result_rules.decide(
+                            match, row.get('score_p1'), row.get('score_p2'),
+                            penalties_p1=row.get('penalties_p1'), penalties_p2=row.get('penalties_p2'),
+                            winner_id=row.get('winner'))
+                        if half and not before:
+                            match.half_time = before
+                            result_rules.set_half_times(match, half, recorder, beside_result=True)
+                        result_rules.apply(match, decision, recorded_by=recorder)
                 except result_rules.ResultError as exc:
                     out.append(dict(outcome, code='RESULT_REFUSED', reason=getattr(exc, 'code', str(exc))))
                     continue
-                recorder = Users.objects.filter(username=row.get('recorded_by') or '').first() or actor
-                result_rules.apply(match, decision, recorded_by=recorder)
                 at = parse_datetime(row.get('recorded_at') or '')
                 if at is not None:
                     BracketMatch.objects.filter(pk=match.pk).update(recorded_at=at)

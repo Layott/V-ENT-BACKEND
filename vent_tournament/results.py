@@ -193,6 +193,10 @@ def decide(match, score_p1, score_p2, *, penalties_p1=None, penalties_p2=None,
         elif winner is not None and winner.id != wanted:
             raise ResultError('WINNER_DISAGREES_WITH_SCORE', 'winner_registration_id')
 
+    if below_half_time(match.half_time, game_rows, s1, s2, legs, best_of):
+        raise ResultError('BELOW_HALF_TIME', 'score_p1', message=(
+            'The full-time score cannot be lower than the half-time score.'))
+
     _still_free_to_change(match, winner)
 
     return Decision(winner=winner, score_p1=s1, score_p2=s2,
@@ -259,6 +263,361 @@ def _still_free_to_change(match, winner):
         raise ResultError('NEXT_MATCH_ALREADY_PLAYED')
     if closed:
         refuse_closed()
+
+
+# ---------------------------------------------------------------------------
+# Half time (inbox 653)
+#
+# A second report with its own period on the same MatchScore, confirmed like a
+# full-time one (by the opponent, or by the same timer), and held on the match
+# in `half_time`. It never ends a match, moves nobody on and counts in no
+# table: tables read the full-time score and nothing reads this one.
+# ---------------------------------------------------------------------------
+
+def half_time_on(match):
+    """Whether half-time scores are kept on this match: a football game, with
+    the organiser's option on, and not a team tie (its score is the sum of its
+    seats, so a half time of the whole means nothing). Every door and every
+    screen asks this."""
+    from vent_auth.game_modes import is_football
+    from . import options as tournament_options
+    tournament = match.tournament
+    if match.fixtures.exists():
+        return False
+    if not tournament_options.clean(tournament.options)['half_time_scores']:
+        return False
+    game = getattr(tournament, 'tournament_game', None)
+    return is_football(getattr(game, 'game_title', ''))
+
+
+def require_half_time(match):
+    if not half_time_on(match):
+        raise ResultError('HALF_TIME_OFF', message='Half-time scores are not kept here.')
+
+
+def games_of(match):
+    """How many games or legs the match has, each with its own half time."""
+    return max(getattr(match, 'legs', 1) or 1, getattr(match, 'best_of', 1) or 1)
+
+
+def _game(match, value):
+    if value in (None, ''):
+        return 1
+    number = _count(value, 'game')
+    if not 1 <= number <= games_of(match):
+        raise ResultError('GAME_OUT_OF_RANGE', 'game',
+                          message='This match has no such game.')
+    return number
+
+
+def below_half_time(half, games, s1, s2, legs, best_of):
+    """Whether a full-time score (the headline and its games) is lower than the
+    half time already recorded, for either side. A best-of series sent without
+    its games has only games won in the headline, so nothing to compare."""
+    half = half or []
+    if not half:
+        return False
+    if games:
+        return any(row['game'] <= len(games)
+                   and (games[row['game'] - 1]['p1'] < row['p1']
+                        or games[row['game'] - 1]['p2'] < row['p2']) for row in half)
+    if (best_of or 1) > 1 and (legs or 1) == 1:
+        return False
+    return (s1 < sum(row['p1'] for row in half)
+            or s2 < sum(row['p2'] for row in half))
+
+
+def _full_score(match):
+    """(games, s1, s2) of the full-time score on the match, or None while
+    there is none to hold a half time under."""
+    if match.status in ('completed', 'pending_opponent_confirm'):
+        return match.games or [], match.score_p1, match.score_p2
+    if match.status == 'disputed':
+        # Only a disputed REPORT has a score to hold it under.
+        report = (match.score_submissions
+                  .filter(period='full', confirmed=False, superseded_by__isnull=True)
+                  .order_by('-submitted_at', '-id').first())
+        if report is not None:
+            return report.games or [], report.score_p1, report.score_p2
+    return None
+
+
+def _fits_full(match, half):
+    full = _full_score(match)
+    if full is not None and below_half_time(half, *full, match.legs, match.best_of):
+        raise ResultError('HALF_ABOVE_FULL_TIME', 'score_p1', message=(
+            'The half-time score cannot be higher than the full-time score.'))
+
+
+def _with(half, game, p1, p2):
+    rows = [row for row in (half or []) if row['game'] != game]
+    rows.append({'game': game, 'p1': p1, 'p2': p2})
+    return sorted(rows, key=lambda row: row['game'])
+
+
+def _playing(match, fields):
+    """An agreed half time means the match is under way: its check-in is over."""
+    if match.status == 'scheduled':
+        match.status = 'in_progress'
+        match.check_in_deadline = None
+        fields += ['status', 'check_in_deadline']
+
+
+def pending_half_reports(match):
+    """Half-time reports still waiting, newest first."""
+    return (match.score_submissions
+            .filter(period='half', confirmed=False, rejected=False, superseded_by__isnull=True)
+            .order_by('-submitted_at', '-id'))
+
+
+def disputed_half(match, report):
+    return match.disputes.filter(status__in=OPEN_DISPUTE, period='half',
+                                 report__game=report.game).exists()
+
+
+def report_half(match, user, score_p1, score_p2, game=None, evidence_url=''):
+    """A side's half-time report, waiting for the other side."""
+    from django.db import transaction
+    from .models import MatchScore
+
+    require_half_time(match)
+    if match.participant_1_id is None or match.participant_2_id is None:
+        raise ResultError('PARTICIPANTS_NOT_SET')
+    if match.status == 'pending_opponent_confirm':
+        raise ResultError('FULL_TIME_ALREADY_REPORTED', message=(
+            'The full-time score has already been sent.'))
+    if match.status not in ('scheduled', 'in_progress'):
+        raise ResultError('STATE_CONFLICT', message='This match is not open.')
+    number = _game(match, game)
+    s1, s2 = _count(score_p1, 'score_p1'), _count(score_p2, 'score_p2')
+    if any(row['game'] == number for row in (match.half_time or [])):
+        raise ResultError('HALF_TIME_ALREADY_SET', message=(
+            'Half time is already agreed. Ask the organiser to change it.'))
+    with transaction.atomic():
+        locked = type(match).objects.select_for_update().get(pk=match.pk)
+        if locked.disputes.filter(status__in=OPEN_DISPUTE, period='half',
+                                  report__game=number).exists():
+            raise ResultError('HALF_TIME_DISPUTED', message=(
+                'The organiser is deciding the half-time score.'))
+        report = MatchScore.objects.create(
+            match=locked, submitted_by=user, score_p1=s1, score_p2=s2,
+            period='half', game=number, evidence_url=evidence_url)
+        (pending_half_reports(locked).filter(game=number)
+            .exclude(pk=report.pk).update(superseded_by=report))
+    return report
+
+
+def confirm_half(match, report, *, confirmed_by=None, automatic=False, ruling=False):
+    """Agree a half-time report: the opponent's agreement and the timer both.
+    A `ruling` on one reported earlier stands even once the setting is off."""
+    from django.db import transaction
+    from django.utils import timezone
+    from .models import BracketEdit
+
+    with transaction.atomic():
+        locked = type(match).objects.select_for_update().get(pk=match.pk)
+        if not ruling:
+            require_half_time(locked)
+        report = _still_waiting(locked, report)
+        if locked.status in ('bye', 'cancelled', 'walkover_p1', 'walkover_p2') \
+                or locked.forfeit_reason:
+            raise ResultError('STATE_CONFLICT', message='This match is not open.')
+        half = _with(locked.half_time, report.game, report.score_p1, report.score_p2)
+        _fits_full(locked, half)
+        locked.half_time = half
+        fields = ['half_time']
+        _playing(locked, fields)
+        locked.save(update_fields=fields)
+        report.confirmed = True
+        report.confirmed_by = confirmed_by
+        report.confirmed_at = timezone.now()
+        report.save(update_fields=['confirmed', 'confirmed_by', 'confirmed_at'])
+        if automatic:
+            from . import options as tournament_options
+            BracketEdit.objects.create(
+                tournament=locked.tournament, stage=locked.stage if locked.stage_id else None,
+                user=None, kind='auto_confirm',
+                detail={'match': locked.id, 'submission': report.id, 'period': 'half',
+                        'minutes': tournament_options.auto_confirm_window(locked)})
+    return locked
+
+
+def _still_waiting(locked, report):
+    """The report read again under the match's lock: between the first read
+    and here the organiser may have written over it, or somebody disputed it."""
+    current = pending_half_reports(locked).filter(pk=report.pk).first()
+    if current is None or disputed_half(locked, current):
+        raise ResultError('STATE_CONFLICT', message='That half-time score is no longer waiting.')
+    return current
+
+
+def reject_half(match, report, user, description):
+    """The other side says a half-time report is wrong: a dispute that names
+    it and stops nothing else."""
+    from django.db import transaction
+    from .models import TournamentDispute
+
+    with transaction.atomic():
+        locked = type(match).objects.select_for_update().get(pk=match.pk)
+        report = _still_waiting(locked, report)
+        return TournamentDispute.objects.create(
+            tournament=locked.tournament, match=locked, raised_by=user,
+            description=description[:500], period='half', report=report,
+            evidence=[report.evidence_url] if report.evidence_url else [], status='open')
+
+
+def ever_disputed(match, report):
+    """A report somebody said was wrong never confirms on its own, even once
+    its dispute is closed."""
+    return match.disputes.filter(report=report).exists()
+
+
+def half_time_shown(match):
+    """The one half time a stream may print: the game being played, or the
+    last one played when none is on. None when there is none, and when it is
+    not known which game of several is on."""
+    half = {row['game']: row for row in (match.half_time or [])}
+    if not half:
+        return None
+    count = games_of(match)
+    if count == 1:
+        return half.get(1)
+    entered = len(match.games or [])
+    if match.status in ('scheduled', 'in_progress', 'disputed'):
+        # A half time of the last game says it is that one being played.
+        return half.get(entered + 1) if entered else half.get(count)
+    if not entered:
+        # A series' headline is games won; two legs were both played.
+        entered = (match.score_p1 + match.score_p2) if (match.best_of or 1) > 1 else count
+    return half.get(entered)
+
+
+def half_text(half):
+    """'1-0' or '1-0, 0-2', '' when there is none."""
+    return ', '.join('%s-%s' % (row['p1'], row['p2']) for row in (half or []))
+
+
+def check_live_score(match, score_p1, score_p2):
+    """A running score may not drop below the half time already agreed."""
+    if below_half_time(match.half_time, [], score_p1, score_p2, match.legs, match.best_of):
+        raise ResultError('BELOW_HALF_TIME', 'score_p1', message=(
+            'The score cannot be lower than the half-time score.'))
+
+
+def disputed_figures(dispute):
+    """{game, p1, p2} of the report a dispute is about, or None."""
+    report = dispute.report
+    if report is None and dispute.period == 'full' and dispute.match is not None:
+        report = (dispute.match.score_submissions
+                  .filter(period='full', superseded_by__isnull=True)
+                  .order_by('-submitted_at', '-id').first())
+    if report is None:
+        return None
+    return {'game': report.game, 'p1': report.score_p1, 'p2': report.score_p2}
+
+
+def gating_disputes(disputes):
+    """The open disputes that hold something up. Only full-time ones: a
+    half-time dispute stops nothing. Every gate calls this."""
+    return disputes.filter(status__in=OPEN_DISPUTE, period='full')
+
+
+def clean_half_times(match, raw):
+    """The organiser's list, [{"game": 1, "p1": 1, "p2": 0}], checked."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw[:4000])
+        except ValueError:
+            raise ResultError('NOT_A_LIST', 'half_time')
+    if not isinstance(raw, list):
+        raise ResultError('NOT_A_LIST', 'half_time')
+    if len(raw) > games_of(match):
+        raise ResultError('TOO_MANY_GAMES', 'half_time')
+    out = {}
+    for row in raw:
+        if not isinstance(row, dict):
+            raise ResultError('NOT_A_GAME', 'half_time')
+        number = _game(match, row.get('game'))
+        out[number] = {'game': number, 'p1': _count(row.get('p1'), 'half_time'),
+                       'p2': _count(row.get('p2'), 'half_time')}
+    return [out[number] for number in sorted(out)]
+
+
+def set_half_times(match, raw, user, *, beside_result=False):
+    """Whoever records results writes the half time on a locked match: the
+    whole list, [] taking it off. The list is the answer for every game, so it
+    throws out every half-time report still waiting and closes every half-time
+    dispute. With `beside_result` the full-time score is being written in the
+    same press, so `decide` compares the two."""
+    from django.utils import timezone
+
+    half = clean_half_times(match, raw)
+    if only_reads(match, user) and match.disputes.filter(
+            status__in=OPEN_DISPUTE, period='half').exists():
+        raise ResultError('OWN_DISPUTE', message=(
+            'You play in this match, so somebody else has to settle it.'))
+    if half:
+        # One already on the match may be corrected with the option since off.
+        if not match.half_time:
+            require_half_time(match)
+        if match.participant_1_id is None or match.participant_2_id is None:
+            raise ResultError('PARTICIPANTS_NOT_SET')
+    if match.status in ('bye', 'cancelled', 'walkover_p1', 'walkover_p2') and half:
+        raise ResultError('STATE_CONFLICT', message='This match was not played.')
+    if not beside_result:
+        _fits_full(match, half)
+    match.half_time = half or None
+    fields = ['half_time']
+    if half and not beside_result:
+        _playing(match, fields)
+    match.save(update_fields=fields)
+
+    now = timezone.now()
+    settled = list(match.disputes.filter(status__in=OPEN_DISPUTE, period='half'))
+    pending_half_reports(match).update(rejected=True)
+    if settled:
+        note = 'Settled by the half-time score %s recorded.' % user.username
+        match.disputes.filter(pk__in=[d.pk for d in settled]).update(
+            status='resolved', resolved_at=now, resolution_note=note)
+        announce_ruling(match, settled, 'upheld', user, note)
+    return match
+
+
+def _settle_half_disputes(match, recorded_by, now):
+    """A recorded full-time result closes the half-time disputes on its match.
+    A report that cannot stand beside the result is thrown out; one that can is
+    kept, and never confirms on its own (`ever_disputed`)."""
+    gone = []
+    for dispute in match.disputes.filter(status__in=OPEN_DISPUTE, period='half').select_related('report'):
+        report = dispute.report
+        fits = report is not None and not match.forfeit_reason and match.status == 'completed' \
+            and not below_half_time(
+                _with(match.half_time, report.game, report.score_p1, report.score_p2),
+                match.games or [], match.score_p1, match.score_p2, match.legs, match.best_of)
+        dispute.status = 'resolved'
+        dispute.resolved_at = now
+        dispute.resolution_note = 'Closed by the full-time result.'
+        dispute.save(update_fields=['status', 'resolved_at', 'resolution_note'])
+        if report is not None and not fits:
+            report.rejected = True
+            report.save(update_fields=['rejected'])
+            gone.append(dispute)
+    if gone:
+        announce_ruling(match, gone, 'upheld', recorded_by, 'Closed by the full-time result.')
+
+
+def _rule_on_half(match, dispute, status, user):
+    """Thrown out, the report stands as the half time. Upheld, it goes."""
+    report = dispute.report
+    if report is None or report.superseded_by_id or report.confirmed or report.rejected:
+        return
+    if status == 'dismissed':
+        # One that cannot stand is said to the person ruling, not thrown out
+        # against their ruling.
+        confirm_half(match, report, confirmed_by=user, ruling=True)
+        return
+    report.rejected = True
+    report.save(update_fields=['rejected'])
 
 
 # ---------------------------------------------------------------------------
@@ -350,10 +709,11 @@ def never_came(matches):
 
 
 def only_reads(match, user):
-    """Whether `user` plays for a side of `match` and does not run the
-    tournament: they never settle that side's dispute, captain or not."""
-    from .access import may_manage
-    return match.side_of(user) is not None and not may_manage(user, match.tournament)
+    """Whether `user` plays for a side of `match` and does not own the
+    tournament: they never settle that side's dispute, captain or not. Running
+    it for an organisation is not enough, whoever in it is playing."""
+    from .access import may_own
+    return match.side_of(user) is not None and not may_own(user, match.tournament)
 
 
 def neither_refusal(match, now=None):
@@ -429,6 +789,8 @@ def dispute_row(dispute):
     return {
         'dispute_id': dispute.id,
         'status': dispute.status,
+        # 'half' is a dispute about a half-time report (inbox 653).
+        'period': dispute.period,
         'raised_by': dispute.raised_by.username,
         'side': match.side_of(dispute.raised_by) if match is not None else None,
         'description': dispute.description,
@@ -464,13 +826,31 @@ def rule_on_dispute(dispute, status, note, user):
         if dispute.match_id is None:
             return dispute
         match = BracketMatch.objects.select_for_update().get(pk=dispute.match_id)
-        announce_ruling(match, [dispute], 'upheld' if status == 'resolved' else 'dismissed',
-                        user, note)
-        if match.status != 'disputed' or match.disputes.filter(status__in=OPEN_DISPUTE).exists():
+        # Said only once nothing can refuse the ruling: an email or a Discord
+        # message cannot be rolled back.
+        def announce():
+            announce_ruling(match, [dispute], 'upheld' if status == 'resolved' else 'dismissed',
+                            user, note)
+        if dispute.period == 'half':
+            _rule_on_half(match, dispute, status, user)
+            announce()
+            return dispute
+        if match.status != 'disputed' or match.disputes.filter(
+                status__in=OPEN_DISPUTE, period='full').exists():
+            announce()
             return dispute
         submission = (match.score_submissions
-                      .filter(confirmed=False, superseded_by__isnull=True)
+                      .filter(confirmed=False, superseded_by__isnull=True, period='full')
                       .order_by('-submitted_at').first())
+        # A report under the agreed half time is said to the person ruling,
+        # never answered by wiping the result they are upholding.
+        if status == 'dismissed' and submission is not None and below_half_time(
+                match.half_time, submission.games or [], submission.score_p1,
+                submission.score_p2, match.legs, match.best_of):
+            raise ResultError('BELOW_HALF_TIME', 'score_p1', message=(
+                'The reported score is lower than the half-time score. '
+                'Correct the half time, then rule again.'))
+        announce()
         if status == 'dismissed' and submission is not None:
             try:
                 decision = decide(
@@ -528,7 +908,7 @@ def announce_ruling(match, disputes, ruling, user, note=''):
             metadata={'dispute_id': disputes[0].id, 'match_id': match.id})
 
 
-def standing_against(match, decision):
+def standing_against(match, decision, half_before=None):
     """The result already on `match` when `decision` says something else, else
     None: what somebody about to write over it has to be shown first."""
     if match.status != 'completed':
@@ -536,8 +916,10 @@ def standing_against(match, decision):
     winner = decision.winner.id if decision.winner is not None else None
     now = (match.score_p1, match.score_p2, match.penalties_p1, match.penalties_p2,
            match.winner_id, match.games or [])
-    if now == (decision.score_p1, decision.score_p2, decision.penalties_p1,
-               decision.penalties_p2, winner, decision.games or []):
+    # A half time somebody already recorded is part of the result too.
+    other_half = bool(half_before) and (match.half_time or []) != half_before
+    if not other_half and now == (decision.score_p1, decision.score_p2, decision.penalties_p1,
+                                  decision.penalties_p2, winner, decision.games or []):
         return None
     from .match_shape import names
     return {
@@ -545,6 +927,7 @@ def standing_against(match, decision):
         'score': [match.score_p1, match.score_p2],
         'penalties': [match.penalties_p1, match.penalties_p2],
         'winner': names(match.winner)[0] if match.winner_id else '',
+        'half_time': half_before or [],
         # Nobody running it entered it: the two sides agreed it.
         'by_players': match.recorded_by_id is None,
     }
@@ -577,6 +960,10 @@ def apply(match, decision, *, recorded_by=None, forfeit_reason=''):
     match.forfeit_reason = forfeit_reason or ''
     fields = ['score_p1', 'score_p2', 'penalties_p1', 'penalties_p2', 'games',
               'winner', 'status', 'completed_at', 'forfeit_reason']
+    if forfeit_reason:
+        # A match given away has no half time: the score is the walkover's own.
+        match.half_time = None
+        fields.append('half_time')
     if recorded_by is not None:
         match.recorded_by = recorded_by
         match.recorded_at = now
@@ -619,12 +1006,13 @@ def confirm_report(match, submission, *, confirmed_by=None, automatic=False):
     from django.db import transaction
     from django.utils import timezone
 
-    decision = decide(
-        match, submission.score_p1, submission.score_p2,
-        penalties_p1=submission.penalties_p1,
-        penalties_p2=submission.penalties_p2, games=submission.games)
     with transaction.atomic():
         locked = type(match).objects.select_for_update().get(pk=match.pk)
+        # Checked under the lock, against the half time as it stands now.
+        decision = decide(
+            locked, submission.score_p1, submission.score_p2,
+            penalties_p1=submission.penalties_p1,
+            penalties_p2=submission.penalties_p2, games=submission.games)
         # Saving to 'completed' fires the post_save signal -> auto-advance cascade.
         apply(locked, decision)
 
@@ -670,10 +1058,12 @@ def _settle_open_disputes(match, recorded_by, now):
     decision; leaving the dispute open kept it in the admin queue for good
     (second bracket walk, 28 September 2026). A player confirming their own
     match settles nothing here: that is not a ruling on anybody's dispute."""
+    _settle_half_disputes(match, recorded_by, now)
     if recorded_by is None or only_reads(match, recorded_by):
         return
     from .models import TournamentDispute
-    TournamentDispute.objects.filter(match=match, status__in=OPEN_DISPUTE).update(
+    TournamentDispute.objects.filter(match=match, status__in=OPEN_DISPUTE,
+                                     period='full').update(
         status='resolved', resolved_at=now,
         resolution_note='Settled by the result %s recorded: %s.' % (
             recorded_by.username, describe(match)))

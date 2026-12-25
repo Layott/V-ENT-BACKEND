@@ -795,8 +795,11 @@ def org_events(request, org_id):
             .select_related('game')
             .prefetch_related('ticket_tiers')
             .order_by('-start_date'))
+    from vent_reviews import service as reviews
+
+    rows = reviews.attach('event', rows)
     return _ok({'events': [serialize_event_card(request, e) for e in rows],
-                'count': rows.count()}, 'Events retrieved.')
+                'count': len(rows)}, 'Events retrieved.')
 
 
 @api_view(['GET'])

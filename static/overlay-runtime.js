@@ -1055,9 +1055,50 @@
 
   function entryOf(node, selector, what) {
     var box = node.getBoundingClientRect();
-    return { selector: selector, kind: what.kind, tag: node.localName, sample: what.sample,
+    var out = { selector: selector, kind: what.kind, tag: node.localName, sample: what.sample,
       id: node.id || '', classes: classesOf(node), empty: what.empty,
       rect: [Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)] };
+    measureStretch(out, node, box);
+    return out;
+  }
+
+  /* The picture in a piece, an <img> or a background, and how far the piece
+     stretches it. A picture still on its way reports again when it arrives. */
+  var measured = {};
+  function watch(img) {
+    if (img.__ventMeasured) return;
+    img.__ventMeasured = true;
+    img.addEventListener('load', function () { scheduleReport(); });
+  }
+  function measureStretch(out, node, box) {
+    var look = computed(node) || {};
+    if (node.localName === 'img') {
+      watch(node);
+      stretchInto(out, node, box.width, box.height, look.objectFit);
+      return;
+    }
+    var url = /^url\("([^"]*)"\)$/.exec(node.style.backgroundImage || '');
+    var fit = look.backgroundSize;
+    if (!url || (fit !== 'cover' && fit !== 'contain')) return;
+    var img = measured[url[1]];
+    if (!img) {
+      img = measured[url[1]] = new Image();
+      watch(img);
+      img.src = url[1];
+    }
+    stretchInto(out, img, box.width, box.height, fit);
+  }
+
+  /* How many times its own size a picture is drawn: the editor says so above
+     1.2. A vector drawing is sharp at any size. */
+  function stretchInto(out, img, width, height, fit) {
+    if (!img.naturalWidth || !img.naturalHeight || !width || !height) return;
+    if (/\.svg([?#]|$)|^data:image\/svg/i.test(img.getAttribute('src') || '')) return;
+    var across = width / img.naturalWidth;
+    var down = height / img.naturalHeight;
+    out.natural = [img.naturalWidth, img.naturalHeight];
+    out.stretch = Math.round((fit === 'contain' || fit === 'scale-down' ? Math.min(across, down)
+      : Math.max(across, down)) * 100) / 100;
   }
 
   /* -----------------------------------------------------------------------
@@ -2699,14 +2740,10 @@
       /* So the editor can say why it is not seen. */
       if (row.group && !targetsOf(row.group, idCounts())[0]) out.lost_group = true;
       var img = row.kind === 'picture' ? node.firstElementChild : null;
-      if (img && img.naturalWidth) {
-        /* The editor says so when a picture is drawn above 1.2 of its size. */
-        var across = row.box[2] / img.naturalWidth;
-        var down = row.box[3] / img.naturalHeight;
-        var cover = /object-fit:cover/.test(img.getAttribute('style'));
-        out.natural = [img.naturalWidth, img.naturalHeight];
-        out.stretch = Math.round((cover ? Math.max(across, down) : Math.min(across, down)) * 100
-          * (pieceOf(addedPath(row.id)).scale || 1)) / 100;
+      if (img) {
+        var scale = pieceOf(addedPath(row.id)).scale || 1;
+        stretchInto(out, img, row.box[2] * scale, row.box[3] * scale,
+          /object-fit:cover/.test(img.getAttribute('style')) ? 'cover' : 'contain');
       }
       list.push({ el: node, out: out });
     });
@@ -2859,7 +2896,7 @@
     painted.forEach(function (entry) { if (entry.node) add(entry.node); else if (!swap) paint(entry.box, null, [], {}, null); });
     if (swap) {
       ['[style]', '[fill]', '[stroke]', '[stop-color]'].forEach(function (what) {
-        Array.prototype.forEach.call(document.querySelectorAll(what), add);
+        Array.prototype.forEach.call(document.querySelectorAll(what), function (el) { if (!el.closest('mask')) add(el); });
       });
     }
     wrapped.slice().forEach(add);
@@ -3224,6 +3261,7 @@
           Object.keys(f).forEach(function (k) { part[k] = f[k]; });
           part.piece = pathOf(node, null, ids);
           part.look = lookOf(node, rules);
+          measureStretch(part, node, node.getBoundingClientRect());
           return part;
         });
       }
@@ -4005,6 +4043,42 @@
       fn();
     }
   }
+
+  /* A window cut in a page's background goes where its box goes (moved, sized or
+     hidden). The page draws the cut as a black shape inside a mask and names
+     the box: `<path data-vent-cut="<box id>">`. Opened alone, the page keeps the
+     cut as drawn. */
+  function followCuts() {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-vent-cut]'), function (shape) {
+      var box = document.getElementById(shape.getAttribute('data-vent-cut'));
+      if (!box) return;
+      var svg = shape.ownerSVGElement;
+      function cut() {
+        var now = box.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
+        /* The box's own state only: off air hides the whole page, not the box. */
+        if (box.style.visibility === 'hidden' || (computed(box) || {}).display === 'none') {
+          shape.setAttribute('transform', 'scale(0)');
+          return;
+        }
+        /* Measured from the drawing the cut belongs to, not from the window: a
+           chosen position moves the drawing and the box together. */
+        var s = svg.getBoundingClientRect();
+        var k = s.width / ((svg.viewBox.baseVal || {}).width || s.width);
+        /* Laid out with no size (a collapsed preview): the cut stays as drawn
+           until the box has one. */
+        if (!w || !h || !k) {
+          shape.removeAttribute('transform');
+          return;
+        }
+        shape.setAttribute('transform', 'translate(' + (now.left - s.left) / k + ' ' + (now.top - s.top) / k + ') scale('
+          + now.width / w / k + ' ' + now.height / h / k + ') translate(' + -box.offsetLeft + ' ' + -box.offsetTop + ')');
+      }
+      new MutationObserver(cut).observe(box, { attributes: true, attributeFilter: ['style'] });
+      if (window.ResizeObserver) new ResizeObserver(cut).observe(box);
+      cut();
+    });
+  }
+  whenReady(followCuts);
 
   whenReady(buildLayers);
   whenReady(drawAdded);

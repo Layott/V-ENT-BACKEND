@@ -336,6 +336,25 @@ class InsideTheBracketTests(Base):
                                        {'out': regs[3].id, 'in': late.id, 'stage_id': stage.id}, format='json')
         self.assertEqual(res.json()['code'], 'ALREADY_IN_THIS_BRACKET')
 
+    def test_somebody_waiting_is_off_the_stream_until_put_in_a_match(self):
+        t, creator, regs, stage = self.knockout()
+        late = register(t, make_user(990102))
+        late.status = 'pending'
+        late.save(update_fields=['status'])
+
+        def on_air():
+            res = self.client.get(url(t, 'overlay-feed/'))
+            self.assertEqual(res.status_code, 200, res.content[:300])
+            return late.user.username in res.content.decode()
+
+        self.assertFalse(on_air())
+        res = client_for(creator).post(url(t, 'bracket/replace/'),
+                                       {'out': regs[2].id, 'in': late.id, 'stage_id': stage.id}, format='json')
+        self.assertEqual(res.status_code, 200, res.content[:300])
+        late.refresh_from_db()
+        self.assertEqual(late.status, 'confirmed')
+        self.assertTrue(on_air())
+
     def test_a_result_comes_back_off_and_the_winner_comes_back_out(self):
         t, creator, regs, stage = self.knockout()
         m = stage.matches.filter(round_number=1, participant_2__isnull=False).first()

@@ -30,15 +30,22 @@ section 2.13). A helper (`TournamentStaff`) holds any of them:
 |            | MVP metrics, match stats, the award                                  |
 | caster     | production: the studio, overlays, studio assets, the run of show     |
 
-The organiser and an admin overriding (`manage_tournaments`) hold all five, and
-only they may do what is not on that list: the tournament's settings, its
-entries, its money, its staff, deleting it. `may_manage` is that question.
+The organiser and an admin overriding (`manage_tournaments`) hold all five.
+So does whoever runs the tournaments of the organisation it belongs to (inbox
+645: the owner, an admin, or a manager given the tournaments area), the way an
+organisation's events people run its events. That is running it: all five, its
+settings and its entries. `may_manage` is that question.
+
+What stays the organiser's (and an admin's) is `may_own`: its money (earnings,
+settling, prizes, the fee and the prize table), cancelling, deleting and
+restoring it, copying it, naming helpers, and which organisation it sits under.
 
 Every door asks `may(user, tournament, '<permission>')`. Every screen asks
 `/tournament/<ref>/access/` what the viewer may do and renders that, so the
 interface has one code path for organisers, helpers and strangers alike.
 """
 from vent_auth.actors import may_override
+from vent_auth.models import Organization, OrgMember
 
 #: The five permissions a helper can hold, in the order every list is written.
 PERMISSIONS = ('structure', 'place', 'report', 'standings', 'caster')
@@ -83,14 +90,76 @@ def _staff_row(user, tournament):
     return TournamentStaff.objects.filter(tournament=tournament, user=user).first()
 
 
+def orgs_run_by(user):
+    """The ids of the organisations whose tournaments this person runs.
+
+    Asked once and kept on the user object, which lives as long as one request:
+    a list of twenty asks once, and somebody who loses the area loses every
+    door on their next request.
+    """
+    if user is None:
+        return []
+    kept = getattr(user, '_orgs_run', None)
+    if kept is None:
+        ids = set(Organization.objects.filter(org_owner=user).values_list('org_id', flat=True))
+        ids.update(row.org_id for row in OrgMember.objects.filter(user=user)
+                   if row.may_run(OrgMember.SCOPE_TOURNAMENTS))
+        kept = user._orgs_run = frozenset(ids)
+    return kept
+
+
+def runs_through_org(user, tournament):
+    """Whether the organisation this tournament belongs to gives them the run of it."""
+    if user is None or tournament is None:
+        return False
+    org_id = tournament.tournament_organization_id
+    return org_id is not None and org_id in orgs_run_by(user)
+
+
+def runs_it(user, tournament):
+    """The tournament is this person's to run: its organiser, or its
+    organisation's tournaments people. No admin override, which the doors that
+    ask this add themselves (each with the admin permission it always used)."""
+    if user is None or tournament is None:
+        return False
+    return (tournament.tournament_creator_id == user.user_id
+            or runs_through_org(user, tournament))
+
+
+def may_own(user, tournament):
+    """The organiser's alone (or an admin's): money, cancel, delete, copy,
+    naming helpers, and which organisation it sits under."""
+    return role_of(user, tournament) in ('organiser', 'admin')
+
+
+def may_close_check_in(user, tournament):
+    """Whoever runs it, unless closing would refund no-shows out of the
+    organiser's take: then only whoever may spend it."""
+    from . import options
+    if may_own(user, tournament) or bool(getattr(user, 'is_staff', False)):
+        return True
+    pays_back = (tournament.entry_fee == 'Paid'
+                 and options.clean(tournament.options)['refund_no_shows'])
+    return runs_it(user, tournament) and not pays_back
+
+
+def may_decline(user, tournament, registration):
+    """Declining a paid entry pays it back out of the organiser's take, so an
+    organisation's tournaments people decline only the ones that paid nothing."""
+    return may_own(user, tournament) or not (
+        tournament.entry_fee == 'Paid' and registration.entry_fee_paid)
+
+
 def role_of(user, tournament):
-    """'organiser', 'admin', 'staff' or None, for this viewer."""
+    """'organiser', 'admin', 'org', 'staff' or None, for this viewer."""
     if user is None or tournament is None:
         return None
     if tournament.tournament_creator_id == user.user_id:
         return 'organiser'
     if may_override(user, 'manage_tournaments'):
         return 'admin'
+    if runs_through_org(user, tournament):
+        return 'org'
     if _staff_row(user, tournament) is not None:
         return 'staff'
     # An admin who may correct a score but not run the tournament is, for the
@@ -104,7 +173,7 @@ def permissions_of(user, tournament):
     """The permissions this viewer holds here, as a frozenset."""
     if user is None or tournament is None:
         return frozenset()
-    if tournament.tournament_creator_id == user.user_id or may_override(user, 'manage_tournaments'):
+    if runs_it(user, tournament) or may_override(user, 'manage_tournaments'):
         return frozenset(PERMISSIONS)
     held = set()
     row = _staff_row(user, tournament)
@@ -119,7 +188,7 @@ def permissions_of(user, tournament):
 
 def may(user, tournament, permission):
     """The one question a door asks. `permission` is one of PERMISSIONS, or
-    MANAGE for the organiser's own work."""
+    MANAGE for running the whole tournament."""
     if permission == MANAGE:
         return may_manage(user, tournament)
     return permission in permissions_of(user, tournament)
@@ -137,7 +206,7 @@ def is_staff(user, tournament):
 
 
 def may_manage(user, tournament):
-    return role_of(user, tournament) in ('organiser', 'admin')
+    return role_of(user, tournament) in ('organiser', 'admin', 'org')
 
 
 #: The refusal every door that decides who is in answers with: invitations, the
@@ -157,6 +226,22 @@ def may_place(user, tournament):
 def may_record_results(user, tournament):
     """The one question a result-recording view asks."""
     return may(user, tournament, 'report')
+
+
+def people_who_record(tournament):
+    """Ids of everybody to tell when a result needs a ruling: the organiser,
+    the organisation's tournaments people and helpers holding `report`. The
+    same people `may_record_results` lets in, without V-ENT's own admins."""
+    ids = {tournament.tournament_creator_id}
+    org = tournament.tournament_organization
+    if org is not None:
+        ids.add(org.org_owner_id)
+        ids.update(row.user_id for row in OrgMember.objects.filter(org=org)
+                   if row.may_run(OrgMember.SCOPE_TOURNAMENTS))
+    ids.update(row.user_id for row in tournament.staff.all()
+               if 'report' in (row.permissions or []))
+    ids.discard(None)
+    return ids
 
 
 def match_for(match_id, user, matches):
@@ -240,7 +325,9 @@ def access_payload(user, tournament):
         # Sent to the organiser only when Cancel and refund would be refused.
         **({'cancel_refusal': refusal} if refusal else {}),
         'role': role,
-        'can_manage': role in ('organiser', 'admin'),
+        'can_manage': role in ('organiser', 'admin', 'org'),
+        # Money, cancel, delete, copy and helpers: never an area holder.
+        'may_own': role in ('organiser', 'admin'),
         'can_record_results': 'report' in held,
         # A player opens the console for their lineup and nothing else.
         'is_entrant': plays_in(user, tournament),

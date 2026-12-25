@@ -11,6 +11,7 @@ and the test fails when the feed or the vocabulary moves on without it.
 """
 import json
 import os
+import re
 from datetime import date, time, timedelta
 from decimal import Decimal
 
@@ -51,6 +52,22 @@ def clean(value):
     return '' if isinstance(value, str) and '://' in value else value
 
 
+#: Keys whose value a page prints as it stands.
+PRINTED = {'stage', 'stage_label', 'label', 'round_label', 'group_name', 'name', 'title', 'state',
+           'room', 'next_room', 'station', 'lobby', 'note', 'prize_label', 'speaker', 'now_on', 'next_on'}
+
+
+def code_words(value, key=''):
+    """The words of a feed a page would print that are a code name (`battle_royale`)."""
+    if isinstance(value, dict):
+        return [hit for k, v in value.items() for hit in code_words(v, k)]
+    if isinstance(value, list):
+        return [hit for v in value for hit in code_words(v, key)]
+    if key in PRINTED and isinstance(value, str) and re.fullmatch(r'[a-z0-9]+(_[a-z0-9]+)*', value):
+        return [(key, value)]
+    return []
+
+
 class SampleFeedTests(Base):
     maxDiff = None
 
@@ -67,8 +84,10 @@ class SampleFeedTests(Base):
         play(semis[0], 2, 1)
         BracketMatch.objects.filter(pk=semis[1].pk).update(
             status='in_progress', station='Station 1', score_p1=1, score_p2=0, best_of=3)
+        BracketMatch.objects.filter(pk=semis[1].pk).update(half_time=[{'game': 1, 'p1': 1, 'p2': 0}])
         final = knockout.matches.get(round_number=2, match_number=1)
-        BracketMatch.objects.filter(pk=final.pk).update(station='Station 1')
+        BracketMatch.objects.filter(pk=final.pk).update(station='Station 1',
+                                                        half_time=[{'game': 1, 'p1': 1, 'p2': 1}])
         from vent_cards.models import GameCard, Lineup, LineupSlot
         lineup = Lineup.objects.create(tournament=t, user=regs[0].user, formation='4-3-3')
         for i, place in enumerate(('GK', 'LB', 'CB', 'CB', 'RB', 'CM', 'CM', 'CM', 'LW', 'ST', 'RW')):
@@ -152,6 +171,12 @@ class SampleFeedTests(Base):
             return [shape(value[0])] if isinstance(value, list) and value else None
         kept = {kind: sample_feed(kind) for kind in made}
         self.assertEqual(shape(kept), shape(made), 'write the sample again (see the top of this file)')
+
+    def test_no_printed_word_is_a_code_name(self):
+        for kind in ('tournament', 'event'):
+            self.assertEqual(code_words(sample_feed(kind)), [], kind)
+        self.assertEqual(code_words({'battle_royale': {'stage': 'battle_royale'}}),
+                         [('stage', 'battle_royale')])
 
     def test_every_name_offered_has_something_to_show(self):
         own = ('tournament.', 'event.', 'asset.')       # the show's own words are always real

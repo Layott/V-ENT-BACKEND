@@ -22,6 +22,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from vent_auth.actors import actor_from_request
+from vent_auth.throttle import limited
 
 from . import lookup, match_shape, results, stage_engine, stage_settings, stations
 from .access import match_for, may_record_results
@@ -210,6 +211,10 @@ def live_score(request, match_id):
         locked = BracketMatch.objects.select_for_update().get(pk=match.pk)
         if locked.status not in ('scheduled', 'in_progress'):
             return _err('This match is not open.', 'MATCH_NOT_OPEN', status.HTTP_409_CONFLICT)
+        try:
+            results.check_live_score(locked, s1, s2)
+        except results.ResultError as exc:
+            return _err(exc.message, exc.code, field=exc.field)
         locked.score_p1, locked.score_p2 = s1, s2
         # It is being played, so its check-in is over.
         locked.check_in_deadline = None
@@ -221,6 +226,39 @@ def live_score(request, match_id):
         locked.save(update_fields=fields)
     match.refresh_from_db()
     return _ok({'match': match_shape.match_row(match, private=True)}, 'Score updated.')
+
+
+@api_view(['POST'])
+@limited('match_half_time', 30)
+def set_half_time(request, match_id):
+    """POST /tournament/match/<id>/half-time/ - staff write the half-time score.
+
+    Body: {"half_time": [{"game": 1, "p1": 1, "p2": 0}]}, the whole list; [] takes
+    it off. It ends nothing and moves nobody on (inbox 653).
+    """
+    user, err = actor_from_request(request)
+    if err:
+        return err
+    match, err = _match(match_id, user)
+    if err:
+        return err
+    if not may_record_results(user, match.tournament):
+        return _err('Only the people running this tournament can record that.',
+                    'FORBIDDEN', status.HTTP_403_FORBIDDEN)
+    if 'half_time' not in request.data:
+        return _err('Say what the half-time score was.', 'VALIDATION_FAILED', field='half_time')
+    try:
+        with transaction.atomic():
+            locked = BracketMatch.objects.select_for_update().get(pk=match.pk)
+            results.set_half_times(locked, request.data.get('half_time'), user)
+    except results.ResultError as exc:
+        return _err(exc.message or 'That half-time score cannot stand for this match.', exc.code,
+                    status.HTTP_403_FORBIDDEN if exc.code == 'OWN_DISPUTE'
+                    else status.HTTP_409_CONFLICT if exc.code in ('HALF_TIME_OFF', 'STATE_CONFLICT',
+                                                                  'PARTICIPANTS_NOT_SET')
+                    else status.HTTP_400_BAD_REQUEST, field=exc.field)
+    match.refresh_from_db()
+    return _ok({'match': match_shape.match_row(match, private=True)}, 'Half-time score saved.')
 
 
 @api_view(['POST'])

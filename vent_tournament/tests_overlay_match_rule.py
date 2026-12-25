@@ -6,6 +6,7 @@ warned that names it fills were unknown; a wired list emptied the table; there
 was no `?m=` pin; the third place match was called Final; and a replaced file
 stayed on air until somebody pressed "Refresh cache".
 """
+import json
 import os
 import re
 
@@ -521,3 +522,19 @@ class StampTests(OverlayBase):
         session = self.session(self.t, self.organiser)
         self.assertNotIn('/studio/%s/feed/' % session['token'], self.page('?S=OFF'))
         self.assertIn('/studio/%s/feed/' % session['token'], self.page())
+
+
+class VersionTests(Base):
+    """A page on air redraws only when the feed's `version` moves."""
+
+    def test_a_renamed_player_moves_the_version(self):
+        t, organiser, regs, groups, knockout = self.cup()
+        before = self.public(t)
+        # Somebody the match on this link does not name: that one has a stamp of its own.
+        shown = json.dumps([before.get('match'), before.get('next')])
+        user = next(r.user for r in regs if (r.user.full_name or r.user.username) not in shown)
+        type(user).objects.filter(pk=user.pk).update(full_name='Renamed Off Air')
+        after = self.public(t)
+        self.assertIn('Renamed Off Air', [team['name'] for team in after['teams']])
+        self.assertNotEqual(after['version'], before['version'])
+        self.assertEqual(self.public(t)['version'], after['version'])

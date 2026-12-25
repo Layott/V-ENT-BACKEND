@@ -367,7 +367,8 @@ def _players_of(registration, request, extra=None, records=None, book=None):
 
         rows = (TeamMembers.objects
                 .filter(team=registration.team)
-                .select_related('user'))
+                .select_related('user')
+                .order_by('pk'))
         out = []
         for row in rows:
             user = row.user
@@ -1456,8 +1457,11 @@ def overlay_feed(request, tournament_id):
 
     registrations = (TournamentRegistration.objects
                      .filter(tournament=tournament)
-                     .filter(Q(status='confirmed') | Q(status='pending'))
-                     .select_related('team', 'user', 'squad'))
+                     # Somebody still waiting to be let in is not on air.
+                     .filter(status='confirmed')
+                     .select_related('team', 'user', 'squad')
+                     # A fixed order: the feed's version is a digest of the rows.
+                     .order_by('id'))
 
     book = load_picture_book(picture_user_ids(registrations), request)
     table = _standings(tournament)
@@ -1677,6 +1681,9 @@ def overlay_feed(request, tournament_id):
             run_stamp) + ('-' + br_stamp if br_stamp else '')
         + '-%s-%s' % (_bracket_stamp(bracket), happenings.stamp(tournament))
         + '-' + _groups_stamp(groups)
+        # Every name, logo and picture the rows carry: a rename alone left the
+        # version standing, so nothing on air redrew.
+        + '-' + _digest(json.dumps(teams, sort_keys=True, default=str))
         + '-' + _digest('|'.join('%s:%s:%s' % (h['match']['match_id'], h['sides'][0]['registration_id'], h['sides'][1]['registration_id']) for h in head_to_head))
         + '-' + knockout_feed.stamp(knockout)
         + '-' + on_air_rules.stamp(on_air_data)

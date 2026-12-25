@@ -89,6 +89,6 @@ class HelpingTournamentsTests(TestCase):
         self.assertEqual(self.client.get(URL, **self.org_auth).json()['data'], [])
         own = self.client.get(OWN, **self.org_auth).json()['data']
         self.assertEqual(len(own), 3)
-        self.assertTrue(all('role' not in r for r in own))
+        self.assertTrue(all(r['role'] == 'owner' for r in own))
         # A helper's own-tournaments list does not gain the helped one.
         self.assertEqual(self.client.get(OWN, **self.helper_auth).json()['data'], [])

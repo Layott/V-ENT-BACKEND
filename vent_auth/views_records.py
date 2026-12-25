@@ -48,6 +48,7 @@ def _refuse(exc):
         'NOT_FOUND': status.HTTP_404_NOT_FOUND,
         'MONEY_IS_VIEW_ONLY': status.HTTP_403_FORBIDDEN,
         'NOT_EDITABLE': status.HTTP_403_FORBIDDEN,
+        'RECORD_IS_VIEW_ONLY': status.HTTP_403_FORBIDDEN,
         'PROTECTED': status.HTTP_409_CONFLICT,
         'CASCADE_TOUCHES_MONEY': status.HTTP_409_CONFLICT,
         'PAID_ENTRANTS': status.HTTP_409_CONFLICT,
@@ -179,7 +180,8 @@ def admin_record(request, key, pk):
         'label': records.label_of(obj),
         'money': records.is_money(model),
         'versions': [records.version_row(v) for v in versions],
-        'may_edit': _may(request, EDIT) and not records.is_money(model),
+        'may_edit': (_may(request, EDIT) and not records.is_money(model)
+                     and not records.is_view_only(model)),
         'may_correct': (records.is_money(model) and records.wallet_behind(obj) is not None
                         and _may(request, EDIT) and _may(request, MONEY)),
         'deleted': bool(getattr(obj, 'deleted_at', None)),

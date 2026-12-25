@@ -10,7 +10,7 @@
   "vent_billing/charging.py::attempt_charge": "pin: the first charge is asked at views_subs.subscribe (tests_pin_doors.SubscriptionDoorTests); renewals run unattended on that say-so (renew_subscriptions)",
   "vent_event/game_fees.py::join_paid": "pin: checks it with wallets.check_pin before the debit",
   "vent_event/views_tickets.py::buy_ticket": "pin: checks it with wallets.check_pin before the debit",
-  "vent_event/views_vendor_review.py::decide_stall": "system: rejecting a stall gives the buyer back their own payment, from the organiser who received it",
+  "vent_event/shop.py::refund_pitch": "system: rejecting a stall, or cancelling the event, gives the buyer back their own payment, from the organiser who received it",
   "vent_event/views_vendor_shop.py::_refund_cancelled": "system: a cancelled order gives the buyer back their own payment, from the seller who received it",
   "vent_event/views_vendor_slots.py::buy_slot": "pin: checks it with wallets.check_pin before the debit",
   "vent_event/views_vendors.py::create_order": "pin: checks it with wallets.check_pin before the debit",

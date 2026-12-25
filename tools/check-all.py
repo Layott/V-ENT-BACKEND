@@ -632,6 +632,29 @@ CATCHERS = [
      'nothing polls the API with no backoff',
      FRONTEND, ['node', 'scripts/check-pollers.mjs'], True),
 
+    # A DateField hands onChange { target: { value } }; a caller that stores the
+    # argument as the value broke the Cup's edit page (inbox 675, the second
+    # time). Inbox 696.
+    ('datefield',
+     'every DateField caller reads e.target.value',
+     FRONTEND, ['node', 'scripts/check-datefield.mjs'], True),
+
+    ('datefield self-test',
+     'the DateField check catches the 675 shape and passes the right ones',
+     FRONTEND, ['node', 'scripts/check-datefield.mjs', '--self-test'], True),
+
+    ('reviews',
+     'everything sold or shown draws its reviews, and no star is written by hand (R90)',
+     FRONTEND, ['node', 'scripts/check-reviews.mjs'], True),
+
+    ('reviews self-test',
+     'a page that loses its reviews section is caught',
+     FRONTEND, ['node', 'scripts/check-reviews.mjs', '--self-test'], True),
+
+    ('promises self-test',
+     'a promise beside a buy button comes from a rule the record holds, never a guess (R93)',
+     FRONTEND, ['node', 'scripts/check-promises.mjs', '--self-test'], True),
+
     ('quiet refresh',
      'no quiet refresh wipes a refusal off the screen',
      FRONTEND, ['node', 'scripts/check-quiet-refresh.mjs'], True),
@@ -760,6 +783,15 @@ CATCHERS = [
     ('card path',
      'every purchase that can refuse for want of coins offers a card instead',
      ROOT, ["python", "tools/check-card-path.py"], True),
+
+    # Six doors charged for an event that a cancel had already refunded (25
+    # December): each read the event before its own transaction.
+    ('selling doors',
+     'every door that sells at an event asks, under a lock, if it is still on',
+     BACKEND, ["python", "tools/check-selling-doors.py"], True),
+    ('selling doors self-test',
+     'the selling doors check still catches a door that never asks',
+     BACKEND, ["python", "tools/check-selling-doors.py", "--self-test"], True),
 
     # CEO, 4 December (inbox 636), on the wallet PIN settings now saves: "it
     # should also be what is actually used for payments and it work severywhere
