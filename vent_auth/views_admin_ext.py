@@ -499,8 +499,9 @@ def public_platform_modules(request):
 
     # Whether V-ENT verifies people and organisations at all: the site hides
     # every banner, badge, filter and form about it on this answer.
-    from . import kyc
+    from . import kyc, payouts
     published['verification_enabled'] = kyc.is_on()
+    published['usdt_payouts_enabled'] = payouts.usdt_enabled()
 
     return Response({
         'status': 'success',

@@ -122,6 +122,8 @@ def add_address(user, network, address, label=''):
     button again, and a second identical row would be a second thing to
     choose between on the payout screen.
     """
+    if not usdt_enabled():
+        raise PayoutError('USDT payouts are not open yet.', 'USDT_NOT_OPEN')
     network, address = clean_address(network, address)
 
     row = PayoutAddress.objects.filter(
@@ -231,7 +233,10 @@ def _whole(value, fallback):
 
 
 def usdt_enabled():
-    """Whether a USDT payout may be ASKED for yet.
+    """Whether a USDT payout may be ASKED for yet, and an address filed for one.
+
+    CEO, 25 December 2026: "We don't pay out in crypto for now." The withdraw
+    page reads this answer (`usdt_payouts_enabled`) and offers the bank alone.
 
     Off until the custody question is answered and a float exists behind it.
     Everything up to the send is built and tested; offering the option before
