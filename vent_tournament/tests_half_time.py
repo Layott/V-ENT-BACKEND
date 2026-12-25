@@ -280,6 +280,27 @@ class DisputeTests(Base):
         self.assertEqual(stage_engine.sweep_auto_confirms(self.t), 0)
         self.assertEqual(self.half(self.a, 1, 0).status_code, 200)
 
+    def test_a_match_nobody_played_takes_no_score_and_no_dispute(self):
+        self.build()
+        for status in ('walkover_p1', 'walkover_p2', 'cancelled', 'bye'):
+            type(self.m).objects.filter(pk=self.m.pk).update(status=status)
+            res = self.report(self.a, 2, 1)
+            self.assertEqual((status, res.status_code, res.json()['code']), (status, 409, 'STATE_CONFLICT'))
+            res = client_for(self.b).post('/tournament/match/%s/raise-dispute/' % self.m.pk,
+                                          {'description': 'no'}, format='json')
+            self.assertEqual((status, res.status_code, res.json()['code']), (status, 409, 'STATE_CONFLICT'))
+            self.assertEqual(self.now().status, status)
+
+    def test_twenty_a_minute_for_each_player_not_for_the_venue(self):
+        from django.core.cache import cache
+        self.build()
+        cache.clear()
+        with self.settings(AUTH_THROTTLE_ENABLED=True):
+            codes = [self.report(self.a, 2, 1).status_code for _ in range(21)]
+            self.assertEqual((codes[0], codes[19], codes[20]), (200, 200, 429))
+            self.assertEqual(self.confirm(self.b).status_code, 200)
+        cache.clear()
+
     def test_the_organiser_entering_it_settles_the_half_dispute(self):
         d = self.rejected()
         self.assertEqual(self.set_half(self.creator, [{'game': 1, 'p1': 1, 'p2': 0}]).status_code, 200)

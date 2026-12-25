@@ -15,6 +15,7 @@ from rest_framework import status
 
 from vent_auth import wallets
 from vent_auth.models import UserWallet, Transaction
+from .live import hold_live
 from .models import Event, Vendor, VendorProduct, VendorOrder, VendorOrderItem
 from .permissions import may_run_event
 from .views_tickets import _authenticate, _error, _ok, _ngn_to_coins, CODE_ALPHABET
@@ -109,6 +110,8 @@ def serialize_vendor(request, v, include_products=False, product_ratings=None):
         'logo': _abs(request, v.logo),
         'banner': _abs(request, v.banner),
         'status': v.status,
+        # Nothing is sold at an event that was called off.
+        'event_cancelled': not v.event.is_active,
         # Who bears the platform's fee on this stall, and the rule, so a cart
         # can say the number before the PIN.
         'fee_bearer': v.fee_bearer,
@@ -495,6 +498,8 @@ def quote_order(request, vendor_id):
         return _error(f'{vendor.name} is closed.', 'VENDOR_CLOSED', status.HTTP_409_CONFLICT)
     if not vendor.is_open:
         return _error(f'{vendor.name} is not open yet.', 'VENDOR_PENDING', status.HTTP_409_CONFLICT)
+    if not vendor.event.is_active:
+        return _error('This event was cancelled.', 'EVENT_CANCELLED', status.HTTP_409_CONFLICT)
     items = request.data.get('items') or []
     if not isinstance(items, list) or not items:
         return _error('Add at least one item to your order.', 'VALIDATION_ERROR',
@@ -611,6 +616,11 @@ def create_order(request, vendor_id):
                     status.HTTP_400_BAD_REQUEST)
 
         with transaction.atomic():
+            if not hold_live(vendor.event):
+                _refuse('This event was cancelled.', 'EVENT_CANCELLED', status.HTTP_409_CONFLICT)
+            # The stall before any wallet, the order every cancel takes them
+            # in. The carry below is read and written on this row.
+            vendor = Vendor.objects.select_for_update().get(pk=vendor.pk)
             priced = []
             total_vc = 0
             for raw in items:
@@ -669,8 +679,6 @@ def create_order(request, vendor_id):
             # hardest to notice. The order is still recorded and stock still moves,
             # because a shirt off the table is a shirt off the table.
             own_stall = bool(vendor.owner_id) and vendor.owner_id == user.user_id
-            # Locked, because the carry below is read and written on the stall.
-            vendor = Vendor.objects.select_for_update().get(pk=vendor.pk)
             basket = price_basket(vendor, priced, own_stall)
             total_vc = basket['total_vc']
 
@@ -680,7 +688,10 @@ def create_order(request, vendor_id):
                 try:
                     wallets.check_pin(wallet, pin)
                 except wallets.WalletError as exc:
-                    _refuse(str(exc), exc.code, status.HTTP_400_BAD_REQUEST, exc.params)
+                    # Returned, not raised: raising rolls the block back, and
+                    # with it the count of wrong tries that locks the wallet.
+                    # Nothing else has been written yet.
+                    return _error(str(exc), exc.code, status.HTTP_400_BAD_REQUEST, exc.params)
                 if wallet.wallet_balance < total_vc:
                     # The numbers ride with the code so the cart can offer a
                     # card for exactly the shortfall. See vent_auth/pay.py.
@@ -958,9 +969,13 @@ def collect_order(request, code):
     if order.status == 'cancelled':
         return _error('That order was cancelled.', 'INVALID_ORDER', status.HTTP_409_CONFLICT)
 
-    order.status = 'collected'
-    order.collected_at = timezone.now()
-    order.save(update_fields=['status', 'collected_at'])
+    # Only if it is still what was read: a refund may have landed since.
+    now = timezone.now()
+    if not VendorOrder.objects.filter(pk=order.pk, status=order.status).update(
+            status='collected', collected_at=now):
+        return _error('That order has just changed. Look it up again.', 'ORDER_CHANGED',
+                      status.HTTP_409_CONFLICT)
+    order.status, order.collected_at = 'collected', now
 
     return _ok({'order': serialize_order(request, order)}, f'Order {order.code} collected.')
 

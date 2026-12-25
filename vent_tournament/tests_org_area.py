@@ -660,3 +660,20 @@ class OneQuestionPerRequestTests(Fixture):
         member_table = OrgMember._meta.db_table
         asked = [q for q in seen.captured_queries if member_table in q['sql']]
         self.assertLessEqual(len(asked), 1, len(asked))
+
+
+class DisputeNoticeTests(Fixture):
+    """A dispute used to tell the creator alone, whoever was running the desk."""
+
+    def test_everybody_who_can_rule_is_told_and_nobody_else(self):
+        scorer, _ = a_user('oa_scorer')
+        caster, _ = a_user('oa_caster')
+        TournamentStaff.objects.create(tournament=self.tournament, user=scorer, permissions=['report'])
+        TournamentStaff.objects.create(tournament=self.tournament, user=caster, permissions=['caster'])
+        told = access.people_who_record(self.tournament)
+        self.assertEqual(told, {u.user_id for u in (
+            self.creator, self.holder, self.org_admin, self.org_owner, scorer)})
+        for who in (self.creator, self.holder, self.org_admin, self.org_owner, scorer):
+            self.assertTrue(access.may_record_results(who, self.tournament))
+        for who in (self.member, self.other_area, caster, self.stranger):
+            self.assertFalse(access.may_record_results(who, self.tournament))

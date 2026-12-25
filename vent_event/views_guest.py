@@ -30,6 +30,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from . import availability, checkout
+from .live import hold_live
 from .models import AbandonedCheckout, Event, Ticket, TicketTier
 from vent_auth.errors import gateway_down, gateway_refused
 from vent_auth import inputs
@@ -435,8 +436,10 @@ def guest_buy(request, event_id):
             # kind two people can take in the same second with no gateway in
             # between, and the check above was made before the lock. Locking
             # the event first and the type second, as buy_ticket does.
-            from .models import Event as _Event, TicketTier as _Tier
-            _Event.objects.select_for_update().filter(pk=event.pk).first()
+            from .models import TicketTier as _Tier
+            if not hold_live(event):
+                return _err('This event was cancelled.', 'EVENT_CANCELLED',
+                            status.HTTP_409_CONFLICT)
             tier = _Tier.objects.select_for_update().get(pk=tier.pk)
             err = _room_or_error(event, tier, quantity)
             if err:
@@ -657,8 +660,8 @@ def _games_of(tickets):
 def fulfil_flutterwave(reference, request=None):
     """Confirm a Flutterwave ticket payment and issue the tickets, once.
 
-    Returns (code, tickets): code is 'issued', 'already', 'not_paid',
-    'not_found' or 'unreachable'. The pending checkout row is locked, so the
+    Returns (code, tickets): code is 'issued', 'already', 'cancelled',
+    'not_paid', 'not_found' or 'unreachable'. The pending checkout row is locked, so the
     browser returning and the webhook arriving together issue one set.
     """
     from django.db import transaction as _tx
@@ -671,7 +674,7 @@ def fulfil_flutterwave(reference, request=None):
         pending = AbandonedCheckout.objects.select_for_update().filter(reference=reference).first()
         existing = list(Ticket.objects.filter(payment_reference=reference))
         if existing:
-            return 'already', existing
+            return ('already' if existing[0].event.is_active else 'cancelled'), existing
         if pending is None or not pending.order:
             return 'not_found', []
         try:
@@ -685,6 +688,7 @@ def fulfil_flutterwave(reference, request=None):
         tier = TicketTier.objects.filter(pk=order.get('tier_id'), event=event).first() if event else None
         if event is None or tier is None:
             return 'not_found', []
+        live = hold_live(event)
         quantity = int(order.get('quantity') or 1)
         attendees = order.get('attendees') or [{} for _ in range(quantity)]
         while len(attendees) < quantity:
@@ -717,6 +721,9 @@ def fulfil_flutterwave(reference, request=None):
                          buyer=buyer, promo=promo, priced=priced)
         pending.converted_at = timezone.now()
         pending.save(update_fields=['converted_at'])
+    if not live:
+        _send_back(tickets)
+        return 'cancelled', tickets
     _send_them(tickets)
     from . import game_entries as _games
     _games.join_picks(tickets[0] if tickets else None, _stored_picks(order.get('games')))
@@ -752,6 +759,8 @@ def guest_verify(request):
         if code == 'not_paid':
             return _err('That payment has not gone through.', 'PAYMENT_NOT_COMPLETE',
                         status.HTTP_402_PAYMENT_REQUIRED)
+        if code == 'cancelled':
+            return _paid_for_cancelled()
         return _ok({'tickets': [_ticket_row(t) for t in tickets],
                     'already_issued': code == 'already',
                     'games': _games_of(tickets)},
@@ -764,6 +773,8 @@ def guest_verify(request):
         AbandonedCheckout.objects.filter(
             reference=reference, converted_at__isnull=True
         ).update(converted_at=timezone.now())
+        if not existing[0].event.is_active:
+            return _paid_for_cancelled()
         return _ok({'tickets': [_ticket_row(t) for t in existing],
                     'already_issued': True,
                     'games': _games_of(existing)},
@@ -817,14 +828,24 @@ def guest_verify(request):
     from . import promos as _promos
     promo = _promos.honour(event, meta.get('promo'), tier)
     priced = _ledger.quote(tier, quantity, event, channel='naira', promo=promo)
-    tickets = _issue(event, tier, quantity, email,
-                     (meta.get('answers') or {}, per_person, attendees),
-                     priced['unit_ngn'], priced['unit_vc'], reference=reference,
-                     referral=_refs_resolve(event, meta.get('ref')),
-                     buyer=_buyer(request), promo=promo, priced=priced)
-    _send_them(tickets)
-    from . import game_entries as _games
-    _games.join_picks(tickets[0] if tickets else None, _stored_picks(meta.get('games')))
+    from django.db import transaction as _tx
+    with _tx.atomic():
+        live = hold_live(event)
+        # Asked again under the lock: the page can come back twice at once.
+        existing = list(Ticket.objects.filter(payment_reference=reference))
+        tickets = existing or _issue(event, tier, quantity, email,
+                         (meta.get('answers') or {}, per_person, attendees),
+                         priced['unit_ngn'], priced['unit_vc'], reference=reference,
+                         referral=_refs_resolve(event, meta.get('ref')),
+                         buyer=_buyer(request), promo=promo, priced=priced)
+    if existing:
+        pass                            # the other request sends them
+    elif live:
+        _send_them(tickets)
+        from . import game_entries as _games
+        _games.join_picks(tickets[0] if tickets else None, _stored_picks(meta.get('games')))
+    else:
+        _send_back(tickets)
 
     # They came back. The row stops being somebody to chase and becomes a
     # number in the funnel until it is swept.
@@ -832,8 +853,10 @@ def guest_verify(request):
         reference=reference, converted_at__isnull=True
     ).update(converted_at=timezone.now())
 
+    if not live:
+        return _paid_for_cancelled()
     return _ok({'tickets': [_ticket_row(t) for t in tickets],
-                'already_issued': False,
+                'already_issued': bool(existing),
                 'games': _games_of(tickets)},
                'Paid. Your tickets are on their way to %s.' % email,
                status.HTTP_201_CREATED)
@@ -867,6 +890,20 @@ def guest_lookup(request):
 
     from .views_tickets import serialize_ticket
     return _ok({'ticket': serialize_ticket(ticket)}, 'Your ticket')
+
+
+def _send_back(tickets):
+    """The card was charged after the event was cancelled. The tickets are
+    issued so the payment has a record, and refunded at once; one the gateway
+    refuses waits for the admin's retry like any other."""
+    from . import refunds
+    for ticket in tickets:
+        refunds.refund_ticket(ticket, 'Event cancelled before the payment arrived')
+
+
+def _paid_for_cancelled():
+    return _err('This event was cancelled. What you paid is on its way back to you.',
+                'PAID_EVENT_CANCELLED', status.HTTP_409_CONFLICT)
 
 
 def _send_them(tickets):

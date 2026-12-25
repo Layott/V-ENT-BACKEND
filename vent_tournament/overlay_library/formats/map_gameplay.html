@@ -45,7 +45,7 @@ img:not([src]){display:none}
 .vent-out .s{animation:gone .45s ease-in both}
 
 
-.hole{position:absolute;pointer-events:none}.tile.has .ph{visibility:hidden}.tile:not(.has) img{visibility:hidden}.t,.h{min-width:0;max-width:100%}.fig,.sc,.num,.res{overflow-wrap:normal;white-space:nowrap}
+.hole{position:absolute}.tile.has .ph{visibility:hidden}.tile:not(.has) img{visibility:hidden}.t,.h{min-width:0;max-width:100%}.fig,.sc,.num,.res{overflow-wrap:normal;white-space:nowrap}
 .pen{clip-path:polygon(0 0,calc(100% - 26px) 0,100% 50%,calc(100% - 26px) 100%,0 100%);background:var(--pri);color:var(--onp)}.blk{background:var(--sec);color:var(--ink)}
 .crest{left:115px;top:60px;width:891px;height:300px;display:flex;align-items:center;gap:30px}
 .tile.lg{width:150px;height:150px;flex:none;position:relative}
@@ -61,7 +61,7 @@ img:not([src]){display:none}
 </head>
 <body>
 <div class="s">
-<svg class="bg" viewBox="0 0 1920 1080"><path class="fill-g" fill-rule="evenodd" d="M0 0H1920V1080H0ZM115 378H1006V880H115ZM1076 151H1837V875H1076Z"/></svg><div class="hole" style="left:115px;top:378px;width:891px;height:502px"></div><div class="hole" style="left:1076px;top:151px;width:761px;height:724px"></div><div class="a crest lf"><div class="tile logo lg"><img data-vent-src="tournament.logo" alt=""></div><div class="w"><div class="h t" data-vent="tournament.title">Saturday Squad Open</div><div class="t r" data-vent="match.round_label">Grand final</div></div></div><div class="a up d2" style="left:115px;top:894px;display:flex"><div class="cap pen h">Game</div></div><div data-vent-yours-group><div class="a up d3" data-plate="map" style="left:1076px;top:889px;display:flex;gap:12px;align-items:flex-start"><div class="cap pen h">Map</div><div class="mapn h" data-box><div class="t" data-value="map" data-vent-yours>Map name</div></div></div></div>
+<svg class="bg" viewBox="0 0 1920 1080"><mask id="cuts" maskUnits="userSpaceOnUse" x="0" y="0" width="1920" height="1080"><rect width="1920" height="1080" fill="#fff"/><path data-vent-cut="window-left" fill="#000" d="M115 378H1006V880H115Z"/><path data-vent-cut="window-right" fill="#000" d="M1076 151H1837V875H1076Z"/></mask><g mask="url(#cuts)"><path class="fill-g" d="M0 0H1920V1080H0Z"/></g></svg><div id="window-left" class="hole" style="left:115px;top:378px;width:891px;height:502px"></div><div id="window-right" class="hole" style="left:1076px;top:151px;width:761px;height:724px"></div><div class="a crest lf"><div class="tile logo lg"><img data-vent-src="tournament.logo" alt=""></div><div class="w"><div class="h t" data-vent="tournament.title">Saturday Squad Open</div><div class="t r" data-vent="match.round_label">Grand final</div></div></div><div class="a up d2" style="left:115px;top:894px;display:flex"><div class="cap pen h">Game</div></div><div data-vent-yours-group><div class="a up d3" data-plate="map" style="left:1076px;top:889px;display:flex;gap:12px;align-items:flex-start"><div class="cap pen h">Map</div><div class="mapn h" data-box><div class="t" data-value="map" data-vent-yours>Map name</div></div></div></div>
 </div>
 <script>
 

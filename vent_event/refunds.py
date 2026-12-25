@@ -38,12 +38,33 @@ from django.utils import timezone
 from vent_auth import paystack
 from vent_auth.models import Transaction, UserWallet
 
-from . import ledger
+from . import ledger, shop
 from .models import Ticket, TicketTier, TicketTransfer
 
 logger = logging.getLogger(__name__)
 
 LIVE = ('valid', 'checked_in')
+
+# While a card refund is with the gateway its ticket says so, or two people
+# pressing at once would each ask for the money. A mark older than this was
+# left by a request that died.
+SENDING = 'sending:'
+SENDING_FOR = 600
+
+
+def _claim(ticket):
+    """Mark this ticket's card refund as being sent. None when it is settled
+    or somebody else is sending it."""
+    now = int(timezone.now().timestamp())
+    with transaction.atomic():
+        row = Ticket.objects.select_for_update().get(pk=ticket.pk)
+        held = row.refund_reference or ''
+        if row.status not in LIVE or (
+                held.startswith(SENDING) and now - int(held[len(SENDING):]) < SENDING_FOR):
+            return None
+        row.refund_reference = '%s%d' % (SENDING, now)
+        row.save(update_fields=['refund_reference'])
+        return row.refund_reference
 
 
 def paid_for(ticket):
@@ -137,9 +158,13 @@ def refund_ticket(ticket, reason, *, by=None):
         # Flutterwave and can only be refunded there.
         from vent_auth import flutterwave
         gateway = flutterwave if flutterwave.owns(ticket.payment_reference) else paystack
+        claim = _claim(ticket)
+        if claim is None:
+            return out
         try:
             data = gateway.refund(ticket.payment_reference, naira)
         except (gateway.Unreachable, gateway.Refused) as exc:
+            Ticket.objects.filter(pk=ticket.pk, refund_reference=claim).update(refund_reference='')
             out['outcome'] = 'card_failed'
             # The gateway's words are logged below; the console shows ours.
             out['error'] = 'The card gateway did not accept the refund. It can be tried again.'
@@ -176,11 +201,15 @@ def refund_ticket(ticket, reason, *, by=None):
 
 
 def refund_event(event, reason, *, by=None):
-    """Refund every live ticket on an event. Returns a summary:
+    """Refund every live ticket on an event (its game fees come with it) and
+    every stall order nobody can collect any more. Returns a summary:
 
         {'refunded': n, 'wallet': n, 'card': n, 'free': n, 'card_failed': n,
          'no_way_back': n, 'coins': total, 'ngn': str(total),
-         'failed': [{'code', 'error'}, ...], 'outcomes': [...]}
+         'failed': [{'code', 'error'}, ...], 'outcomes': [...],
+         'orders': n, 'orders_coins': total,
+         'orders_short': [order code, ...],
+         'pitches': n, 'pitches_coins': total, 'pitches_short': coins}
 
     Safe to run again: a ticket already refunded is skipped, so the retry
     door after a gateway refusal asks only about what is still live.
@@ -201,10 +230,28 @@ def refund_event(event, reason, *, by=None):
         elif out['outcome'] == 'card_failed':
             summary['failed'].append({'code': out['code'], 'error': out['error']})
     summary['ngn'] = str(summary['ngn'])
+    # Orders to collect at a stall. Until 25 December 2026 they stayed paid.
+    # (A game's fee comes back with its ticket: game_entries, on the refund.)
+    orders = shop.refund_event_orders(event)
+    summary['orders'], summary['orders_coins'] = orders['orders'], orders['coins']
+    summary['orders_short'] = orders['short']
+    # After the orders: a stall is closed when its pitch is paid back.
+    summary.update(shop.refund_event_pitches(event))
     return summary
 
 
+def owed(event):
+    """What the retry door has left on a cancelled event. Counted apart: a
+    ticket waits on the card network, an order on the stall's wallet and a
+    pitch on the organiser's."""
+    return {'tickets': tickets_owed(event), 'orders': shop.orders_owed(event).count(),
+            'pitches': shop.pitches_owed(event).count()}
+
+
 def still_owed(event):
-    """Live paid tickets on a cancelled event: what the retry door has left."""
+    return sum(owed(event).values())
+
+
+def tickets_owed(event):
     return (Ticket.objects.filter(event=event, status__in=LIVE)
             .filter(price_vc__gt=0) | Ticket.objects.filter(event=event, status__in=LIVE, price_ngn__gt=0)).distinct().count()

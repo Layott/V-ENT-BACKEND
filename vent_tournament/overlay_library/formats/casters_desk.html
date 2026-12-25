@@ -68,8 +68,8 @@ img:not([src]){display:none}
 </head>
 <body>
 <div class="s">
-<svg class="bg" viewBox="0 0 1920 1080"><path class="fill-g" fill-rule="evenodd" d="M0 0 H1920 V1080 H0 Z M96 210 V670 H916 V210 Z M1004 210 V670 H1824 V210 Z"/><rect class="fill-deep" x="0" y="890" width="1920" height="190"/></svg>
-<div class="a hole" style="left:96px;top:210px;width:820px;height:460px"></div><div class="a hole" style="left:1004px;top:210px;width:820px;height:460px"></div>
+<svg class="bg" viewBox="0 0 1920 1080"><mask id="cuts" maskUnits="userSpaceOnUse" x="0" y="0" width="1920" height="1080"><rect width="1920" height="1080" fill="#fff"/><path data-vent-cut="window-left" fill="#000" d="M96 210 V670 H916 V210 Z"/><path data-vent-cut="window-right" fill="#000" d="M1004 210 V670 H1824 V210 Z"/></mask><g mask="url(#cuts)"><path class="fill-g" d="M0 0 H1920 V1080 H0 Z"/><rect class="fill-deep" x="0" y="890" width="1920" height="190"/></g></svg>
+<div id="window-left" class="a hole" style="left:96px;top:210px;width:820px;height:460px"></div><div id="window-right" class="a hole" style="left:1004px;top:210px;width:820px;height:460px"></div>
 <div class="a in ctr" style="left:260px;top:40px;width:1400px"><div class="h " data-fit="1" data-vent="tournament.title" style="font-size:max(26px,calc(56px*var(--k,1)));">Naija Weekly Cup</div></div>
 <div class="a in d1 ctr" style="left:460px;top:142px;width:1000px" data-vent-show="match.round_label"><div class="w ac" data-fit="1" data-vent="match.round_label" style="font-size:max(26px,calc(32px*var(--k,1)));">Semi-final</div></div>
 <div class="a in d2 ctr" data-vent-yours-group style="left:96px;top:692px;width:820px">

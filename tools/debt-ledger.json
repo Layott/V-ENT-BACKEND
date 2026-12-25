@@ -659,6 +659,11 @@
     "first_seen": "2026-12-25",
     "since": "2026-12-25"
   },
+  "promises self-test": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
+  },
   "prose": {
     "count": 0,
     "first_seen": "2026-09-07",
@@ -753,6 +758,16 @@
     "count": 0,
     "first_seen": "2026-09-17",
     "since": "2026-09-17"
+  },
+  "selling doors": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
+  },
+  "selling doors self-test": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
   },
   "seo": {
     "count": 0,

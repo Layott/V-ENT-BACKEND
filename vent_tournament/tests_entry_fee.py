@@ -127,11 +127,48 @@ class EntryLedgerTests(TestCase):
         res = self._decide(reg, 'accept')
         self.assertEqual((res.status_code, res.data['code']), (409, 'ENTRY_REFUNDED'))
 
+    def test_the_page_says_the_fee_on_top_and_when_a_ticket_is_the_only_way_in(self):
+        def page():
+            return client_for(self.player).get('/tournament/view-tournament/%s/' % self.t.tournament_id).json()['data']
+        self.assertEqual((page()['entry_service_fee_vc'], page()['entry_needs_ticket']), (0, False))
+        type(self.t).objects.filter(pk=self.t.pk).update(fee_bearer='player', entry_fee_price=100)
+        # 5% + 100 naira on 100,000 naira: 5,100, of which five whole coins from a wallet.
+        self.assertEqual(page()['entry_service_fee_vc'], 5)
+        from datetime import timedelta
+        from django.utils import timezone
+        from vent_event.models import Event, EventTournamentLink
+        start = timezone.now() + timedelta(days=3)
+        event = Event.objects.create(name='Door Pass Day', creator=self.org, event_type='physical', desc='x',
+                                     entry_fee=0, capacity=10, start_date=start, end_date=start,
+                                     reg_start_date=start, reg_end_date=start)
+        link = EventTournamentLink.objects.create(event=event, tournament=self.t, linked_by=self.org,
+                                                  shared_ticketing=True)
+        self.assertEqual((page()['shared_ticketing'], page()['entry_needs_ticket']), (True, False))
+        link.entry_mode = EventTournamentLink.ENTRY_TICKET
+        link.save(update_fields=['entry_mode'])
+        self.assertTrue(page()['entry_needs_ticket'])
+
     def test_a_cancel_refunds_somebody_still_waiting(self):
         reg = self._waiting()
         client_for(self.org).post('/tournament/%s/cancel/' % self.t.tournament_id, {}, format='json')
         reg.refresh_from_db()
         self.assertEqual((balance(self.player), reg.status), (50, 'withdrawn'))
+
+    def test_everybody_in_is_told_what_came_back_and_why(self):
+        from vent_auth.models import Notification
+        self._waiting()
+        with self.captureOnCommitCallbacks(execute=True):
+            res = client_for(self.org).post('/tournament/%s/cancel/' % self.t.tournament_id,
+                                            {'reason': 'The hall flooded.'}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        note = Notification.objects.get(user=self.player, title__endswith='was cancelled')
+        self.assertIn('Reason: The hall flooded.', note.body)
+        self.assertIn('10 VENT COINS are back in your wallet.', note.body)
+        self.assertFalse(Notification.objects.filter(user=self.org, title__contains='cancelled').exists())
+        # pressed again: refused, nobody paid twice
+        res = client_for(self.org).post('/tournament/%s/cancel/' % self.t.tournament_id, {}, format='json')
+        self.assertEqual((res.status_code, res.json()['code']), (409, 'TOURNAMENT_CANCELLED'))
+        self.assertEqual(balance(self.player), 50)
 
     def test_a_cancel_pays_nothing_to_an_entry_that_cost_nothing(self):
         # Covered by an event ticket, a membership or a qualifier: the flag is
@@ -522,3 +559,24 @@ class KeepFeeCanBecomeRefundTests(NoShowKeepsTheFeeTests):
         self.assertEqual(res.status_code, 200, res.content[:300])
         self.t.refresh_from_db()
         self.assertTrue(self.t.options['refund_no_shows'])
+
+
+class EntryWhileCancellingTests(TestCase):
+    def test_an_entry_that_races_a_cancel_is_refused_and_costs_nothing(self):
+        """The door read the status, then opened its transaction: an entry in
+        between was charged after the refunds had run (25 December 2026)."""
+        from unittest.mock import patch
+        org = make_user(960)
+        t = make_tournament(org, entry_fee='Paid', entry_fee_price=10)
+        player = a_player(961, coins=50)
+
+        def cancelled_meanwhile(*args, **kwargs):
+            type(t).objects.filter(pk=t.pk).update(status='cancelled')
+            return None
+
+        with patch('vent_tournament.next_actions.registration_closed_for',
+                   side_effect=cancelled_meanwhile):
+            res = join(player, t)
+        self.assertEqual((res.status_code, res.json()['code']), (409, 'STATE_CONFLICT'))
+        self.assertEqual(balance(player), 50)
+        self.assertFalse(t.registrations.exists())

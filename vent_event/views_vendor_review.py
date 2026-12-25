@@ -17,15 +17,14 @@ stall stays pending and the message says how much is short. Closing a stall
 that has been trading refunds nothing, because it has had what it paid for.
 """
 from django.db import transaction
-from django.db.models import F
 from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from vent_auth.models import Transaction, UserWallet
 from vent_auth.views_notifications import create_notification
 
-from .models import VendorSlot, VendorSlotPurchase
+from . import shop
+from .models import VendorSlotPurchase
 from .views_promos import _actor_for_event, event_by_ref
 from .views_tickets import _error, _ok
 from .views_vendors import _vendor_by_ref, serialize_vendor
@@ -117,52 +116,18 @@ def decide_stall(request, event_id, vendor_id):
             if decision == 'reopen' and VendorSlotPurchase.objects.filter(
                     vendor=stall, refunded_at__isnull=False).exists():
                 # The coins went back. Reopening would give the pitch away.
-                return _error('This stall was turned down and refunded. They can '
-                              'buy a pitch again if they want one.',
+                return _error('The pitch for this stall was refunded. They can '
+                              'buy one again if they want it.',
                               'STALL_REFUNDED', status.HTTP_409_CONFLICT)
 
             if decision == 'reject':
                 purchase = (VendorSlotPurchase.objects.select_for_update()
                             .filter(vendor=stall).select_related('slot').first())
-                if purchase is not None and purchase.price_vc > 0:
-                    refund = purchase.price_vc
-                    payer = None
-                    if event.creator_id and event.creator_id != purchase.buyer_id:
-                        payer = UserWallet.objects.select_for_update().filter(
-                            user_id=event.creator_id).first()
-                        if payer is None or payer.wallet_balance < refund:
-                            held = payer.wallet_balance if payer else 0
-                            return _error(
-                                'Rejecting refunds %s VC to %s from your wallet, and it '
-                                'holds %s VC.' % (refund, stall.owner.username if stall.owner else 'the buyer', held),
-                                'CANNOT_REFUND_STALL', status.HTTP_409_CONFLICT,
-                                extra={'needed_vc': refund, 'balance_vc': held})
-                    buyer = UserWallet.objects.select_for_update().filter(
-                        user_id=purchase.buyer_id).first()
-                    if buyer is None:
-                        return _error('The buyer has no wallet to refund into.',
-                                      'NO_WALLET', status.HTTP_409_CONFLICT)
-                    if payer is not None:
-                        payer.wallet_balance -= refund
-                        payer.save(update_fields=['wallet_balance'])
-                        Transaction.objects.create(
-                            wallet=payer, type='refund', amount=-refund,
-                            description='%s at %s refunded' % (purchase.slot.name, event.name),
-                            status='completed')
-                    buyer.wallet_balance += refund
-                    buyer.save(update_fields=['wallet_balance'])
-                    Transaction.objects.create(
-                        wallet=buyer, type='refund', amount=refund,
-                        description='%s at %s refunded' % (purchase.slot.name, event.name),
-                        status='completed')
-                    refunded_vc = refund
                 if purchase is not None:
-                    # The pitch goes back on the shelf: it was never used.
-                    VendorSlot.objects.filter(id=purchase.slot_id, sold__gt=0).update(
-                        sold=F('sold') - 1)
-                    from django.utils import timezone as _tz
-                    purchase.refunded_at = _tz.now()
-                    purchase.save(update_fields=['refunded_at'])
+                    refunded_vc, refused = shop.refund_pitch(purchase, event)
+                    if refused is not None:
+                        code, message, extra = refused
+                        return _error(message, code, status.HTTP_409_CONFLICT, extra=extra)
 
             stall.status = lands_on
             fields.append('status')

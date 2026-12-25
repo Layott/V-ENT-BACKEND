@@ -70,6 +70,21 @@ def too_many(request, name, per_minute, *, extra=''):
     return used > max(1, per_minute)
 
 
+def over_limit(request, name, per_minute, *, extra=''):
+    """The 429 for a caller past this minute's allowance, else None. For a door
+    that counts by person (`extra`): a venue's players share one address."""
+    if not getattr(settings, 'AUTH_THROTTLE_ENABLED', True) \
+            or not too_many(request, name, per_minute, extra=extra):
+        return None
+    security_log.refused('rate_limited', request, door=name)
+    return Response(
+        {'status': 'error', 'code': 'TOO_MANY_ATTEMPTS',
+         'message': 'Too many attempts. Wait a minute and try again.',
+         'retry_after_seconds': 60},
+        status=status.HTTP_429_TOO_MANY_REQUESTS,
+        headers={'Retry-After': '60'})
+
+
 def limited(name, per_minute):
     """Refuse the caller's (per_minute + 1)th request in a minute with 429.
 
@@ -91,15 +106,7 @@ def limited(name, per_minute):
     def decorate(view):
         @functools.wraps(view)
         def guarded(request, *args, **kwargs):
-            if getattr(settings, 'AUTH_THROTTLE_ENABLED', True) \
-                    and too_many(request, name, per_minute):
-                security_log.refused('rate_limited', request, door=name)
-                return Response(
-                    {'status': 'error', 'code': 'TOO_MANY_ATTEMPTS',
-                     'message': 'Too many attempts. Wait a minute and try again.',
-                     'retry_after_seconds': 60},
-                    status=status.HTTP_429_TOO_MANY_REQUESTS,
-                    headers={'Retry-After': '60'})
-            return view(request, *args, **kwargs)
+            refused = over_limit(request, name, per_minute)
+            return refused if refused is not None else view(request, *args, **kwargs)
         return guarded
     return decorate

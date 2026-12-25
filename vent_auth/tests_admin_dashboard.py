@@ -251,6 +251,23 @@ class UserManagementTests(ConsoleBase):
 # Reports and content
 # ---------------------------------------------------------------------------
 
+class TournamentListTests(ConsoleBase):
+    """"Newest" sorted by the start date, and the start was shown as "Created"."""
+
+    def test_newest_is_the_last_one_made_and_the_date_is_the_start(self):
+        from vent_tournament.models import Tournament
+        now = timezone.now()
+        for title, days in (('Made first', 30), ('Made last', 2)):
+            Tournament.objects.create(
+                tournament_title=title, tournament_game=self.game, tournament_creator=self.member,
+                start_date_and_time=now + timezone.timedelta(days=days),
+                end_date_and_time=now + timezone.timedelta(days=days + 1), is_draft=False)
+        rows = self.get('/auth/admin/tournaments/').json()['data']['results']
+        self.assertEqual([r['name'] for r in rows], ['Made last', 'Made first'])
+        self.assertIn('start_date', rows[0])
+        self.assertNotIn('created_at', rows[0])
+
+
 class ReportQueueTests(ConsoleBase):
     def setUp(self):
         super().setUp()
@@ -802,6 +819,23 @@ class TournamentConsoleTests(ConsoleBase):
                            status='cancelled')
         titles = [row['name'] for row in listing.json()['data']['results']]
         self.assertIn(self.tournament.tournament_title, titles)
+
+    def test_an_admin_cancel_tells_people_and_leaves_ended_entries_alone(self):
+        from vent_tournament.models import TournamentRegistration
+        gone, _ = a_user('ad_gone')
+        ended = TournamentRegistration.objects.create(
+            tournament=self.tournament, user=gone, status='disqualified', entry_fee_paid=False)
+        url = '/auth/admin/tournaments/%s/cancel/' % self.tournament.tournament_id
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.post(url, {'reason': 'venue fell through'}, self.as_super).status_code, 200)
+        ended.refresh_from_db()
+        self.assertEqual(ended.status, 'disqualified')
+        for who in (self.player, self.tournament.tournament_creator):
+            self.assertIn('venue fell through',
+                          Notification.objects.get(user=who, title__contains='was cancelled').body)
+        self.assertFalse(Notification.objects.filter(user=gone).exists())
+        res = self.post(url, {}, self.as_super)
+        self.assertEqual((res.status_code, res.json()['code']), (409, 'TOURNAMENT_CANCELLED'))
 
     def test_a_cancelled_tournament_is_not_reported_as_completed(self):
         self.tournament.status = 'cancelled'

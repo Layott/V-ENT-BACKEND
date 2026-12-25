@@ -315,7 +315,7 @@ PAIRS = [
         'happen." A tournament cancel refunded entry fees for weeks while an '
         'event had no organiser cancel at all and the admin cancel refunded nobody.',
         'event', (BACKEND, 'vent_event/views_delete.py', r'def cancel_event[\s\S]*refund_event'),
-        'tournament', (BACKEND, 'vent_tournament/views_bracket.py', r'def cancel_tournament[\s\S]*refund_entry\('),
+        'tournament', (BACKEND, 'vent_tournament/services/cancel.py', r'def cancel\([\s\S]*refund_entry\('),
     ),
 
     # P8, approved sites (design 14c): an event's tickets and a tournament's

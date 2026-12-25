@@ -955,9 +955,8 @@ def edit_event(request, event_id):
             return _error('Virtual link is required for virtual and hybrid events.',
                           'LINK_REQUIRED', status.HTTP_400_BAD_REQUEST)
 
-    if 'is_active' in data:
-        event.is_active = str(data.get('is_active')).lower() in ('1', 'true', 'yes')
-        updated.append('is_active')
+    # Not `is_active`: calling an event off refunds people and bringing it back
+    # does not, so each has its own door (views_delete.py).
     if 'min_age' in data:
         event.min_age = _min_age_from(data.get('min_age'))
         updated.append('min_age')

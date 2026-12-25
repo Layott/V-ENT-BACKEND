@@ -560,6 +560,7 @@ def my_order_status(request, vendor_id, code):
             # stayed sold. The buyer gets back everything they paid; the stall
             # gives back the coins it was paid for this order, and its carry
             # loses the rest; the stock goes back on the table.
+            stall = Vendor.objects.select_for_update().get(pk=stall.pk)
             refused = _refund_cancelled(order, stall)
             if refused is not None:
                 return refused

@@ -1,6 +1,9 @@
 """The library of ready overlays (inbox 725 to 727): one list, and every format
 on it held to the same rules, so a file added later is held by them too."""
+import os
 import re
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -148,6 +151,42 @@ class CatalogueTests(TestCase):
             rows = [dict(catalogue.ROWS[0], key='missing', built=False)]
             found = catalogue.problems(folder=folder, rows=rows)
         self.assertEqual(sorted(found), ['file without a row: orphan', 'row without a file: missing'])
+
+
+class SizeTests(TestCase):
+    """Every word on every page can be sized in the studio. Read in a real
+    browser by `tools/check-overlay-library-sizes.mjs`; skipped, and said so,
+    where there is no node, Chrome or frontend to read it with."""
+
+    def run_check(self, *args, tool='check-overlay-library-sizes.mjs'):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('no node here')
+        root = Path(__file__).resolve().parent.parent
+        done = subprocess.run([node, str(root / 'tools' / tool), *args],
+                              capture_output=True, text=True, encoding='utf-8', timeout=900,
+                              env=dict(os.environ))
+        if done.returncode == 3:
+            self.skipTest(done.stdout.strip())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_every_word_takes_a_size(self):
+        self.run_check()
+
+    def test_the_check_catches_a_word_that_takes_none(self):
+        self.run_check('--self-test')
+
+    def test_a_stretched_wired_picture_is_reported_to_the_editor(self):
+        self.run_check(tool='check-picture-stretch.mjs')
+
+    def test_the_video_window_follows_its_box(self):
+        self.run_check(tool='check-overlay-video-window.mjs')
+
+    def test_the_picture_check_catches_an_unmeasured_picture(self):
+        self.run_check('--self-test', tool='check-picture-stretch.mjs')
+
+    def test_the_window_check_catches_a_cut_left_behind(self):
+        self.run_check('--self-test', tool='check-overlay-video-window.mjs')
 
 
 class GameKindTests(TestCase):

@@ -228,6 +228,22 @@ def may_record_results(user, tournament):
     return may(user, tournament, 'report')
 
 
+def people_who_record(tournament):
+    """Ids of everybody to tell when a result needs a ruling: the organiser,
+    the organisation's tournaments people and helpers holding `report`. The
+    same people `may_record_results` lets in, without V-ENT's own admins."""
+    ids = {tournament.tournament_creator_id}
+    org = tournament.tournament_organization
+    if org is not None:
+        ids.add(org.org_owner_id)
+        ids.update(row.user_id for row in OrgMember.objects.filter(org=org)
+                   if row.may_run(OrgMember.SCOPE_TOURNAMENTS))
+    ids.update(row.user_id for row in tournament.staff.all()
+               if 'report' in (row.permissions or []))
+    ids.discard(None)
+    return ids
+
+
 def match_for(match_id, user, matches):
     """The match when `user` plays in it or helps run its tournament, else None.
 

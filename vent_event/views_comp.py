@@ -37,6 +37,7 @@ from rest_framework.response import Response
 from vent_auth.models import Users
 
 from . import availability
+from .live import hold_live
 from .models import Event, EventManager, Ticket, TicketTier
 from vent_auth import inputs
 
@@ -152,7 +153,9 @@ def comp_tickets(request, event_id):
         # The event row first, then the type, as buy_ticket does: the room
         # is counted across every type, so locking only this one would let a
         # sale of another type take the same last place at the same moment.
-        Event.objects.select_for_update().filter(pk=event.pk).first()
+        if not hold_live(event):
+            return _error('This event was cancelled.', 'EVENT_CANCELLED',
+                          status.HTTP_409_CONFLICT)
         locked = TicketTier.objects.select_for_update().get(pk=tier.pk)
 
         # Somebody who already holds a ticket of this type is not sent another.

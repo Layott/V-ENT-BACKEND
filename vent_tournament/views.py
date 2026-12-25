@@ -407,6 +407,10 @@ def _entry_status(tournament):
 
 
 
+# Statuses that take no more entries.
+ENTRIES_SHUT = ('live', 'completed', 'cancelled', 'registration_closed')
+
+
 @api_view(['POST'])
 def join_tournament(request):
     """Register a user or team for a tournament."""
@@ -443,7 +447,7 @@ def join_tournament(request):
             return Response({ 'code': 'TOURNAMENT_ONLY_ACCEPTS_INDIVIDUAL','status': 'error', 'message': 'This tournament only accepts individual registrations'}, status=status.HTTP_400_BAD_REQUEST)
 
         # Don't accept registrations once the bracket is live / tournament is over.
-        if tournament.status in ('live', 'completed', 'cancelled', 'registration_closed'):
+        if tournament.status in ENTRIES_SHUT:
             return Response({'status': 'error', 'code': 'STATE_CONFLICT',
                              'message': 'Registration is closed for this tournament'},
                             status=status.HTTP_409_CONFLICT)
@@ -685,6 +689,13 @@ def join_tournament(request):
                 return Response(exc.body(), status=status.HTTP_403_FORBIDDEN)
 
         with db_transaction.atomic():
+            # Asked again on the locked row: a cancel refunds the entries it
+            # finds, so one that slipped in after it was charged for nothing.
+            held = Tournament.objects.select_for_update().get(pk=tournament.pk)
+            if held.status in ENTRIES_SHUT:
+                return Response({'status': 'error', 'code': 'STATE_CONFLICT',
+                                 'message': 'Registration is closed for this tournament'},
+                                status=status.HTTP_409_CONFLICT)
             # The invite is spent inside the same transaction that creates the
             # registration. Spending it first would burn a code on a
             # registration that then failed; spending it after would let two
@@ -1986,7 +1997,9 @@ def view_tournament(request, tournament_id):
         # Tournaments can run inside an event. When they do, the page carries the
         # event's branding back, and with shared ticketing the viewer's ticket
         # pays their entry fee.
-        from vent_event.views_linking import entry_is_covered, event_brand, _viewer
+        from vent_event.ledger import quote_entry
+        from vent_event.views_linking import (entry_is_covered, entry_requires_ticket,
+                                              event_brand, _viewer)
         viewer = _viewer(request)
 
         # The organiser's game settings (B5): what players see, or every one
@@ -2054,6 +2067,10 @@ def view_tournament(request, tournament_id):
             data["event"] = None
             data["shared_ticketing"] = False
         data["entry_covered_by_ticket"] = covered
+        # A ticket is the only way in, and what a player pays on top when the
+        # organiser put the service fee on them: both said before Register.
+        data["entry_needs_ticket"] = entry_requires_ticket(tournament)[0]
+        data["entry_service_fee_vc"] = quote_entry(tournament)["buyer_fee_vc"]
 
         return Response({"status": "success", "data": data}, status=status.HTTP_200_OK)
 

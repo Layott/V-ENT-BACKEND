@@ -5,6 +5,7 @@ scoring (report/confirm), disputes, prize distribution, and organizer cancel.
 Auth: Bearer `login_session_token` (16-char), 120-minute expiry - same pattern as
 the rest of vent_tournament. Envelope: {status, data, message[, code]}.
 """
+import logging
 from datetime import timedelta
 from vent_auth.views_helpers import session_timeout_minutes
 
@@ -18,13 +19,14 @@ from rest_framework.response import Response
 from .models import (
     Tournament, TournamentRegistration, BracketMatch, TournamentDispute, MatchScore,
 )
-from . import bracket_edit, formats, results
+from . import bracket_edit, formats, results, stage_engine
 from . import match_shape
-from .access import match_for
+from .access import match_for, people_who_record
 from .services import bracket as bracket_service
+from .services import cancel as cancel_service
 from .services import prizes as prize_service
-from .services import wallet as wallet_service
 from vent_auth.models import Users
+from vent_auth.throttle import over_limit
 
 from . import lookup
 from vent_auth.text import count as _count
@@ -37,6 +39,9 @@ SESSION_TIMEOUT = timedelta(minutes=session_timeout_minutes())
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+logger = logging.getLogger(__name__)
+
 
 def _ok(data=None, message='', code=None, http_status=http.HTTP_200_OK):
     body = {'status': 'success', 'data': data if data is not None else {}, 'message': message}
@@ -84,21 +89,27 @@ def _participant_brief(reg):
 
 
 def _notify_dispute_raised(tournament, match):
-    """Fire-and-forget: tell the tournament organizer a dispute was opened.
+    """Tell everybody who can rule on it that a dispute was opened.
     Never breaks the dispute flow if the notification insert fails."""
     try:
         from vent_auth.views_notifications import create_notification
-        create_notification(
-            tournament.tournament_creator_id, 'dispute',
-            f'New dispute on {tournament.tournament_title}',
-            # The match in the organiser's own console, which they can open;
-            # the admin queue is V-ENT's.
-            link='/tournaments/%s/manage?tab=match-control&match=%s' % (
-                tournament.slug or tournament.tournament_id, match.id),
-            metadata={'tournament_id': tournament.tournament_id, 'match_id': match.id},
-        )
+        for person in sorted(people_who_record(tournament)):
+            create_notification(
+                person, 'dispute',
+                f'New dispute on {tournament.tournament_title}',
+                # The match in the organiser's own console, which they can
+                # open; the admin queue is V-ENT's.
+                link='/tournaments/%s/manage?tab=match-control&match=%s' % (
+                    tournament.slug or tournament.tournament_id, match.id),
+                metadata={'tournament_id': tournament.tournament_id, 'match_id': match.id},
+            )
     except Exception:
-        pass
+        logger.warning('dispute notices not sent for match %s', match.id, exc_info=True)
+
+
+def _over_limit(request, user):
+    """Reports, answers and disputes: 20 a minute for each player."""
+    return over_limit(request, 'match-result', 20, extra=user.user_id)
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +261,9 @@ def report_match_score(request, match_id):
     user, err = _authenticate(request)
     if err:
         return err
+    refused = _over_limit(request, user)
+    if refused is not None:
+        return refused
 
     match = match_for(match_id, user, BracketMatch.objects.select_related('tournament', 'participant_1', 'participant_2'))
     if match is None:
@@ -272,7 +286,7 @@ def report_match_score(request, match_id):
     if period == 'half':
         return _report_half(request, user, match)
 
-    if match.status in ('completed', 'bye'):
+    if match.status in stage_engine.TERMINAL:
         return _err('This match is already finished', 'STATE_CONFLICT', http.HTTP_409_CONFLICT)
     if match.status == 'disputed':
         return _err('This match is under dispute', 'STATE_CONFLICT', http.HTTP_409_CONFLICT)
@@ -313,6 +327,9 @@ def report_match_score(request, match_id):
 
     with transaction.atomic():
         locked = BracketMatch.objects.select_for_update().get(pk=match.pk)
+        if locked.status in stage_engine.TERMINAL + ('disputed',):
+            return _err('This match changed while you were sending. Look at it again.',
+                        'STATE_CONFLICT', http.HTTP_409_CONFLICT)
         # Supersede any of this reporter's earlier unconfirmed submissions.
         submission = MatchScore.objects.create(
             match=locked, submitted_by=user,
@@ -420,6 +437,9 @@ def confirm_match_score(request, match_id):
     user, err = _authenticate(request)
     if err:
         return err
+    refused = _over_limit(request, user)
+    if refused is not None:
+        return refused
 
     match = match_for(match_id, user, BracketMatch.objects.select_related('tournament', 'participant_1', 'participant_2'))
     if match is None:
@@ -508,6 +528,9 @@ def raise_dispute(request, match_id):
     user, err = _authenticate(request)
     if err:
         return err
+    refused = _over_limit(request, user)
+    if refused is not None:
+        return refused
 
     match = match_for(match_id, user, BracketMatch.objects.select_related('tournament'))
     if match is None:
@@ -518,8 +541,8 @@ def raise_dispute(request, match_id):
     if slot is None:
         return _err('You are not a participant in this match', 'FORBIDDEN', http.HTTP_403_FORBIDDEN)
 
-    if match.status == 'bye':
-        return _err('A walkover match cannot be disputed', 'STATE_CONFLICT', http.HTTP_409_CONFLICT)
+    if match.status in stage_engine.TERMINAL and match.status != 'completed':
+        return _err('A match nobody played cannot be disputed', 'STATE_CONFLICT', http.HTTP_409_CONFLICT)
     # The window the organiser chose (`dispute_window_minutes`, 24 hours by
     # default). It was hard-coded to 24 hours while the wizard saved a number
     # nobody could see; the CEO settled it on 27 September 2026: 24 hours by
@@ -784,36 +807,12 @@ def cancel_tournament(request, tournament_id):
         return _err('Tournament not found', 'NOT_FOUND', http.HTTP_404_NOT_FOUND)
     if tournament.tournament_creator_id != user.user_id:
         return _err('Only the organizer can cancel this tournament', 'FORBIDDEN', http.HTTP_403_FORBIDDEN)
-    refusal = bracket_edit.cancel_refusal(tournament)
-    if refusal:
-        return _err(bracket_edit.SENTENCES[refusal], refusal, http.HTTP_409_CONFLICT)
-
     reason = inputs.read_text(request.data, 'reason', max_length=inputs.LONGEST_TEXT)[:500]
-    entry_fee_coins = int(tournament.entry_fee_price) if tournament.entry_fee == 'Paid' else 0
-
-    refunded_count = 0
-    total_refunded = 0
-    with transaction.atomic():
-        locked = Tournament.objects.select_for_update().get(pk=tournament.pk)
-        if entry_fee_coins > 0:
-            regs = list(locked.registrations
-                        .filter(status__in=('pending', 'confirmed'), entry_fee_paid=True)
-                        .select_related('user', 'team'))
-            # Lock every recipient wallet up front in PK order (deadlock avoidance).
-            locked_wallets = wallet_service.lock_wallets_for_registrations(regs)
-            for reg in regs:
-                refund = wallet_service.refund_entry(
-                    reg, locked_wallets, reason='Tournament cancelled',
-                    description=f'Refund - cancelled tournament: {locked.tournament_title}')
-                if refund:
-                    refunded_count += 1
-                    total_refunded += refund
-        # Everybody still in, the ones waiting for an answer with them.
-        locked.registrations.filter(status__in=('pending', 'confirmed')).update(status='withdrawn')
-        locked.status = 'cancelled'
-        locked.cancelled_at = timezone.now()
-        locked.cancelled_reason = reason
-        locked.save(update_fields=['status', 'cancelled_at', 'cancelled_reason'])
+    try:
+        done = cancel_service.cancel(tournament, user, reason, bracket_edit.cancel_refusal)
+    except cancel_service.CannotCancel as exc:
+        return _err(bracket_edit.SENTENCES[exc.code], exc.code, http.HTTP_409_CONFLICT)
+    refunded_count, total_refunded = done['refunded'], done['coins']
 
     return _ok({
         'tournament_id': tournament.tournament_id,

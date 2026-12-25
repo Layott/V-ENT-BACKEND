@@ -20,6 +20,7 @@ from rest_framework import status
 from vent_auth import wallets
 from vent_auth.models import Users, UserWallet, Transaction
 from . import checkout, ticket_seal
+from .live import hold_live
 from .models import Event, TicketTier, Ticket
 from vent_auth.text import count as _count
 from vent_auth import coins
@@ -548,7 +549,9 @@ def buy_ticket(request, event_id):
         # seat of room and both take it. Locking the event serialises the
         # room count the way locking the type serialises the allocation.
         # Found by reading on 12 September 2026; sqlite cannot show it.
-        Event.objects.select_for_update().filter(pk=event.pk).first()
+        if not hold_live(event):
+            return _error('This event was cancelled.', 'EVENT_CANCELLED',
+                          status.HTTP_409_CONFLICT)
         tier = TicketTier.objects.select_for_update().filter(id=tier_id, event=event).first()
         if tier is None:
             return _error('That ticket type is not available for this event.',

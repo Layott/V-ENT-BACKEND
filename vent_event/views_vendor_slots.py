@@ -36,6 +36,7 @@ from rest_framework.response import Response
 from vent_auth import wallets
 from vent_auth.models import Transaction, UserWallet
 
+from .live import hold_live
 from .models import Event, Vendor, VendorSlot, VendorSlotPurchase
 from .views_promos import _actor_for_event, event_by_ref
 from .views_tickets import _authenticate, _error, _ngn_to_coins, _ok
@@ -261,6 +262,9 @@ def buy_slot(request, event_id, slot_id):
     stall_name = (request.data.get('stall_name') or '').strip()
 
     with transaction.atomic():
+        if not hold_live(event):
+            return _error('This event was cancelled.', 'EVENT_CANCELLED',
+                          status.HTTP_409_CONFLICT)
         slot = VendorSlot.objects.select_for_update().filter(
             id=slot_id, event=event).first()
         if slot is None:
