@@ -35,7 +35,7 @@ from . import wallets
 from .decorators import ROLE_PERMISSIONS, admin_role_required
 from .models import (AdminAction, OrgMember, Organization, OrgWallet,
                      Users)
-from . import inputs
+from . import inputs, kyc
 from vent_auth import fuzzy
 from vent_auth import coins as vent_coins
 
@@ -80,7 +80,7 @@ def _row(org):
         'name': org.org_name,
         'type': org.org_type,
         'owner': org.org_owner.username if org.org_owner_id else '',
-        'verified': org.verified,
+        'verified': kyc.org_verified(org),
         'members': OrgMember.objects.filter(org=org).count(),
         'balance_vc': vent_coins.as_json(wallet.wallet_balance) if wallet else 0,
         'capabilities': org.capabilities(),
@@ -168,7 +168,7 @@ def admin_organizations(request):
     term = (request.GET.get('q') or '').strip()
     if term:
         rows = fuzzy.filter(rows, term, ['org_name', 'tag'])
-    if request.GET.get('verified') in ('1', 'true'):
+    if kyc.is_on() and request.GET.get('verified') in ('1', 'true'):
         rows = rows.filter(verified=True)
 
     rows = rows.order_by('org_name')[:200]
@@ -211,6 +211,8 @@ def admin_organization_detail(request, org_ref):
     action = str(request.data.get('action') or '').lower()
 
     if action == 'verify':
+        if not kyc.is_on():
+            return Response(kyc.OFF, status=status.HTTP_409_CONFLICT)
         org.verified = bool(request.data.get('verified', True))
         org.save(update_fields=['verified'])
         AdminAction.objects.create(

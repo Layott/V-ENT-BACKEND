@@ -1173,7 +1173,7 @@ def withdraw_initiate(request):
     if amount <= 0:
         return Response({ 'code': 'AMOUNT_MUST_POSITIVE','status': 'error', 'message': 'amount must be positive'}, status=status.HTTP_400_BAD_REQUEST)
 
-    if not wallet.kyc_verified:
+    if kyc_service.lacking(wallet.user):
         return Response(
             { 'code': 'KYC_VERIFICATION_REQUIRED_BEFORE','status': 'error', 'message': 'KYC verification required before withdrawing'},
             status=status.HTTP_403_FORBIDDEN,
@@ -1412,6 +1412,9 @@ def kyc_submit(request):
     wallet, err = _get_user_from_token(request)
     if err:
         return err
+    # Never take an identity document nobody is going to look at.
+    if not kyc_service.is_on():
+        return Response(kyc_service.OFF, status=status.HTTP_409_CONFLICT)
 
     user = wallet.user
     document_type = request.data.get('document_type')

@@ -13,7 +13,7 @@ Each test is written from the request the frontend actually makes, taken from
 A payload nothing sends is a passing test about nothing.
 """
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -157,6 +157,7 @@ class WithdrawTests(TestCase):
         self.assertGreaterEqual(res.status_code, 400, res.data)
         self.assertFalse(WithdrawalRequest.objects.exists())
 
+    @override_settings(VERIFICATION_ENABLED=True)
     def test_without_a_verified_identity_it_is_refused(self):
         self.wallet.kyc_verified = False
         self.wallet.save(update_fields=['kyc_verified'])

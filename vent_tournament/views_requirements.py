@@ -59,6 +59,11 @@ def _row(requirement):
     }
 
 
+def _rows(tournament):
+    """What this tournament asks for today, in order."""
+    return [_row(r) for r in tournament.entry_requirements.all() if req.in_use(r.kind)]
+
+
 def _tournament_or_none(tournament_id):
     return lookup.find(tournament_id)
 
@@ -84,7 +89,7 @@ def entry_requirements(request, tournament_id):
         return _err('No such tournament.', 'TOURNAMENT_NOT_FOUND',
                     status.HTTP_404_NOT_FOUND)
 
-    rows = [_row(r) for r in tournament.entry_requirements.all()]
+    rows = _rows(tournament)
     return _ok({
         'tournament': tournament.tournament_id,
         'requirements': rows,
@@ -157,9 +162,12 @@ def set_entry_requirements(request, tournament_id):
         row.save()
         keep.add(row.pk)
 
+    # A kind that is switched off is not listed, so its row did not come back
+    # with the rest; that is not the organiser taking it away.
+    keep.update(r.pk for r in existing.values() if not req.in_use(r.kind))
     tournament.entry_requirements.exclude(pk__in=keep).delete()
 
-    return _ok({'requirements': [_row(r) for r in tournament.entry_requirements.all()]},
+    return _ok({'requirements': _rows(tournament)},
                'Requirements saved.')
 
 
@@ -191,7 +199,7 @@ def my_entry_status(request, tournament_id):
         return _err('No such tournament.', 'TOURNAMENT_NOT_FOUND',
                     status.HTTP_404_NOT_FOUND)
 
-    rows = [_row(r) for r in tournament.entry_requirements.all()]
+    rows = _rows(tournament)
     results = req.evaluate(
         rows, user, tournament=tournament,
         submissions=_submissions_for(tournament, user))

@@ -8,7 +8,7 @@ import json
 import uuid
 from datetime import timedelta
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from django.db import transaction
 from rest_framework.test import APIClient
@@ -483,6 +483,7 @@ class CancelRefundTests(TestCase):
 # ---------------------------------------------------------------------------
 
 class RegistrationFlowTests(TestCase):
+    @override_settings(VERIFICATION_ENABLED=True)
     def test_paid_registration_requires_kyc(self):
         org = make_user(0)
         t = make_tournament(org, entry_fee='Paid', entry_fee_price=50)

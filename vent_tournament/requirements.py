@@ -42,6 +42,8 @@ Two rules that hold throughout:
 """
 from datetime import date
 
+from vent_auth import kyc
+
 
 # --------------------------------------------------------------------------
 # The kinds
@@ -162,6 +164,13 @@ PREMIUM_KINDS = frozenset(
     key for key, spec in KINDS.items() if spec.get('premium'))
 
 
+def in_use(kind):
+    """Whether this kind is asked of anybody at the moment. A verified identity
+    is not while V-ENT verifies nobody (`vent_auth.kyc.is_on`): it is not
+    offered, not listed and not checked. A saved one stays on the tournament."""
+    return kind != 'verified_identity' or kyc.is_on()
+
+
 def kind_catalogue():
     """Everything an organiser can add, for the wizard."""
     return [
@@ -181,7 +190,7 @@ def kind_catalogue():
             # better when the reason is a plan instead of an account.
             'premium': bool(spec.get('premium')),
         }
-        for key, spec in KINDS.items()
+        for key, spec in KINDS.items() if in_use(key)
     ]
 
 
@@ -339,8 +348,7 @@ def check_automatic(requirement, user, *, tournament=None, team=None):
                 'code': 'verified_email', 'params': {}}
 
     elif kind == 'verified_identity':
-        wallet = getattr(user, 'wallet', None)
-        if not getattr(wallet, 'kyc_verified', False):
+        if kyc.lacking(user):
             return False, 'This tournament needs a verified identity.', {
                 'code': 'verified_identity', 'params': {}}
 
@@ -523,7 +531,7 @@ def evaluate(requirements, user, *, tournament=None, team=None, submissions=None
     for requirement in requirements or []:
         kind = requirement.get('kind')
         spec = KINDS.get(kind)
-        if spec is None:
+        if spec is None or not in_use(kind):
             continue
 
         common = {
@@ -666,12 +674,10 @@ def ticket_refusal(tournament, user):
 
 def identity_refusal(tournament, user):
     """The refusal when this tournament charges entry or awards a prize and the
-    person's identity has not been checked, or None (locked CEO decision,
-    26 May 2026). The join endpoint and a claim on a named slot both ask."""
-    from vent_auth.models import UserWallet
-
-    if not tournament.is_paid_entry or UserWallet.objects.filter(
-            user=user, kyc_verified=True).exists():
+    person's identity has not been checked, or None. Asked only while V-ENT
+    verifies people (CEO, 26 May 2026; switched off 25 December 2026). The join
+    endpoint and a claim on a named slot both ask."""
+    if not tournament.is_paid_entry or not kyc.lacking(user):
         return None
     return {'code': 'KYC_REQUIRED',
             'message': 'KYC verification is required to join a paid tournament'}

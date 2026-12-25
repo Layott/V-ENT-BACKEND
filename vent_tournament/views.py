@@ -589,8 +589,9 @@ def join_tournament(request):
         priced = money_ledger.quote_entry(tournament) if is_paid else None
         charge_coins = entry_fee_coins + (priced['buyer_fee_vc'] if priced else 0)
         # KYC gate applies to any tournament that charges entry OR awards a prize
-        # (locked CEO decision 2026-05-26).
-        needs_kyc = tournament.is_paid_entry
+        # (CEO, 2026-05-26), while V-ENT verifies people at all (`kyc.is_on`).
+        from vent_auth import kyc
+        needs_kyc = kyc.is_on() and tournament.is_paid_entry
         pin = inputs.read_text(request.data, 'pin', max_length=12, strip=False) or None
 
         from vent_auth.models import UserWallet

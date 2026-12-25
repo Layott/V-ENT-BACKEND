@@ -19,7 +19,7 @@ from .models import (
 )
 from . import uploads
 from vent_auth import fuzzy
-from . import inputs
+from . import inputs, kyc
 
 SESSION_TIMEOUT_MINUTES = 120
 MANAGE_ROLES = {'owner', 'admin', 'manager'}
@@ -102,7 +102,7 @@ def serialize_org(request, org, viewer=None, detail=False):
         'region': org.region or None,
         'logo': _abs(request, org.logo),
         'banner': _abs(request, org.banner),
-        'verified': org.verified,
+        'verified': kyc.org_verified(org),
         'member_count': member_count,
         'team_count': org.teams.count(),
         'tournaments_hosted': tournaments.count(),
@@ -229,7 +229,7 @@ def org_list(request):
     region = inputs.read_text(request.GET, 'region', max_length=60)
     if region and region.lower() != 'all':
         qs = qs.filter(region__iexact=region)
-    if inputs.read_bool(request.GET, 'verified'):
+    if kyc.is_on() and inputs.read_bool(request.GET, 'verified'):
         qs = qs.filter(verified=True)
 
     if search:
@@ -592,6 +592,8 @@ def org_request_verification(request, org_id):
         return _error('Organization not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
     if _role_of(org, user) != 'owner':
         return _error('Only the owner can request verification.', 'FORBIDDEN', status.HTTP_403_FORBIDDEN)
+    if not kyc.is_on():
+        return Response(kyc.OFF, status=status.HTTP_409_CONFLICT)
     if org.verified:
         return _error('This organization is already verified.', 'ALREADY_VERIFIED', status.HTTP_409_CONFLICT)
     if org.verification_requested:

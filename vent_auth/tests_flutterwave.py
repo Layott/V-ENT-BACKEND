@@ -250,6 +250,7 @@ class GuestTests(TestCase):
         self.assertIn('/transactions/4242/refund', sent.call_args.args[1])
 
 
+@override_settings(VERIFICATION_ENABLED=True)
 class KycUploadTests(TestCase):
     """The identity document is checked by its bytes (R70, 29 September 2026)."""
 
