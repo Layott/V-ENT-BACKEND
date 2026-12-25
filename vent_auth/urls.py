@@ -264,7 +264,7 @@ urlpatterns = [
     path("notifications/read-all/", mark_all_notifications_read, name="mark_all_notifications_read"),
     path("notifications/<int:notification_id>/read/", mark_notification_read, name="mark_notification_read"),
     path("notifications/<int:notification_id>/delete/", delete_notification, name="delete_notification"),
-    path("get-username-with-email/", get_username_with_email, name="get_username_with_email"),
+    path("sign-in/start/", sign_in_start, name="sign_in_start"),
     path("edit-profile-info/", edit_profile_info, name="edit_profile_info"),
     path("get-user-informations/", get_user_informations, name="get_user_informations"),
     # Public-ish profile card for a username, used by the wallet send flow.

@@ -8,9 +8,17 @@ Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one p
 - An event's tickets can be priced and charged in any currency the payment account takes, pounds included.
 - `GET /event/<name>/access/` says what the reader may do on an event; a new helper is told and given the way in.
 
+### Security
+- The sign-in screen's email lookup answers only what comes next and is limited. The old one gave a username for any email address.
+
 ### Fixed
 - An entry the organiser declined is told apart from one the player took back.
 - `api.v-ent.co/favicon.ico` answers.
+- Somebody still waiting to be accepted is not on the stream, and putting them in a match accepts them.
+- The overlay editor measures every picture in a design, so a soft one is said to be soft.
+
+### Changed
+- Each ready design says where its video windows are.
 
 ### Internal
 - A check for date fields that store the event instead of the date.

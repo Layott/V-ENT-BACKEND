@@ -20,6 +20,7 @@ from .throttle import limited
 from .errors import password_refused
 from . import security_log
 from . import bot_check
+from . import inputs
 from .models import Users, UserProfile, UserWallet, VerificationToken, WaitlistReservation
 from .serializers import UserSerializer
 from . import emails
@@ -259,17 +260,32 @@ def verify_token_3(request, *args, **kwargs):
 
 
 @api_view(['POST'])
-def get_username_with_email(request):
-    email = request.data.get('email')
+@limited('sign_in_start', 20)
+def sign_in_start(request):
+    """What comes after an email address on the one sign-in screen (R92).
 
-    if not email:
-        return Response({ 'code': 'EMAIL_REQUIRED',"status": "error", "message": "Email is required"}, status=status.HTTP_400_BAD_REQUEST)
+    `next` is `password` (an account that has one), `google` (made with Google
+    and no password yet), or `create`. A name with no @ always answers
+    `password`, so names cannot be probed here. An account's username is only
+    given for an address that was put on the waitlist or never confirmed, which
+    must be finished under the name it holds.
+    """
+    typed = inputs.read_text(request.data, 'email', max_length=254).strip()
+    if not typed:
+        return Response({'code': 'EMAIL_REQUIRED', 'status': 'error', 'message': 'Email is required'},
+                        status=status.HTTP_400_BAD_REQUEST)
 
-    try:
-        user = Users.objects.get(email=email)
-        return Response({"status": "success", "username": user.username}, status=status.HTTP_200_OK)
-    except Users.DoesNotExist:
-        return Response({ 'code': 'USER_NOT_FOUND',"status": "error", "message": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+    answer = {'next': 'password'}
+    if '@' in typed:
+        user = Users.objects.filter(email__iexact=typed).first()
+        if user is None:
+            answer = {'next': 'create'}
+        elif not user.is_active and user.signup_type == 'normal':
+            answer = {'next': 'create', 'username': user.username}
+        elif user.provider_id and user.signup_type == 'google' \
+                and not (user.password and user.has_usable_password()):
+            answer = {'next': 'google'}
+    return Response({'status': 'success', 'message': 'OK', 'data': answer})
 
 
 @api_view(['POST'])

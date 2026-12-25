@@ -80,8 +80,23 @@ PACKS = ('screens', 'versus', 'tables', 'people', 'games', 'more')
 for _pack in PACKS:
     ROWS += import_module('%s.packs.%s' % (__package__, _pack)).FORMATS
 
+#: Where a design is open for a game, a camera or a clip, as x, y, width and
+#: height on its 1920 by 1080 page: what the organiser sizes their video to in
+#: OBS. Read off the drawn page's transparency, so measure again if one moves.
+WINDOWS = {
+    'casters_desk': [[96, 210, 820, 460], [1004, 210, 820, 460]],
+    'drop_spots': [[40, 140, 720, 712]],
+    'hold_break_video': [[728, 72, 1128, 634]],
+    'l_shape': [[32, 32, 1376, 774]],
+    'map_gameplay': [[115, 378, 891, 502], [1076, 151, 761, 724]],
+    'player_cams': [[40, 674, 480, 270], [1400, 674, 480, 270]],
+    'results_rail': [[160, 76, 1600, 900]],
+    'split_screen': [[77, 205, 850, 477], [993, 205, 850, 477]],
+}
+
 #: What a row says to the screens (`built` is the server's own business).
-PUBLIC = ('key', 'slug', 'name', 'says', 'moments', 'games', 'for', 'size', 'full_screen', 'rows', 'needs')
+PUBLIC = ('key', 'slug', 'name', 'says', 'moments', 'games', 'for', 'size', 'full_screen', 'rows', 'needs',
+          'windows')
 
 
 def slug(entry):
@@ -102,7 +117,8 @@ def rows_for(kind=None):
 
 def listing(kind=None):
     """`{formats, games, moments}` as the screens read it."""
-    return {'formats': [dict({k: r[k] for k in PUBLIC if k != 'slug'}, slug=slug(r)) for r in rows_for(kind)],
+    return {'formats': [dict({k: r[k] for k in PUBLIC if k not in ('slug', 'windows')},
+                             slug=slug(r), windows=WINDOWS.get(r['key'], [])) for r in rows_for(kind)],
             'games': [dict(g) for g in GAMES], 'moments': [dict(m) for m in MOMENTS]}
 
 

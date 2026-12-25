@@ -1456,7 +1456,8 @@ def overlay_feed(request, tournament_id):
 
     registrations = (TournamentRegistration.objects
                      .filter(tournament=tournament)
-                     .filter(Q(status='confirmed') | Q(status='pending'))
+                     # Somebody still waiting to be let in is not on air.
+                     .filter(status='confirmed')
                      .select_related('team', 'user', 'squad'))
 
     book = load_picture_book(picture_user_ids(registrations), request)

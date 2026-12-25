@@ -258,7 +258,7 @@ def shape_of(tournament):
         if len(stages) > 1 and stages[-2].advances:
             entrants = stages[-2].advances * (stages[-2].groups or 1)
         entrants = entrants or tournament.max_number_of_teams or \
-            tournament.registrations.filter(status__in=('confirmed', 'pending')).count()
+            tournament.registrations.filter(status='confirmed').count()
         rounds = max(0, int(entrants) - 1).bit_length()
     return max(8, prizes or 0), groups, rounds
 

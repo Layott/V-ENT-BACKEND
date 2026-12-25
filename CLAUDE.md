@@ -142,7 +142,7 @@ V-ENT Backend is a **Django 5.0.7 / Python 3.11.9** REST API for an esports/gami
 | GET | `/auth/admin/kyc/pending/` | Pending KYC submissions |
 | POST | `/auth/admin/kyc/<id>/approve/` | Approve KYC → sets wallet.kyc_verified=True |
 | POST | `/auth/admin/kyc/<id>/reject/` | Reject KYC with reason |
-| GET | `/auth/get-username-with-email/` | Lookup username by email |
+| POST | `/auth/sign-in/start/` | What follows an email on the sign-in screen: password, google or create |
 | POST | `/auth/edit-profile-info/` | Update profile (bio, DOB, etc.) |
 | GET | `/auth/get-user-informations/` | Fetch full user profile |
 | GET | `/auth/get-user-status/` | Check user account status |

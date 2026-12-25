@@ -1055,9 +1055,23 @@
 
   function entryOf(node, selector, what) {
     var box = node.getBoundingClientRect();
-    return { selector: selector, kind: what.kind, tag: node.localName, sample: what.sample,
+    var out = { selector: selector, kind: what.kind, tag: node.localName, sample: what.sample,
       id: node.id || '', classes: classesOf(node), empty: what.empty,
       rect: [Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)] };
+    if (node.localName === 'img') stretchInto(out, node, box.width, box.height, (computed(node) || {}).objectFit);
+    return out;
+  }
+
+  /* How many times its own size a picture is drawn: the editor says so above
+     1.2. A vector drawing is sharp at any size. */
+  function stretchInto(out, img, width, height, fit) {
+    if (!img.naturalWidth || !img.naturalHeight || !width || !height) return;
+    if (/\.svg([?#]|$)|^data:image\/svg/i.test(img.getAttribute('src') || '')) return;
+    var across = width / img.naturalWidth;
+    var down = height / img.naturalHeight;
+    out.natural = [img.naturalWidth, img.naturalHeight];
+    out.stretch = Math.round((fit === 'contain' || fit === 'scale-down' ? Math.min(across, down)
+      : Math.max(across, down)) * 100) / 100;
   }
 
   /* -----------------------------------------------------------------------
@@ -2699,14 +2713,10 @@
       /* So the editor can say why it is not seen. */
       if (row.group && !targetsOf(row.group, idCounts())[0]) out.lost_group = true;
       var img = row.kind === 'picture' ? node.firstElementChild : null;
-      if (img && img.naturalWidth) {
-        /* The editor says so when a picture is drawn above 1.2 of its size. */
-        var across = row.box[2] / img.naturalWidth;
-        var down = row.box[3] / img.naturalHeight;
-        var cover = /object-fit:cover/.test(img.getAttribute('style'));
-        out.natural = [img.naturalWidth, img.naturalHeight];
-        out.stretch = Math.round((cover ? Math.max(across, down) : Math.min(across, down)) * 100
-          * (pieceOf(addedPath(row.id)).scale || 1)) / 100;
+      if (img) {
+        var scale = pieceOf(addedPath(row.id)).scale || 1;
+        stretchInto(out, img, row.box[2] * scale, row.box[3] * scale,
+          /object-fit:cover/.test(img.getAttribute('style')) ? 'cover' : 'contain');
       }
       list.push({ el: node, out: out });
     });

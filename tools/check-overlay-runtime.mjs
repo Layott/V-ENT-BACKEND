@@ -2344,6 +2344,17 @@ async function checkAdded(source) {
     entry?.look.box, report_.elements.find((e) => e.selector === AT('a2'))?.kind,
     (report_.shapes || []).filter((e) => e.added).map((e) => e.selector)],
   ['src', true, [100, 100], 1, [0, 0, 100, 40], 'text', [AT('a3')]]);
+  /* A picture of the file's own is measured the same way; a drawing is not. */
+  const own_ = async (src) => {
+    const pic_ = el('img', { id: 'small', src });
+    pic_.naturalWidth = 100;
+    pic_.naturalHeight = 50;
+    pic_.rect = [0, 0, 300, 100];
+    const q = await run(source, { page: () => { const made = buildPage({}); made.body.appendChild(pic_); return made; }, framed: true, feed: FEED_PICS });
+    await later(400);
+    return lastOf(q, 'vent-elements').elements.find((e) => e.selector === '#small')?.stretch;
+  };
+  want('a picture of the file says how far it is stretched, a drawing never', [await own_('face.png'), await own_('mark.svg')], [3, undefined]);
   const bare_ = await run(source, { page, framed: true, feed: FEED_PICS });
   await later(400);
   const paths_ = (r) => r.elements.filter((e) => !e.added).map((e) => e.selector);

@@ -184,7 +184,11 @@ class LibraryRouteTests(Base):
         self.assertTrue(data['games'][0]['label'])
         row = data['formats'][0]
         self.assertEqual(set(row), {'key', 'slug', 'name', 'says', 'moments', 'games', 'for', 'size',
-                                    'full_screen', 'rows', 'needs'})
+                                    'full_screen', 'rows', 'needs', 'windows'})
+        for key, windows in catalogue.WINDOWS.items():
+            self.assertIsNotNone(catalogue.find(key), key)
+            for x, y, w, h in windows:
+                self.assertTrue(x >= 0 and y >= 0 and x + w <= 1920 and y + h <= 1080, key)
 
     def test_a_preview_is_the_file_alone_in_a_sandbox(self):
         res = self.client.get('/tournament/overlay-library/tournament/scorebar/')

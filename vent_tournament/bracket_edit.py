@@ -608,6 +608,12 @@ def replace(tournament, user, out_id, in_id, stage_id=None):
     touched = [m for m in _touching(matches, out.id) if _movable(m)]
     if not touched:
         raise EditError('NOTHING_LEFT_TO_PLAY', 'out')
+    if incoming.status == 'pending':
+        # Putting them in a match is the organiser letting them in.
+        incoming.status = 'confirmed'
+        incoming.save(update_fields=['status'])
+        from .welcome import welcome_registration
+        welcome_registration(incoming)
     for m in touched:
         _rewrite(m, {out.id: incoming.id})
     if stage is not None:
