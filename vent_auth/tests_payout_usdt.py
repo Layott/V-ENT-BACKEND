@@ -357,6 +357,19 @@ class NotOpenYetTests(TestCase):
             res = self.client.get('/auth/wallet/payout-addresses/')
             self.assertTrue(res.data['data']['usdt_enabled'])
 
+    def test_no_address_can_be_added_while_it_is_off(self):
+        res = self.client.post('/auth/wallet/payout-addresses/',
+                               {'action': 'add', 'network': 'trc20', 'address': TRON}, format='json')
+        self.assertEqual((res.status_code, res.data['code']), (400, 'USDT_NOT_OPEN'))
+        self.assertFalse(self.user.payout_addresses.exists())
+
+    def test_the_whole_site_is_told_which_way_the_switch_is(self):
+        def told():
+            return self.client.get('/auth/platform/modules/').json()['data']['feature_flags']['usdt_payouts_enabled']
+        self.assertFalse(told())
+        with override_settings(USDT_PAYOUTS_ENABLED=True):
+            self.assertTrue(told())
+
     def test_the_bank_rail_is_unaffected_by_the_switch(self):
         res = self.client.post('/auth/wallet/withdraw/initiate/', {
             'amount': 50, 'pin': PIN, 'bank_name': 'GTBank',
@@ -433,6 +446,7 @@ class DestinationSentenceTests(TestCase):
         self.assertEqual(payouts.describe_destination(row),
                          'Withdrawal to GTBank 6789')
 
+    @override_settings(USDT_PAYOUTS_ENABLED=True)
     def test_a_usdt_payout_names_the_network(self):
         addr = payouts.add_address(self.user, 'erc20', ETH)
         row = WithdrawalRequest(wallet=self.wallet, amount=10,

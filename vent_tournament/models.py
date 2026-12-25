@@ -3625,6 +3625,94 @@ class BRNameAlias(models.Model):
         return '%s -> %s' % (self.screen_name, self.user_id or self.registration_id)
 
 
+def _house_ref():
+    import secrets
+    return 'gh_' + secrets.token_hex(8)
+
+
+class TournamentHouse(models.Model):
+    """A game house a tournament is played at (inbox 753). `houses` owns it.
+
+    The row stays when it ends, so who said so and when can be answered later.
+    One live row for each pair: `live_key` holds the pair while it is live and
+    NULL afterwards, because MySQL has no unique constraint with a condition.
+    """
+
+    ref = models.CharField(max_length=24, unique=True, default=_house_ref)
+    tournament = models.ForeignKey('Tournament', on_delete=models.CASCADE, related_name='houses')
+    organization = models.ForeignKey('vent_auth.Organization', on_delete=models.CASCADE,
+                                     related_name='hosted_tournaments')
+    added_by = models.ForeignKey(Users, on_delete=models.SET_NULL, null=True, related_name='+')
+    added_at = models.DateTimeField(auto_now_add=True)
+    ended_by = models.ForeignKey(Users, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    ended_at = models.DateTimeField(null=True, blank=True)
+    live_key = models.CharField(max_length=48, unique=True, null=True, blank=True)
+    # Inbox 757: only asked until the house says yes.
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    accepted_by = models.ForeignKey(Users, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    # What the house's system was last told the tournament looked like.
+    told_stamp = models.CharField(max_length=64, blank=True, default='')
+
+    class Meta:
+        ordering = ['added_at', 'id']
+
+    def __str__(self):
+        return '%s at %s' % (self.tournament_id, self.organization_id)
+
+
+def _branch_ref():
+    import secrets
+    return 'hb_' + secrets.token_hex(6)
+
+
+def _house_station_ref():
+    import secrets
+    return 'hs_' + secrets.token_hex(6)
+
+
+class HouseBranch(models.Model):
+    """A branch of a game house (inbox 757). `house_stations` is the only writer."""
+
+    organization = models.ForeignKey('vent_auth.Organization', on_delete=models.CASCADE,
+                                     related_name='house_branches')
+    ref = models.CharField(max_length=24, unique=True, default=_branch_ref)
+    name = models.CharField(max_length=80)
+    location = models.CharField(max_length=120, blank=True, default='')
+    # The house's own system's id for it; empty when typed in on V-ENT.
+    external_id = models.CharField(max_length=80, blank=True, default='')
+    position = models.PositiveIntegerField(default=0)
+    removed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['position', 'id']
+
+    def __str__(self):
+        return '%s of %s' % (self.name, self.organization_id)
+
+
+class HouseStation(models.Model):
+    """A station a game house has (inbox 757). `house_stations` is the only writer."""
+
+    KINDS = [('console', 'Console'), ('pc', 'PC'), ('vr', 'VR'), ('table', 'Table'), ('other', 'Other')]
+
+    branch = models.ForeignKey(HouseBranch, on_delete=models.CASCADE, related_name='stations')
+    ref = models.CharField(max_length=24, unique=True, default=_house_station_ref)
+    name = models.CharField(max_length=40)
+    kind = models.CharField(max_length=10, choices=KINDS, default='console')
+    consoles = models.PositiveSmallIntegerField(default=1)
+    players = models.PositiveSmallIntegerField(default=1)
+    working = models.BooleanField(default=True)
+    external_id = models.CharField(max_length=80, blank=True, default='')
+    position = models.PositiveIntegerField(default=0)
+    removed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['position', 'id']
+
+    def __str__(self):
+        return '%s in %s' % (self.name, self.branch_id)
+
+
 class TournamentStation(models.Model):
     """A place a match is played: a desk with one console or two, streamed or not.
 
@@ -3653,6 +3741,9 @@ class TournamentStation(models.Model):
     note = models.CharField(max_length=140, blank=True, default='')
     moderators = models.ManyToManyField(Users, blank=True, related_name='stations_moderated')
     created_at = models.DateTimeField(auto_now_add=True)
+    # Set when this is one of a game house's stations (inbox 757).
+    house_station = models.ForeignKey(HouseStation, on_delete=models.SET_NULL, null=True,
+                                      blank=True, related_name='tournament_stations')
 
     class Meta:
         ordering = ['position', 'id']

@@ -10,6 +10,7 @@ Two mounts, on purpose:
 from django.urls import path
 
 from . import views_api as api
+from . import views_api_houses as houses
 from . import views_manage as manage
 from . import views_shows as shows
 from . import views_sso as sso
@@ -34,6 +35,18 @@ api_urlpatterns = [
     path('tournaments/<str:tournament_ref>/stations/', api.tournament_stations),
     path('tournaments/<str:tournament_ref>/matches/<int:match_id>/station/',
          api.match_station_write),
+
+    # A game house's own system (inbox 757).
+    path('houses/', houses.house_list),
+    path('houses/webhook/', houses.webhook),
+    path('houses/webhook/ping/', houses.webhook_ping),
+    path('houses/<str:slug>/structure/', houses.structure),
+    path('houses/<str:slug>/tournaments/', houses.tournament_list),
+    path('houses/<str:slug>/tournaments/<str:tournament_ref>/', houses.tournament_read),
+    path('houses/<str:slug>/tournaments/<str:tournament_ref>/accept/', houses.tournament_accept),
+    path('houses/<str:slug>/tournaments/<str:tournament_ref>/decline/', houses.tournament_decline),
+    path('houses/<str:slug>/tournaments/<str:tournament_ref>/matches/<int:match_id>/station/',
+         houses.match_station),
 
     path('teams/', api.teams_list),
     path('teams/<int:team_id>/', api.team_detail),

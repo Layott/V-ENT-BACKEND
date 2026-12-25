@@ -18,7 +18,7 @@ about to do.
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
-from vent_partners import studio_delivery
+from vent_partners import house_links, studio_delivery
 from vent_partners.models import StudioDelivery
 
 
@@ -36,6 +36,8 @@ class Command(BaseCommand):
             self.stdout.write('%d due' % due)
             return
 
+        # Queued first, so the same pass sends it (inbox 757).
+        house_links.tell_changes(now=now)
         delivered = studio_delivery.run_due(now=now)
         lines = ['%d delivered' % delivered]
 

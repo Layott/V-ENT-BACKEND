@@ -226,7 +226,7 @@ class ReadTests(Base):
         self.assertEqual(res.status_code, 200, res.content)
         data = res.json()['data']
         self.assertEqual([s['slug'] for s in data['stations']], ['pc-1', 'pc-2'])
-        self.assertEqual(set(data['stations'][0]), {'slug', 'name', 'consoles', 'streamed'})
+        self.assertEqual(set(data['stations'][0]), {'slug', 'name', 'consoles', 'streamed', 'working', 'from_house'})
         ids = [m['match_id'] for m in data['matches']]
         self.assertEqual(ids, [self.match.id])
         self.assertNotIn(done.id, ids)

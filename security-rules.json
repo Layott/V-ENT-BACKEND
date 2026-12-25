@@ -151,6 +151,11 @@
       "reason": "not a receiver: this file stores and manages the OUTGOING Discord webhook URLs an organiser adds (V-ENT posts into their channel). Nothing is ever received here; every route passes _user_from_bearer and the may_manage / may_run_event check first. The receivers (Paystack x-paystack-signature HMAC-SHA512, Flutterwave verif-hash) verify before touching the database. Read by hand 30 Sept 2026"
     },
     {
+      "rule": "R72",
+      "path": "vent_partners/views_api_houses.py",
+      "reason": "not a receiver: `webhook` and `webhook_ping` manage the OUTGOING address a game house's system gives us (V-ENT signs what it sends there, studio_delivery). Nothing is received; both sit behind requires_scope('houses:manage'), the address is checked by studio_urls, and they only touch the calling partner's own HouseSystem row (inbox 757, 25 Dec 2026)"
+    },
+    {
       "rule": "R68",
       "path": "vent_auth/views_auth.py",
       "reason": "signup: the door calls bot_check.verify_challenge(request) before it reads anything else: a self-hosted proof of work (ALTCHA shape) whose puzzle is HMAC-signed by this server, expires in 20 minutes and is refused a second use by a unique row in UsedChallenge; plus a honeypot field. Not a third-party captcha because the VPS brief rules out outside services, so the checker pattern (siteverify, verifyChallenge) does not name it. tests_security_batch.BotCheckTests proves each refusal. Read by hand 30 Sept 2026"

@@ -23,9 +23,9 @@ from vent_auth.models import Users
 from . import stations
 from .access import may, may_record_results, role_of
 from .lookup import find
-from .models import BracketMatch, TournamentStation
+from .models import BracketMatch, Tournament, TournamentStation
 
-MAX_STATIONS = 64
+MAX_STATIONS = stations.MAX_PER_TOURNAMENT
 
 _SAY = {
     'NAME_REQUIRED': 'Give the station a name.',
@@ -35,6 +35,7 @@ _SAY = {
     'MODERATOR_NOT_FOUND': 'There is no account called %s.',
     'MODERATOR_NOT_STAFF': '%s is not on this tournament\'s staff. Add them as staff first.',
     'STATION_IN_USE': 'A match still open on this station: move it first.',
+    'STATION_FROM_HOUSE': "This station's name and consoles come from the game house.",
 }
 
 
@@ -167,19 +168,25 @@ def station_detail(request, tournament_id, station_slug):
     station, _moved = stations.resolve(tournament, station_slug)
     if station is None:
         return _err('Station not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
-    fields, moderators, error = _read_fields(request, tournament, station)
-    if error is not None:
-        return error
     with transaction.atomic():
-        old_name = station.name
+        # Locked and read again: a house renaming it at this moment must not be
+        # undone by saving what was read before.
+        tournament = Tournament.objects.select_for_update().get(pk=tournament.pk)
+        station = (TournamentStation.objects.select_related('house_station__branch__organization')
+                   .filter(pk=station.pk, tournament=tournament).first())
+        if station is None:
+            return _err('Station not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+        station.tournament = tournament
+        fields, moderators, error = _read_fields(request, tournament, station)
+        if error is not None:
+            return error
+        if station.house_station_id and any(
+                key in fields and fields[key] != getattr(station, key) for key in ('name', 'consoles')):
+            return _err(_SAY['STATION_FROM_HOUSE'], 'STATION_FROM_HOUSE', status.HTTP_409_CONFLICT)
+        name = fields.pop('name', station.name)
         for key, value in fields.items():
             setattr(station, key, value)
-        if 'name' in fields and fields['name'] != old_name:
-            new_slug = stations.slug_for(tournament, fields['name'], exclude_id=station.pk)
-            if new_slug != station.slug:
-                station.previous_slugs = list(dict.fromkeys((station.previous_slugs or []) + [station.slug]))[-10:]
-                station.slug = new_slug
-            stations.rename_on_matches(tournament, old_name, fields['name'])
+        stations.rename(station, name)
         station.save()
         if moderators is not None:
             station.moderators.set(moderators)

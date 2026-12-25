@@ -150,6 +150,12 @@ def api_index(request):
             'stations': '/api/v1/tournaments/<slug or id>/stations/',
             'match station (POST)': '/api/v1/tournaments/<slug or id>/matches/<match_id>/station/',
             'registrations (POST)': '/api/v1/tournaments/<slug or id>/registrations/',
+            # A game house's own system (inbox 757).
+            'houses': '/api/v1/houses/',
+            'house structure (GET, PUT)': '/api/v1/houses/<house>/structure/',
+            'house tournaments': '/api/v1/houses/<house>/tournaments/',
+            'house tournament': '/api/v1/houses/<house>/tournaments/<slug>/',
+            'house webhook (GET, PUT, DELETE)': '/api/v1/houses/webhook/',
             'studio': '/api/v1/studio/',
             'teams': '/api/v1/teams/',
             'team': '/api/v1/teams/<id>/',
@@ -477,27 +483,9 @@ def tournament_standings(request, tournament_ref):
 # Stations (inbox 744)
 # ---------------------------------------------------------------------------
 
-_PLACE_SAY = {
-    'MATCH_NOT_OPEN': ('This match is not open.', status.HTTP_409_CONFLICT),
-    'MATCH_CLASH': ('That puts a person or a station in two matches at once.',
-                    status.HTTP_409_CONFLICT),
-    'UNKNOWN_STATION': ("That is not one of this tournament's stations.",
-                        status.HTTP_400_BAD_REQUEST),
-}
-
-
 def _refuse(message, code, http_status=status.HTTP_400_BAD_REQUEST, data=None):
     return Response({'status': 'error', 'code': code, 'message': message, 'data': data},
                     status=http_status)
-
-
-def _match_label(m):
-    side = {'losers': 'Losers ', 'grand_final': 'Grand final ',
-            'placement': 'Placement '}.get(m.bracket_side, '')
-    group = f'Group {m.group_number}, ' if m.group_number else ''
-    stage = f'{m.stage.label}: ' if m.stage_id and m.stage.label else ''
-    words = f'{side}round {m.round_number}, match {m.match_number}'
-    return f'{stage}{group}{words[0].upper()}{words[1:]}'
 
 
 @api_view(['GET'])
@@ -505,44 +493,24 @@ def _match_label(m):
 def tournament_stations(request, tournament_ref):
     """The stations of a tournament and its open matches, with where each is."""
     from vent_tournament import stations
-    from vent_tournament.match_shape import names
 
     t, granted = _readable_tournament(request.partner, tournament_ref)
     if t is None:
         return _not_found_tournament()
 
-    def sides(m):
-        """`participant_1` is what the bracket answers; `_name` is what to show."""
-        out = {}
-        for side, reg in (('participant_1', m.participant_1), ('participant_2', m.participant_2)):
-            name, username = names(reg)
-            out[side], out[side + '_name'] = username or name, name
-        return out
-
-    matches = (BracketMatch.objects
-               .filter(tournament=t, status__in=stations.OPEN)
-               .select_related('stage', 'participant_1__team', 'participant_1__user',
-                               'participant_1__squad', 'participant_2__team',
-                               'participant_2__user', 'participant_2__squad')
-               .order_by(*BracketMatch.SCHEDULE_ORDER))
-    return _shown({
-        'stations': [{'slug': s.slug, 'name': s.name, 'consoles': s.consoles,
-                      'streamed': s.streamed} for s in stations.defined(t)],
-        'matches': [{'match_id': m.id, 'label': _match_label(m), **sides(m),
-                     'status': m.status, 'scheduled_at': m.scheduled_at,
-                     'station': m.station} for m in matches],
-    }, 'Stations', _show_on(t, granted))
+    return _shown(stations.floor(t), 'Stations', _show_on(t, granted))
 
 
 def _clashes_for(partner, found):
     """The clash list as this partner may see it. A clash can name a match in a
     tournament joined by a feed; one the partner cannot read says only that
     there is a clash, when, and on which station."""
+    from vent_tournament import stations
+
     qs, _granted = _readable_tournaments(partner)
     readable = set(qs.filter(slug__in=[row['tournament']['slug'] for row in found])
                    .values_list('slug', flat=True))
-    return [row if row['tournament']['slug'] in readable
-            else dict(row, match_id=None, person='', tournament=None) for row in found]
+    return stations.clashes_shown(found, readable)
 
 
 @api_view(['POST'])
@@ -571,21 +539,11 @@ def match_station_write(request, tournament_ref, match_id):
     if not hasattr(body, 'keys') or body.get('station') is None:
         return _refuse('Send `station`: a name or slug, or "" to clear it.', 'STATION_REQUIRED')
     station = inputs.read_text(body, 'station', max_length=60)
-    if station:
-        # A venue writes only a station the organiser set up, never free text,
-        # and may name it by its slug.
-        names = [row.name for row in stations.defined(t)]
-        if station not in names:
-            row = stations.resolve(t, station)[0] if names else None
-            if row is None:
-                message, http_status = _PLACE_SAY['UNKNOWN_STATION']
-                return _refuse(message, 'UNKNOWN_STATION', http_status)
-            station = row.name
     try:
-        found = stations.place(match, station=station,
-                               allow_clash=inputs.read_bool(body, 'allow_clash'))
+        found = stations.place_by_key(match, station,
+                                      allow_clash=inputs.read_bool(body, 'allow_clash'))
     except stations.PlaceRefused as exc:
-        message, http_status = _PLACE_SAY[exc.code]
+        message, http_status = stations.REFUSALS[exc.code]
         data = ({'clashes': _clashes_for(request.partner, exc.clashes)}
                 if exc.code == 'MATCH_CLASH' else None)
         return _refuse(message, exc.code, http_status, data)

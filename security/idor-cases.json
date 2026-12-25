@@ -10105,6 +10105,427 @@
      404
     ]
    }
+  },
+  {
+   "name": "B cannot see which game houses A's tournament is played at",
+   "route": "<str:tournament_id>/houses/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/walk-cup-fee/houses/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot say A's tournament is played at a game house",
+   "route": "<str:tournament_id>/houses/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/houses/",
+    "body": {
+     "house": "x"
+    },
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot take A's tournament back from a game house",
+   "route": "<str:tournament_id>/houses/<str:row_ref>/take-back/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/houses/gh_x/take-back/",
+    "body": {},
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot open the station list of A's tournament",
+   "route": "<str:tournament_id>/floor/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/walk-cup-fee/floor/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot set a station on A's match",
+   "route": "<str:tournament_id>/floor/<int:match_id>/station/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/floor/1/station/",
+    "body": {
+     "station": ""
+    },
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "generated": true,
+   "name": "B cannot see what is played at A's game house",
+   "route": "organization/<str:org_ref>/hosting/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/organization/{id}/hosting/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   },
+   "id": "walk-test-org",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "generated": true,
+   "name": "B cannot let go of a tournament for A's game house",
+   "route": "organization/<str:org_ref>/hosting/<str:row_ref>/leave/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/organization/{id}/hosting/gh_x/leave/",
+    "body": {},
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   },
+   "id": "walk-test-org",
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the record named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot read the branches of A's game house",
+   "route": "organization/<str:org_ref>/house/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/organization/walk-test-org/house/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the organisation is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot add a branch to A's game house",
+   "route": "organization/<str:org_ref>/house/branches/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/organization/walk-test-org/house/branches/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {
+     "name": "x"
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the organisation is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot change a branch of A's game house",
+   "route": "organization/<str:org_ref>/house/branches/<str:branch_ref>/",
+   "attempt": {
+    "as": "b",
+    "method": "PATCH",
+    "path": "/organization/walk-test-org/house/branches/hb_x/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {
+     "name": "x"
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the organisation is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot add a station to A's game house",
+   "route": "organization/<str:org_ref>/house/branches/<str:branch_ref>/stations/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/organization/walk-test-org/house/branches/hb_x/stations/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {
+     "name": "x"
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the organisation is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot remove a station of A's game house",
+   "route": "organization/<str:org_ref>/house/stations/<str:station_ref>/",
+   "attempt": {
+    "as": "b",
+    "method": "DELETE",
+    "path": "/organization/walk-test-org/house/stations/hs_x/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the organisation is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot connect a system to A's game house",
+   "route": "organization/<str:org_ref>/house/connect/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/organization/walk-test-org/house/connect/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {
+     "system": "x"
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the organisation is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot disconnect A's game house",
+   "route": "organization/<str:org_ref>/house/disconnect/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/organization/walk-test-org/house/disconnect/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {}
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the organisation is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot accept a tournament for A's game house",
+   "route": "organization/<str:org_ref>/hosting/<str:row_ref>/accept/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/organization/walk-test-org/hosting/gh_x/accept/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {}
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the organisation is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot put a game house's stations in A's tournament",
+   "route": "<str:tournament_id>/houses/<str:row_ref>/stations/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/houses/gh_x/stations/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {
+     "stations": [
+      "hs_x"
+     ]
+    }
+   }
+  },
+  {
+   "name": "A signed-in session is no key: B cannot read a game house's list",
+   "route": "houses/<str:slug>/structure/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/api/v1/houses/walk-test-org/structure/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "A signed-in session is no key: B cannot replace a game house's list",
+   "route": "houses/<str:slug>/structure/",
+   "attempt": {
+    "as": "b",
+    "method": "PUT",
+    "path": "/api/v1/houses/walk-test-org/structure/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {
+     "branches": []
+    }
+   }
+  },
+  {
+   "name": "A signed-in session is no key: B cannot list a game house's tournaments",
+   "route": "houses/<str:slug>/tournaments/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/api/v1/houses/walk-test-org/tournaments/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "A signed-in session is no key: B cannot read a game house's tournament",
+   "route": "houses/<str:slug>/tournaments/<str:tournament_ref>/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/api/v1/houses/walk-test-org/tournaments/walk-cup-fee/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "A signed-in session is no key: B cannot accept for a game house",
+   "route": "houses/<str:slug>/tournaments/<str:tournament_ref>/accept/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/api/v1/houses/walk-test-org/tournaments/walk-cup-fee/accept/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {}
+   }
+  },
+  {
+   "name": "A signed-in session is no key: B cannot decline for a game house",
+   "route": "houses/<str:slug>/tournaments/<str:tournament_ref>/decline/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/api/v1/houses/walk-test-org/tournaments/walk-cup-fee/decline/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {}
+   }
+  },
+  {
+   "name": "A signed-in session is no key: B cannot set a station through a game house",
+   "route": "houses/<str:slug>/tournaments/<str:tournament_ref>/matches/<int:match_id>/station/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/api/v1/houses/walk-test-org/tournaments/walk-cup-fee/matches/1/station/",
+    "expect": [
+     401,
+     403,
+     404
+    ],
+    "body": {
+     "station": ""
+    }
+   }
   }
  ]
 }

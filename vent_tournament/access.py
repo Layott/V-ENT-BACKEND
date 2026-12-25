@@ -108,6 +108,15 @@ def orgs_run_by(user):
     return kept
 
 
+def org_people(org):
+    """Ids of the people who run an organisation's tournaments: `orgs_run_by`
+    seen from the organisation."""
+    if org is None:
+        return set()
+    return {org.org_owner_id} | {row.user_id for row in OrgMember.objects.filter(org=org)
+                                 if row.may_run(OrgMember.SCOPE_TOURNAMENTS)}
+
+
 def runs_through_org(user, tournament):
     """Whether the organisation this tournament belongs to gives them the run of it."""
     if user is None or tournament is None:
@@ -233,11 +242,7 @@ def people_who_record(tournament):
     the organisation's tournaments people and helpers holding `report`. The
     same people `may_record_results` lets in, without V-ENT's own admins."""
     ids = {tournament.tournament_creator_id}
-    org = tournament.tournament_organization
-    if org is not None:
-        ids.add(org.org_owner_id)
-        ids.update(row.user_id for row in OrgMember.objects.filter(org=org)
-                   if row.may_run(OrgMember.SCOPE_TOURNAMENTS))
+    ids |= org_people(tournament.tournament_organization)
     ids.update(row.user_id for row in tournament.staff.all()
                if 'report' in (row.permissions or []))
     ids.discard(None)
@@ -250,11 +255,7 @@ def people_who_place(tournament):
     holding `place`. The same people `may_place` lets in, without V-ENT's own
     admins."""
     ids = {tournament.tournament_creator_id}
-    org = tournament.tournament_organization
-    if org is not None:
-        ids.add(org.org_owner_id)
-        ids.update(row.user_id for row in OrgMember.objects.filter(org=org)
-                   if row.may_run(OrgMember.SCOPE_TOURNAMENTS))
+    ids |= org_people(tournament.tournament_organization)
     ids.update(row.user_id for row in tournament.staff.all()
                if 'place' in (row.permissions or []))
     ids.discard(None)

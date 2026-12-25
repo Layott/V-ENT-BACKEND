@@ -29,6 +29,7 @@ from django.utils import timezone
 from . import match_shape, match_slots
 from .models import BracketMatch, Progression, TournamentPrizeDistribution, TournamentStation
 from .on_air import first_waiting
+from .stations import house_fields
 
 ROUND_WORDS = {1: 'Final', 2: 'Semi-finals', 3: 'Quarter-finals'}
 
@@ -220,7 +221,8 @@ def rounds(matches, request, labels=None):
 def stations_now_next(tournament, request, labels=None):
     labels = labels or Labels(tournament.pk)
     out = []
-    for station in TournamentStation.objects.filter(tournament=tournament).order_by('position', 'id'):
+    for station in (TournamentStation.objects.filter(tournament=tournament)
+                    .select_related('house_station__branch__organization').order_by('position', 'id')):
         here = BracketMatch.objects.filter(tournament=tournament, station=station.name).select_related(
             'participant_1', 'participant_2', 'winner',
         *_PARTICIPANT_PARTS)
@@ -229,6 +231,7 @@ def stations_now_next(tournament, request, labels=None):
         out.append({
             'name': station.name, 'slug': station.slug, 'consoles': station.consoles,
             'streamed': station.streamed,
+            **house_fields(station),
             'now': brief(now, request, labels) if now else None,
             'next': brief(waiting, request, labels) if waiting else None,
         })
