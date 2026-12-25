@@ -7,7 +7,7 @@ forfeited, a bronze match decides third rather than the loser of a semi.
 """
 from datetime import date, timedelta
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -144,6 +144,7 @@ class EntryRestrictionTests(TestCase):
         self.t.options = opts.clean({'min_age': 18})
         self.assertIsNone(opts.entry_refusal(self.t, self.player))
 
+    @override_settings(VERIFICATION_ENABLED=True)
     def test_identity_requirement_reads_the_wallet(self):
         self.t.options = opts.clean({'require_kyc': True})
         self.assertIn('verified identity', opts.entry_refusal(self.t, self.player))

@@ -587,3 +587,9 @@ USDT_PAYOUTS_ENABLED = os.environ.get('USDT_PAYOUTS_ENABLED', '0') == '1'
 # the three providers under consideration and what has to be decided first.
 KYC_PROVIDER = os.environ.get('KYC_PROVIDER', 'in_house')
 
+# Whether V-ENT verifies anybody at all, people and organisations. OFF: "we're
+# not verifying anyone right now" (CEO, 25 December 2026). Read through
+# `vent_auth.kyc.is_on()` and nowhere else; the site gets the same answer from
+# /auth/platform/modules/ as `verification_enabled`.
+VERIFICATION_ENABLED = os.environ.get('VERIFICATION_ENABLED', '0') == '1'
+

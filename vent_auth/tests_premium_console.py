@@ -17,7 +17,7 @@ What these tests hold, beyond "it sets the field":
 """
 import uuid
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -245,6 +245,7 @@ class OrganisationTests(TestCase):
                                 tournament_creator=self.org.org_owner)
         self.assertTrue(premium.has_premium(tournament))
 
+    @override_settings(VERIFICATION_ENABLED=True)
     def test_a_manager_who_may_verify_may_not_grant(self):
         """Administration and commerce are different decisions."""
         manager = make_user(45, role='admin', admin_role='admin')

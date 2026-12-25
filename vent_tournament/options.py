@@ -268,15 +268,15 @@ def entry_refusal(tournament, user):
     Reads the restrictions an organiser set. Returning the sentence rather than
     a code because every caller ends up showing it to somebody.
     """
+    from vent_auth import kyc
+
     options = clean(getattr(tournament, 'options', None))
 
     if options['require_verified_email'] and not getattr(user, 'is_active', False):
         return 'This tournament is only open to accounts with a verified email address.'
 
-    if options['require_kyc']:
-        wallet = getattr(user, 'wallet', None)
-        if not getattr(wallet, 'kyc_verified', False):
-            return 'This tournament requires a verified identity before you can enter.'
+    if options['require_kyc'] and kyc.lacking(user):
+        return 'This tournament requires a verified identity before you can enter.'
 
     country = (options['restrict_country'] or '').strip().lower()
     if country and (user.country or '').strip().lower() != country:

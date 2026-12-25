@@ -497,6 +497,11 @@ def public_platform_modules(request):
     except Exception:
         published['anime_enabled'] = False
 
+    # Whether V-ENT verifies people and organisations at all: the site hides
+    # every banner, badge, filter and form about it on this answer.
+    from . import kyc
+    published['verification_enabled'] = kyc.is_on()
+
     return Response({
         'status': 'success',
         'message': 'OK',

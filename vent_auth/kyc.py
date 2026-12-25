@@ -104,6 +104,34 @@ def submit(document):
     return document
 
 
+def is_on():
+    """Whether V-ENT verifies anybody at the moment, people or organisations.
+
+    The one answer. Every door that would ask for a verified identity, every
+    badge and the website (`verification_enabled`) read it here. Until 25
+    December 2026 the site and the payout queue each had a switch of their own,
+    so entering a paid tournament and withdrawing went on refusing people who
+    had nowhere left to be verified.
+    """
+    return bool(getattr(settings, 'VERIFICATION_ENABLED', False))
+
+
+def lacking(user):
+    """True when this person still has to be verified. Never while it is off."""
+    return is_on() and not getattr(getattr(user, 'wallet', None), 'kyc_verified', False)
+
+
+def org_verified(org):
+    """Whether an organisation wears the mark. Nobody does while it is off;
+    the decision stays on the record for the day it comes back."""
+    return is_on() and bool(org.verified)
+
+
+#: What a door into verification answers while it is off.
+OFF = {'status': 'error', 'code': 'VERIFICATION_OFF', 'data': {},
+       'message': 'V-ENT is not verifying accounts or organisations at the moment.'}
+
+
 def verify(document, reviewer=None, reference='', response=None):
     """Mark this identity verified. The only door to `kyc_verified = True`.
 

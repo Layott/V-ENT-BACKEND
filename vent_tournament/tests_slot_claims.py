@@ -2,6 +2,7 @@
 from datetime import timedelta
 from unittest import mock
 
+from django.test import override_settings
 from django.utils import timezone
 
 from vent_auth import placeholders
@@ -134,6 +135,7 @@ class AskTests(ClaimBase):
             self.refused(self.claim(), 409, 'STATE_CONFLICT')
         self.nothing_written()
 
+    @override_settings(VERIFICATION_ENABLED=True)
     def test_entry_rules_answer_as_the_join_door_does(self):
         self.tournament.options = {'require_kyc': True}
         self.tournament.save()
@@ -147,6 +149,7 @@ class AskTests(ClaimBase):
         self.assertTrue(res.json()['data']['outstanding'])
         self.nothing_written()
 
+    @override_settings(VERIFICATION_ENABLED=True)
     def test_a_prize_or_paid_tournament_asks_for_a_checked_identity(self):
         Tournament.objects.filter(pk=self.tournament.pk).update(
             entry_fee='Paid', entry_fee_price=50)

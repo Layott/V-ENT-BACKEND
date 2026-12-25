@@ -36,11 +36,6 @@ from vent_tournament.money import prize_shown
 
 # Pending-2FA tokens are signed, not stored: they carry only the user id and
 # expire on their own.
-# Whether a payout needs a KYC-verified wallet. Off since 2026-08-27: the review
-# queue is not in use, so nobody can become verified, and leaving this on made
-# every payout permanently unapprovable. One name, so turning KYC back on is a
-# single edit here rather than a hunt through the withdrawal logic.
-REQUIRE_KYC_FOR_PAYOUT = False
 
 PENDING_2FA_SALT = 'vent.admin.2fa'
 PENDING_2FA_MAX_AGE = 300  # seconds
@@ -1166,13 +1161,9 @@ def _approve_payout_core(admin, withdrawal_id, note='', reference=''):
         except UserWallet.DoesNotExist:
             return False, 'Wallet not found'
 
-        # KYC is switched off for now (CEO, 2026-08-27), and this gate made every
-        # payout unapprovable: nobody can become verified while the review queue
-        # is not in use, so every Approve answered 400 and the whole payouts flow
-        # was dead. The flag is still on the wallet and still reported to the
-        # console, so turning KYC back on is restoring this check, not rebuilding
-        # anything.
-        if REQUIRE_KYC_FOR_PAYOUT and not wallet.kyc_verified:
+        # Asked only while V-ENT verifies people. With nobody verified, this
+        # gate on its own made every payout unapprovable (27 August 2026).
+        if kyc_service.lacking(wallet.user):
             return False, 'Cannot approve - user is not KYC verified'
 
         # The money left the balance when the payout was ASKED for, so this

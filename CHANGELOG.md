@@ -4,6 +4,14 @@ Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one p
 
 ## Unreleased
 
+## v1.8.0 - 2026-12-25
+
+### Changed
+- V-ENT verifies nobody for now, people or organisations. One switch, `VERIFICATION_ENABLED` (off), read through `vent_auth.kyc`, decides at every door: paid and prize tournaments, claiming a name, withdrawals, approving a payout, entry rules, badges, and asking to be verified. The site gets it as `verification_enabled`.
+
+### Fixed
+- Entering a paid or prize tournament and withdrawing refused anybody not verified, and nobody could be.
+
 ## v1.7.0 - 2026-12-25
 
 ### Added
