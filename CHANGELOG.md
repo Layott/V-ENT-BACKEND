@@ -4,6 +4,8 @@ Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one p
 
 ## Unreleased
 
+## v1.7.0 - 2026-12-25
+
 ### Added
 - An invite code can open and close at set times, take a set number of people, be changed, and be removed while unused; `GET /tournament/<name>/join/<code>/` says what a link opens.
 - A player can claim the place an organiser typed under their name: asked for through a link, answered by the organiser or a helper who places entrants; the bracket, seed and results stay with the place.
