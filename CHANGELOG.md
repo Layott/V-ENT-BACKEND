@@ -4,6 +4,8 @@ Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one p
 
 ## Unreleased
 
+## v1.6.0 - 2026-12-25
+
 ### Added
 - An event's tickets can be priced and charged in any currency the payment account takes, pounds included.
 - `GET /event/<name>/access/` says what the reader may do on an event; a new helper is told and given the way in.
