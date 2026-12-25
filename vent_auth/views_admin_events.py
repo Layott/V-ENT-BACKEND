@@ -109,6 +109,14 @@ def _record(admin, action, target_id, reason='', **metadata):
 # X1: one event, with its real numbers
 # ---------------------------------------------------------------------------
 
+def _ngn_text(event, amount):
+    """A tier price's naira value today, as text; '' when there is no rate
+    for the event's currency just now (inbox 642)."""
+    from vent_event import money as _money
+    value = _money.tier_ngn(event, amount)
+    return str(value) if value is not None else ''
+
+
 @api_view(['GET'])
 @admin_role_required(READ_ROLES)
 def admin_event_detail(request, event_ref):
@@ -147,7 +155,10 @@ def admin_event_detail(request, event_ref):
 
     tiers = [
         {
-            'id': t.id, 'name': t.name, 'price_ngn': str(t.price),
+            'id': t.id, 'name': t.name,
+            # In the event's currency, with its naira value today (inbox 642).
+            'currency': event.currency or 'NGN', 'price_local': str(t.price),
+            'price_ngn': _ngn_text(event, t.price),
             # `quantity` is the tier's own allowance, and null means it is only
             # bounded by the room.
             'quantity': t.quantity, 'sold': t.sold,

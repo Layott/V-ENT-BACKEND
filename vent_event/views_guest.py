@@ -296,8 +296,15 @@ def _buyer(request):
 
 
 def _issue(event, tier, quantity, email, answers, unit_ngn, unit_vc, reference='',
-           referral=None, buyer=None, promo=None):
-    """Turn a paid-for or free order into tickets."""
+           referral=None, buyer=None, promo=None, priced=None):
+    """Turn a paid-for or free order into tickets.
+
+    `priced` is the quote the order was charged at. Passed by every caller,
+    because an event priced in pounds is converted at a rate, and the rate
+    when the tickets are issued is not the rate the card was charged at."""
+    from . import ledger as _ledger
+    if priced is None:
+        priced = _ledger.quote(tier, quantity, event, channel='naira', promo=promo)
     from .views_tickets import _new_code
 
     order_answers, per_person, attendees = answers
@@ -310,6 +317,7 @@ def _issue(event, tier, quantity, email, answers, unit_ngn, unit_vc, reference='
                 event=event, tier=tier, user=buyer,
                 code=_new_code(),
                 price_vc=unit_vc, price_ngn=unit_ngn, promo=promo,
+                price_currency=priced['currency'], price_local=priced['unit_local'],
                 attendee_name=str(who.get('name') or '').strip()[:120],
                 attendee_email=str(who.get('email') or email).strip()[:254],
                 attendee_phone=(str(who.get('phone') or '').strip()[:40]
@@ -332,10 +340,7 @@ def _issue(event, tier, quantity, email, answers, unit_ngn, unit_vc, reference='
         # ledger built on one of them is the same feature built for half the
         # product. Both surfaces, one job. Priced WITH the promo, because the
         # organiser is owed what was paid, not the list price.
-        from . import ledger as _ledger
-        _ledger.record_sale(event, tickets,
-                            _ledger.quote(tier, quantity, event, channel='naira', promo=promo),
-                            referral=referral)
+        _ledger.record_sale(event, tickets, priced, referral=referral)
     return tickets
 
 
@@ -409,7 +414,11 @@ def guest_buy(request, event_id):
     # card is charged, exact, not reconciled afterwards. A guest has no wallet
     # to take it from later, and a fee collected from nowhere is a fee nobody
     # paid. The quote knows the channel and puts the fee where it can go.
-    priced = _ledger.quote(tier, quantity, event, channel='naira', promo=promo)
+    from vent_auth import flutterwave_currency as _fx
+    try:
+        priced = _ledger.quote(tier, quantity, event, channel='naira', promo=promo)
+    except _fx.CurrencyError as exc:
+        return _err(exc.message, exc.code, status.HTTP_503_SERVICE_UNAVAILABLE)
     unit_ngn = priced['unit_ngn']
     unit_vc = priced['unit_vc']
     fee_ngn = priced['buyer_fee_ngn']
@@ -438,7 +447,7 @@ def guest_buy(request, event_id):
             tickets = _issue(event, tier, quantity, email, answers, unit_ngn, unit_vc,
                              buyer=_buyer(request),
                              referral=_referral_from(request, event),
-                             promo=promo)
+                             promo=promo, priced=priced)
         _send_them(tickets)
         _games.join_picks(tickets[0] if tickets else None, game_picks)
         return _ok({
@@ -451,7 +460,9 @@ def guest_buy(request, event_id):
 
     # ------------------------------------------------------------------ paid
     from vent_auth.pay import choose_provider
-    if choose_provider(request.data.get('provider')) == 'flutterwave':
+    from . import money as _money
+    if (_money.is_foreign(event)
+            or choose_provider(request.data.get('provider')) == 'flutterwave'):
         return _start_flutterwave(request, event, tier, quantity, email, answers,
                                   promo, total_ngn, fee_ngn, priced, game_picks)
 
@@ -535,6 +546,31 @@ def guest_buy(request, event_id):
     }, 'Continue to payment.')
 
 
+#: Text fields of a quote; every other string in a frozen quote is a number.
+_QUOTE_TEXT = {'currency', 'fee_bearer', 'channel', 'promo_code'}
+
+
+def _freeze(priced):
+    """A quote as JSON, kept with the order. Decimals as text so nothing is
+    rounded through a float on the way."""
+    from decimal import Decimal
+    return {k: (str(v) if isinstance(v, Decimal) else v) for k, v in priced.items()}
+
+
+def _thaw(frozen):
+    """The quote back from `_freeze`."""
+    from decimal import Decimal, InvalidOperation
+    out = {}
+    for key, value in (frozen or {}).items():
+        if isinstance(value, str) and key not in _QUOTE_TEXT:
+            try:
+                value = Decimal(value)
+            except InvalidOperation:
+                pass
+        out[key] = value
+    return out
+
+
 def _start_flutterwave(request, event, tier, quantity, email, answers, promo, total_ngn,
                        fee_ngn, priced, game_picks=()):
     """A guest paying through Flutterwave. The order is kept against the
@@ -555,14 +591,32 @@ def _start_flutterwave(request, event, tier, quantity, email, answers, promo, to
         'promo': promo.code if promo is not None else '',
         'buyer_id': buyer.user_id if buyer else None,
         'games': list(game_picks),
+        # The quote the card is charged at. The tickets are issued at it,
+        # whatever the tier costs by the time the money is confirmed: the
+        # walk of 7 December charged GBP 10, the organiser changed the price
+        # to GBP 12.50, and the re-quoted ticket said GBP 12.50.
+        'priced': _freeze(priced),
     }
+    # An event priced in pounds is charged its own price in pounds, pinned,
+    # rather than a naira figure converted back (which lands a penny off).
+    # A naira event lets the payer choose, as before (inbox 361).
+    from . import money as _money
+    amount_ngn = float(total_ngn)
+    if _money.is_foreign(event):
+        amount_ngn = priced['total_ngn']
+        paying = {'currency': priced['currency'],
+                  'quote_token': flutterwave_currency.pinned(
+                      priced['currency'], priced['total_local'], priced['rate'],
+                      amount_ngn)}
+    else:
+        paying = flutterwave_currency.choice(request)
     try:
         started = flutterwave.start(
-            reference=reference, amount_ngn=float(total_ngn), email=email,
+            reference=reference, amount_ngn=amount_ngn, email=email,
             callback_url=request.data.get('callback_url') or '',
             title=event.name[:60], description='%s x %s' % (quantity, tier.name),
             meta={'event_id': event.event_id, 'tier_id': tier.id},
-            **flutterwave_currency.choice(request))
+            **paying)
     except flutterwave_currency.CurrencyError as exc:
         return _err(exc.message, exc.code, status.HTTP_400_BAD_REQUEST)
     except flutterwave.Unreachable:
@@ -578,6 +632,9 @@ def _start_flutterwave(request, event, tier, quantity, email, answers, promo, to
         'paid': True, 'fee_ngn': fee_ngn, 'fee_bearer': priced['fee_bearer'],
         'total_ngn': total_ngn, 'test_mode': flutterwave.is_test(),
         'amount_ngn': float(total_ngn), 'email': email, 'provider': 'flutterwave',
+        # What the card is charged, in the currency it is charged in.
+        'currency': started.get('currency') or 'NGN',
+        'amount': started.get('amount') or str(total_ngn),
     }, 'Continue to payment.')
 
 
@@ -640,7 +697,16 @@ def fulfil_flutterwave(reference, request=None):
             except checkout.CheckoutError:
                 per_person.append({})
         promo = _promos.honour(event, order.get('promo'), tier)
-        priced = _ledger.quote(tier, quantity, event, channel='naira', promo=promo)
+        # The rate the card was charged at, for an event priced in another
+        # currency: the naira the ledger records is what that charge was worth.
+        from vent_auth.models import ForeignCharge
+        charge = ForeignCharge.objects.filter(reference=reference).first()
+        if order.get('priced'):
+            priced = _thaw(order['priced'])
+        else:
+            # An order started before the quote was kept with it.
+            priced = _ledger.quote(tier, quantity, event, channel='naira', promo=promo,
+                                   rate=charge.rate if charge is not None else None)
         buyer = _buyer(request) if request is not None else None
         if buyer is None and order.get('buyer_id'):
             buyer = _Users.objects.filter(pk=order['buyer_id']).first()
@@ -648,7 +714,7 @@ def fulfil_flutterwave(reference, request=None):
                          (order.get('answers') or {}, per_person, attendees),
                          priced['unit_ngn'], priced['unit_vc'], reference=reference,
                          referral=_refs_resolve(event, order.get('ref')),
-                         buyer=buyer, promo=promo)
+                         buyer=buyer, promo=promo, priced=priced)
         pending.converted_at = timezone.now()
         pending.save(update_fields=['converted_at'])
     _send_them(tickets)
@@ -755,7 +821,7 @@ def guest_verify(request):
                      (meta.get('answers') or {}, per_person, attendees),
                      priced['unit_ngn'], priced['unit_vc'], reference=reference,
                      referral=_refs_resolve(event, meta.get('ref')),
-                     buyer=_buyer(request), promo=promo)
+                     buyer=_buyer(request), promo=promo, priced=priced)
     _send_them(tickets)
     from . import game_entries as _games
     _games.join_picks(tickets[0] if tickets else None, _stored_picks(meta.get('games')))

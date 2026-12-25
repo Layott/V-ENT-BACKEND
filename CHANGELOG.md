@@ -2,6 +2,19 @@
 
 Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one product.
 
+## Unreleased
+
+### Added
+- An event's tickets can be priced and charged in any currency the payment account takes, pounds included.
+- `GET /event/<name>/access/` says what the reader may do on an event; a new helper is told and given the way in.
+
+### Fixed
+- An entry the organiser declined is told apart from one the player took back.
+- `api.v-ent.co/favicon.ico` answers.
+
+### Internal
+- A check for date fields that store the event instead of the date.
+
 ## v1.5.0 - 2026-12-25
 
 ### Added

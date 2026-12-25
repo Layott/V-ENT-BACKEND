@@ -191,7 +191,7 @@ def _participants(tournament, request):
             'team' if r.entrant_kind == 'team' else r.entrant_kind,
             _entrant_name(r),
             r.user.email if r.user_id else '',
-            r.status,
+            r.status_said,
             'yes' if r.entry_fee_paid else 'no',
             r.seed if r.seed is not None else '',
             r.registered_at.isoformat() if r.registered_at else '',

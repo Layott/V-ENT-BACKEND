@@ -141,3 +141,62 @@ def may_read_event_console(user, event):
     if may_work_the_door(user, event):
         return True
     return _org_role(event, user) is not None
+
+
+# The words My events and the event page use for this person's part. Highest
+# first: somebody named on the door who is also the organisation's events
+# manager runs the event, and is told so.
+ROLE_OWNER, ROLE_MANAGER, ROLE_ORG, ROLE_DOOR = 'owner', 'manager', 'org', 'door'
+
+
+def role_of(user, event):
+    """'owner', 'manager', 'org', 'door', or None for somebody who runs nothing.
+
+    'org' is the organisation's own events people (owner, admin, or a manager
+    with the events scope), who reach the event with no row on it. An admin's
+    override is not a role: `access_payload` reports it as `as_admin`.
+    """
+    if user is None or event is None:
+        return None
+    if event.creator_id == getattr(user, 'user_id', None):
+        return ROLE_OWNER
+
+    from .models import EventManager
+    named = (EventManager.objects.filter(event=event, user=user)
+             .values_list('role', flat=True).first())
+    if named == ROLE_MANAGER:
+        return ROLE_MANAGER
+    if org_may_run_events(event, user):
+        return ROLE_ORG
+    if named == ROLE_DOOR:
+        return ROLE_DOOR
+    return None
+
+
+def access_payload(user, event):
+    """What this viewer may do with this event: GET /event/<ref>/access/.
+
+    Inbox 692 (11 December 2026, the event twin of 685): the event page offered
+    its organiser links to the creator alone, so a manager or door steward
+    opening the page had no way in but a pasted link. Every flag comes from the
+    rules above; a stranger or a signed-out caller gets the same shape with
+    every flag false, so the page has one code path for everybody.
+    """
+    if user is None or event is None:
+        return {'signed_in': user is not None, 'role': None, 'is_owner': False,
+                'may_run': False, 'may_work_the_door': False,
+                'may_read_console': False, 'as_admin': False}
+    role = role_of(user, event)
+    may_run = may_run_event(user, event)
+    return {
+        'signed_in': True,
+        'role': role,
+        'is_owner': role == ROLE_OWNER,
+        'may_run': may_run,
+        'may_work_the_door': may_work_the_door(user, event),
+        'may_read_console': may_read_event_console(user, event),
+        # Runs it only through the admin override (manage_events on a session
+        # that met the authenticator): the page names that rather than calling
+        # them a helper.
+        'as_admin': may_run and role is None,
+    }

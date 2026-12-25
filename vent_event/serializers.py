@@ -73,7 +73,9 @@ def serialize_ticket_tier(tier):
     return {
         'id': tier.id,
         'name': tier.name,
+        # In the event's currency (inbox 642): naira unless the event says so.
         'price': str(tier.price),
+        'currency': getattr(tier.event, 'currency', 'NGN') or 'NGN',
         'quantity': quantity,
         'sold': sold,
         'available': max(quantity - sold, 0),

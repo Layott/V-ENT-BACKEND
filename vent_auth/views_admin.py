@@ -888,6 +888,7 @@ def admin_get_tournament(request, tournament_id):
             'participant': r.team.team_name if r.team else r.user.username if r.user else '-',
             'type': 'team' if r.team else 'individual',
             'status': r.status,
+            'status_said': r.status_said,
             'entry_fee_paid': r.entry_fee_paid,
             'registered_at': r.registered_at,
         }

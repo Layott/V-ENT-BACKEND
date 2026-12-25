@@ -44,6 +44,7 @@ from . import attendance
 #: The sheets the export offers; anything else is refused, not guessed at.
 SHEETS = ('attendees', 'tiers', 'funnel', 'sales')
 from . import funnel as _funnel
+from . import money as _money
 from .models import Event, EventManager, Ticket, TicketTier
 from vent_auth import inputs
 
@@ -152,7 +153,11 @@ def compute(event):
         tiers.append({
             'tier_id': tier.id,
             'name': tier.name,
-            'price_ngn': tier.price,
+            # The price as set, in the event's currency, and its naira value
+            # today (inbox 642). For a naira event the two are the same.
+            'currency': event.currency or 'NGN',
+            'price_local': tier.price,
+            'price_ngn': _money.tier_ngn(event, tier.price),
             'capacity': capacity,
             'sold': sold,
             # Negative would be a bug elsewhere, and reporting it as negative

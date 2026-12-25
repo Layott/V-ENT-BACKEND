@@ -2254,6 +2254,7 @@ def get_tournament_participants(request, tournament_id):
                 'win_rate': round(wins * 100 / matches) if matches else None,
                 'final_position': r.final_position,
                 'status': r.status,
+                'status_said': r.status_said,
                 'entry_fee_paid': r.entry_fee_paid,
                 'registered_at': r.registered_at,
             })

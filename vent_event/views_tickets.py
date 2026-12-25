@@ -132,17 +132,34 @@ def serialize_tier(tier, viewer=None):
     tier_only = availability.tier_available(tier)
     room = availability.event_room(tier.event, getattr(tier, 'day', None))
 
+    # An event priced in another currency (inbox 642): the tier's numbers are
+    # in that currency, and the naira and coin figures are today's conversion,
+    # shown beside it and never charged. None when the rate cannot be asked.
+    from . import money as _money
+    currency = _money.currency_of(tier.event)
+    list_ngn = _money.tier_ngn(tier.event, tier.price)
+    now_ngn = _money.tier_ngn(tier.event, tier.price_for(1))
+
+    def _vc(amount_ngn):
+        return _ngn_to_coins(amount_ngn) if amount_ngn is not None else None
+
     return {
         'id': tier.id,
         'name': tier.name,
-        'price_ngn': float(tier.price),
-        'price_vc': _ngn_to_coins(tier.price),
-        'price': _ngn_to_coins(tier.price),   # VC - the list price
+        'currency': currency,
+        # The price as the organiser set it and the buyer pays it, in
+        # `currency`. For a naira event it is the naira price.
+        'price_local': float(tier.price),
+        'price_now_local': float(tier.price_for(1)),
+        'is_free': not tier.price_for(1) > 0,
+        'price_ngn': float(list_ngn) if list_ngn is not None else None,
+        'price_vc': _vc(list_ngn),
+        'price': _vc(list_ngn),   # VC - the list price
         # What ONE ticket costs right now, once an early bird has ended. The
         # card showed `price` while the checkout quoted `price_for(1)`, so on
         # 12 September a card read "2 VC" and the modal under it "3 VC". One
         # number, computed once, for both.
-        'price_now_vc': _ngn_to_coins(tier.price_for(1)),
+        'price_now_vc': _vc(now_ngn),
         'early_bird_ended': bool(tier.early_bird_quantity and tier.early_bird_price is not None
                                  and int(tier.sold) >= int(tier.early_bird_quantity)),
         'quantity': tier.quantity,
@@ -178,9 +195,9 @@ def serialize_tier(tier, viewer=None):
         # actually renders. Sent rather than derived, because a panel dividing
         # naira by a rate to get coins is a second copy of the conversion and
         # the two round differently on the tiers where it matters.
-        'group_price_vc': (_ngn_to_coins(tier.group_price)
+        'group_price_vc': (_vc(_money.tier_ngn(tier.event, tier.group_price))
                            if tier.group_price is not None else None),
-        'early_bird_price_vc': (_ngn_to_coins(tier.early_bird_price)
+        'early_bird_price_vc': (_vc(_money.tier_ngn(tier.event, tier.early_bird_price))
                                 if tier.early_bird_price is not None else None),
         # The code itself is never sent. Whether one exists is not a secret;
         # what it is, is.
@@ -189,7 +206,7 @@ def serialize_tier(tier, viewer=None):
         # only: their code is the key and is never published.
         'unlocked_by': ({'id': tier.unlocked_by_id, 'name': tier.unlocked_by.name}
                         if tier.unlocked_by_id else None),
-        'price_now_ngn': float(tier.price_for(1)),
+        'price_now_ngn': float(now_ngn) if now_ngn is not None else None,
     }
 
 
@@ -216,6 +233,9 @@ def serialize_ticket(ticket):
         'checked_in_gate': ticket.checked_in_gate,
         'price_vc': ticket.price_vc,
         'price_ngn': float(ticket.price_ngn),
+        # What it cost in the currency the event is priced in (inbox 642).
+        'price_currency': ticket.price_currency or 'NGN',
+        'price_local': float(ticket.price_local),
         'purchased_at': ticket.purchased_at,
         'checked_in_at': ticket.checked_in_at,
         # Which day this ticket admits, from the tier. My tickets drew the
@@ -366,6 +386,11 @@ def ticket_quote(request, event_id):
     # default. The fee lands in a different place on each, and the panel has
     # to say the right one.
     channel = 'naira' if inputs.read_text(request.query_params, 'channel', max_length=10) == 'naira' else 'wallet'
+    # An event priced in another currency is paid by card in it (inbox 642),
+    # so its fee lands where a card's does.
+    from . import money as _money
+    if _money.is_foreign(event):
+        channel = 'naira'
     # A promo code, quoted rather than refused: the panel shows the price
     # without it and says why the code did not take.
     from . import promos as _promos
@@ -373,8 +398,12 @@ def ticket_quote(request, event_id):
     promo_code = inputs.read_text(request.GET, 'promo', max_length=60)
     if promo_code:
         promo, promo_error = _promos.resolve(event, promo_code, tier, quantity)
-    priced = _ledger.quote(tier, quantity, event, buyer=_maybe_viewer(request),
-                           channel=channel, promo=promo)
+    from vent_auth import flutterwave_currency as _fx
+    try:
+        priced = _ledger.quote(tier, quantity, event, buyer=_maybe_viewer(request),
+                               channel=channel, promo=promo)
+    except _fx.CurrencyError as exc:
+        return _error(exc.message, exc.code, status.HTTP_503_SERVICE_UNAVAILABLE)
 
     # Why the unit price is what it is, as a code rather than a sentence, so
     # the screen says it in the reader's language. `list` means nothing moved
@@ -390,10 +419,20 @@ def ticket_quote(request, event_id):
 
     # What the SAME purchase would cost at the plain list price, so a panel can
     # say what the group rate saved without doing arithmetic of its own.
-    list_unit_vc = _ngn_to_coins(tier.price)
+    list_unit_vc = _ngn_to_coins(_money.to_ngn(tier.price, priced['rate']))
 
     return _ok(
         {
+            # The same purchase in the currency the event is priced in: what a
+            # card is charged for a GBP event. Equal to the naira for a naira one.
+            'currency': priced['currency'],
+            'rate': str(priced['rate']),
+            'unit_local': float(priced['unit_local']),
+            'list_unit_local': float(priced['list_unit_local']),
+            'tickets_local': float(priced['tickets_local']),
+            'buyer_fee_local': float(priced['buyer_fee_local']),
+            'total_local': float(priced['total_local']),
+            'pay_by_card_only': _money.is_foreign(event),
             'tier_id': tier.id,
             'tier_name': tier.name,
             'quantity': quantity,
@@ -435,16 +474,21 @@ def ticket_quote(request, event_id):
                 'applied': promo is not None,
                 'error': promo_error,
                 'saving_ngn': float(priced['promo_saving_ngn']),
+                'saving_local': float(priced['promo_saving_local']),
                 'saving_vc': priced['promo_saving_vc'],
             } if promo_code else None,
             # The two rules a panel needs in order to SAY what is on offer
             # before somebody has typed a quantity that reaches it.
             'group_min': tier.group_min,
-            'group_unit_vc': (_ngn_to_coins(tier.group_price)
+            'group_unit_vc': (_ngn_to_coins(_money.to_ngn(tier.group_price, priced['rate']))
                               if tier.group_price is not None else None),
+            'group_unit_local': (float(tier.group_price)
+                                 if tier.group_price is not None else None),
             'early_bird_quantity': tier.early_bird_quantity,
-            'early_bird_unit_vc': (_ngn_to_coins(tier.early_bird_price)
+            'early_bird_unit_vc': (_ngn_to_coins(_money.to_ngn(tier.early_bird_price, priced['rate']))
                                    if tier.early_bird_price is not None else None),
+            'early_bird_unit_local': (float(tier.early_bird_price)
+                                      if tier.early_bird_price is not None else None),
             'sold': int(tier.sold),
         },
         'Quote ready.',
@@ -626,7 +670,21 @@ def buy_ticket(request, event_id):
         # The buyer, so a member is CHARGED the discount the quote showed
         # them. Passing nobody here is how a panel and a checkout end up
         # answering two different questions about one price.
-        priced = _ledger.quote(tier, quantity, event, buyer=user, promo=promo)
+        from . import money as _money
+        from vent_auth import flutterwave_currency as _fx
+        try:
+            priced = _ledger.quote(tier, quantity, event, buyer=user, promo=promo)
+        except _fx.CurrencyError as exc:
+            return _error(exc.message, exc.code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        # Priced in pounds (inbox 642): coins cannot pay it. The buyer pays
+        # the organiser's price exactly, by card, at the card checkout, which
+        # attaches the tickets to this account the same way.
+        if _money.is_foreign(event) and priced['total_local'] > 0:
+            return _error(
+                'Tickets for this event are paid by card in %s.' % priced['currency'],
+                _money.CODE_PAY_BY_CARD, status.HTTP_409_CONFLICT,
+                extra={'currency': priced['currency'],
+                       'total_local': float(priced['total_local'])})
         unit_ngn = priced['unit_ngn']
         unit_vc = priced['unit_vc']
         # What leaves the buyer's wallet. With the fee on the organiser this is
@@ -672,6 +730,7 @@ def buy_ticket(request, event_id):
             tickets.append(Ticket.objects.create(
                 event=event, tier=tier, user=user, code=_new_code(),
                 price_vc=unit_vc, price_ngn=unit_ngn, promo=promo,
+                price_currency=priced['currency'], price_local=priced['unit_local'],
                 # No name given means the buyer is the attendee, which is what
                 # the door needs to see on the pass.
                 attendee_name=((who.get('name') or '').strip()

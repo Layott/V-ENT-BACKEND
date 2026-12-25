@@ -540,6 +540,9 @@ class TournamentRegistration(models.Model):
         'TournamentSquad', on_delete=models.CASCADE, null=True, blank=True,
         related_name='registrations')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    # The organiser declined this entry. It is stored as withdrawn, as every
+    # rule about who is still in reads it; this says who ended it (inbox 736).
+    turned_down = models.BooleanField(default=False)
     registered_at = models.DateTimeField(auto_now_add=True)
     entry_fee_paid = models.BooleanField(default=False)
     payment_reference = models.CharField(max_length=255, blank=True)
@@ -591,6 +594,12 @@ class TournamentRegistration(models.Model):
         adding the third did not mean editing every caller and missing one.
         """
         return self.squad or self.team or self.user
+
+    @property
+    def status_said(self):
+        """The status as a person reads it: 'not_accepted' for an entry the
+        organiser declined, which 'withdrawn' would blame on the player."""
+        return 'not_accepted' if self.turned_down and self.status == 'withdrawn' else self.status
 
     @property
     def entrant_kind(self):

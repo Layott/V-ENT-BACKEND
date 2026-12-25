@@ -599,6 +599,26 @@ def event_manager_detail(request, event_id, manager_id):
     return _ok({}, 'Removed.')
 
 @api_view(['GET'])
+def event_access(request, event_id):
+    """GET /event/{id}/access/ - what this viewer may do with the event.
+
+    Inbox 692 (11 December 2026, parity of 685 on tournaments): the page offered
+    its organiser links to the creator alone. 200 to everybody, every flag false
+    for a stranger or a signed-out caller; `permissions.access_payload` decides.
+    """
+    from .permissions import access_payload
+    from .refs import event_by_ref
+
+    event = event_by_ref(event_id)
+    if event is None:
+        return _err('Event not found.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    user = None
+    if request.headers.get('Authorization'):
+        user, _refused = actor_from_request(request)
+    return _ok(access_payload(user, event), 'Access')
+
+
+@api_view(['GET'])
 def my_events(request):
     """GET /event/my-events/ - the events this person runs.
 

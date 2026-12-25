@@ -96,7 +96,7 @@ def _export_payload(user):
         'tournaments': [
             {
                 'tournament': row.tournament.tournament_title,
-                'status': row.status,
+                'status': row.status_said,
                 'registered_at': row.registered_at.isoformat() if row.registered_at else None,
                 'entry_fee_paid': row.entry_fee_paid,
             }

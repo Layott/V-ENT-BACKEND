@@ -59,10 +59,45 @@ def add(event, actor, person, email, role):
         return {'invite': offer_role(RoleInvite.KIND_EVENT, event, email, role, actor)}
     manager, made = EventManager.objects.get_or_create(
         event=event, user=person, defaults={'role': role, 'added_by': actor})
+    changed = False
     if not made and manager.role != role:
         manager.role = role
         manager.save(update_fields=['role'])
+        changed = True
+    if made or changed:
+        tell_helper(event, actor, person, role)
     return {'manager': manager, 'made': made}
+
+
+def tell_helper(event, actor, person, role):
+    """A new helper is told, in the bell and by email, with the way in.
+
+    The event twin of vent_tournament/staff_add.tell_helper (inbox 684, 692,
+    11 December 2026): somebody added to an event, or moved between the door
+    and managing it, was changed in silence and had no link to what they had
+    been given. Never raises: the role stands whether or not the message goes.
+    """
+    try:
+        from vent_auth.views_notifications import create_notification
+        name = event.name or 'an event'
+        who = getattr(actor, 'username', '') or 'The organiser'
+        ref = event.slug or ''
+        if role == 'door':
+            title = 'You are on the door at %s' % name
+            body = ('%s put you on the door at %s. Open the door list to check '
+                    'tickets in.' % (who, name))
+            link = ('/events/%s/attendees' % ref) if ref else ''
+        else:
+            title = 'You are helping run %s' % name
+            body = ('%s added you as a manager on %s. Open the event console to '
+                    'start.' % (who, name))
+            link = ('/events/%s/manage' % ref) if ref else ''
+        create_notification(person, 'event', title, body, link=link,
+                            metadata={'event': ref, 'kind': 'manager_added', 'role': role})
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception('could not tell event helper %s',
+                                              getattr(person, 'pk', None))
 
 
 def check_wizard_list(raw, *, organiser_id):

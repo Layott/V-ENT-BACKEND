@@ -310,6 +310,7 @@ def registrations(request, tournament_id):
             'registrations': [{
                 'id': r.pk,
                 'status': r.status,
+                'status_said': r.status_said,
                 'entry_fee_paid': r.entry_fee_paid,
                 'registered_at': r.registered_at,
                 # One accessor, so a squad is listed by its own name rather
@@ -357,7 +358,11 @@ def registrations(request, tournament_id):
             # Turned down and paid back: letting them in now would be a free place.
             return _err('This entry was declined and its fee given back. It cannot be let in again.',
                         'ENTRY_REFUNDED', status.HTTP_409_CONFLICT)
-        rows.update(status=new_status)
+        if decision == 'decline':
+            # An entry that had already ended keeps its own reason.
+            rows.exclude(status='withdrawn').update(status=new_status, turned_down=True)
+        else:
+            rows.update(status=new_status, turned_down=False)
 
     # The welcome goes to each entrant the moment they are let in (inbox 663).
     # Once per registration, so accepting somebody twice sends nothing more.

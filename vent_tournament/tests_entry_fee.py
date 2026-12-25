@@ -226,9 +226,26 @@ class WhoBearsTheFeeTests(TestCase):
         page = client_for(self.player).get(
             '/tournament/view-tournament/%s/' % self.t.tournament_id).json()['data']
         self.assertEqual((page['place_ended'], page['place_refund_vc']), ('not_accepted', 31))
+        # The organiser's own list says they declined it, not that the player left.
+        row = client_for(self.org).get(
+            '/tournament/%s/registrations/' % self.t.tournament_id).json()['data']['registrations'][0]
+        self.assertEqual((row['status'], row['status_said']), ('withdrawn', 'not_accepted'))
         figures = ledger.balances(self.t)
         self.assertEqual((figures['organiser_owed_ngn'], figures['platform_fee_ngn']),
                          (Decimal('0'), Decimal('0')))
+
+    def test_a_free_entry_let_in_after_a_decline_is_no_longer_declined(self):
+        self.t.entry_fee, self.t.approve_registrations = 'Free', True
+        self.t.save(update_fields=['entry_fee', 'approve_registrations'])
+        reg = TournamentRegistration.objects.create(tournament=self.t, user=self.player)
+        for decision, said in (('decline', 'not_accepted'), ('accept', 'confirmed')):
+            client_for(self.org).post(
+                '/tournament/%s/registrations/' % self.t.tournament_id,
+                {'decision': decision, 'registration_ids': [reg.pk]}, format='json')
+            reg.refresh_from_db()
+            self.assertEqual(reg.status_said, said)
+        reg.status = 'withdrawn'
+        self.assertEqual(reg.status_said, 'withdrawn')
 
     def test_the_short_balance_counts_the_fee(self):
         self.t.fee_bearer = 'player'

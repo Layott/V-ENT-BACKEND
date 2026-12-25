@@ -34,7 +34,7 @@ from . import views_tiers
 from . import views_site
 from . import views_limits
 from . import views_short_links
-from .views import create_event, get_all_events, view_event, edit_event
+from .views import create_event, get_all_events, view_event, edit_event, price_currencies
 from .views_tickets import (
     ticket_types, ticket_quote, buy_ticket, my_tickets, check_in_ticket,
     event_attendees,
@@ -53,7 +53,7 @@ from .views_vendors import (
 )
 from .views_promos import (
     event_referrals, event_referral_detail, event_promos, event_promo_detail,
-    event_managers, event_manager_detail, my_events,
+    event_managers, event_manager_detail, my_events, event_access,
 )
 from .views_linking import (
     event_tournaments, linkable_tournaments, link_tournament, unlink_tournament,
@@ -63,6 +63,9 @@ from .views_linking import (
 
 urlpatterns = [
     path("create-event/", create_event, name="create_event"),
+    # Which currencies an event's ticket prices may be set in (inbox 642).
+    # A literal segment, so it sits above every <event_id> pattern.
+    path("price-currencies/", price_currencies, name="price_currencies"),
     path("get-all-events/", get_all_events, name="get_all_events"),
     path("view-event/<str:event_id>/", view_event, name="view_event"),
     path("edit-event/<str:event_id>/", edit_event, name="edit_event"),
@@ -348,6 +351,9 @@ urlpatterns = [
     path("<str:event_id>/promos/", event_promos, name="event_promos"),
     path("<str:event_id>/promos/<int:promo_id>/", event_promo_detail, name="event_promo_detail"),
     path("<str:event_id>/managers/", event_managers, name="event_managers"),
+    # What the viewer may do here (inbox 692): 200 to everybody, flags false
+    # for a stranger, so the event page shows a helper their way in.
+    path("<str:event_id>/access/", event_access, name="event_access"),
     path("<str:event_id>/managers/<int:manager_id>/", event_manager_detail, name="event_manager_detail"),
 
     # Who reached the payment page and never paid, and the one reminder
