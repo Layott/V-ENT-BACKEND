@@ -67,8 +67,10 @@ class SampleFeedTests(Base):
         play(semis[0], 2, 1)
         BracketMatch.objects.filter(pk=semis[1].pk).update(
             status='in_progress', station='Station 1', score_p1=1, score_p2=0, best_of=3)
+        BracketMatch.objects.filter(pk=semis[1].pk).update(half_time=[{'game': 1, 'p1': 1, 'p2': 0}])
         final = knockout.matches.get(round_number=2, match_number=1)
-        BracketMatch.objects.filter(pk=final.pk).update(station='Station 1')
+        BracketMatch.objects.filter(pk=final.pk).update(station='Station 1',
+                                                        half_time=[{'game': 1, 'p1': 1, 'p2': 1}])
         from vent_cards.models import GameCard, Lineup, LineupSlot
         lineup = Lineup.objects.create(tournament=t, user=regs[0].user, formation='4-3-3')
         for i, place in enumerate(('GK', 'LB', 'CB', 'CB', 'RB', 'CM', 'CM', 'CM', 'LW', 'ST', 'RW')):

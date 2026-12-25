@@ -21,6 +21,7 @@ from .serializers import serialize_event_card, serialize_event_detail
 from vent_auth import uploads
 from vent_auth import inputs
 from vent_auth import fuzzy
+from vent_reviews import service as reviews
 
 
 def _event_by_ref(ref, **extra):
@@ -509,8 +510,12 @@ def get_all_events(request):
     featured = list(base.order_by('-interaction_count')[:5])
     upcoming = list(base.filter(start_date__gte=now).order_by('start_date')[:5])
 
+    # One ratings query for every card on the page, whichever list it is in.
+    everything = list(base)
+    reviews.attach('event', everything + events + featured + upcoming)
+
     by_game = {}
-    for event in base:
+    for event in everything:
         game_name = event.game.game_title if event.game else 'Other'
         by_game.setdefault(game_name, []).append(serialize_event_card(request, event))
 
@@ -992,6 +997,10 @@ def edit_event(request, event_id):
     # save() adds `slug` itself when the name changed, so a rename keeps every
     # link ever shared instead of silently dropping the new slug.
     event.save(update_fields=updated + ['last_updated'])
+    if 'is_listed' in updated:
+        # A venue's permission to show an unlisted one ends here (inbox 651).
+        from vent_partners import shows
+        shows.end_if_public(shows.EVENT, event, user)
     # The tier prices moved to the new currency, saved with it (inbox 642).
     for tier in converted_tiers:
         tier.save(update_fields=['price', 'early_bird_price', 'group_price'])

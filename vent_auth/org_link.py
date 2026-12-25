@@ -40,7 +40,17 @@ def role_of(org, user):
     return membership.role if membership else None
 
 
-def resolve(value, user):
+def holds(org, user, area):
+    """Whether they own the organisation or hold that area of it."""
+    if user is None or org is None:
+        return False
+    if org.org_owner_id == user.user_id:
+        return True
+    row = OrgMember.objects.filter(org=org, user=user).first()
+    return bool(row and row.may_run(area))
+
+
+def resolve(value, user, area=None):
     """The organisation this person means, or an error to answer with.
 
     Returns `(organization, error_code)`. Exactly one is not None, except when
@@ -64,7 +74,7 @@ def resolve(value, user):
     if org is None:
         return None, 'ORG_NOT_FOUND'
 
-    if role_of(org, user) not in MAY_LINK:
+    if role_of(org, user) not in MAY_LINK or (area and not holds(org, user, area)):
         # Refused rather than ignored. Silently dropping it would create the
         # tournament under the person's own name and tell them it worked, and
         # they would find out when it never appeared on the organisation.
@@ -73,7 +83,7 @@ def resolve(value, user):
     return org, None
 
 
-def mine(user):
+def mine(user, area=None):
     """The organisations this person may run something in the name of.
 
     What the picker in each wizard is filled from. Somebody in none of them
@@ -91,4 +101,5 @@ def mine(user):
     seen = {}
     for org in list(owned) + list(joined):
         seen[org.org_id] = org
-    return sorted(seen.values(), key=lambda o: (o.org_name or '').lower())
+    return sorted((o for o in seen.values() if not area or holds(o, user, area)),
+                  key=lambda o: (o.org_name or '').lower())

@@ -20,6 +20,7 @@ from .permissions import may_run_event
 from .views_tickets import _authenticate, _error, _ok, _ngn_to_coins, CODE_ALPHABET
 from vent_auth import inputs, uploads
 from vent_auth import coins
+from vent_reviews import service as reviews
 
 
 def _event_by_ref(ref, **extra):
@@ -51,7 +52,7 @@ def _abs(request, filefield):
         return None
 
 
-def serialize_product(request, p, vendor=None):
+def serialize_product(request, p, vendor=None, ratings=None):
     """One item on a stall.
 
     `vendor` is passed in wherever the caller already holds it, because
@@ -89,11 +90,14 @@ def serialize_product(request, p, vendor=None):
         'vendor_id': p.vendor_id,
         'vendor_slug': stall.slug if stall else None,
         'vendor_name': stall.name if stall else None,
+        # A list passes `ratings`, asked once for all its products.
+        'rating': ratings[p.id] if ratings is not None else reviews.rating_of('product', p),
     }
 
 
-def serialize_vendor(request, v, include_products=False):
+def serialize_vendor(request, v, include_products=False, product_ratings=None):
     data = {
+        'rating': reviews.rating_of('stall', v),
         'id': v.id,
         'event_id': v.event_id,
         'name': v.name,
@@ -125,9 +129,12 @@ def serialize_vendor(request, v, include_products=False):
                               .values_list('category', flat=True) if c}),
     }
     if include_products:
+        products = list(v.products.filter(is_active=True))
+        if product_ratings is None:
+            product_ratings = reviews.ratings('product', [p.pk for p in products])
         data['products'] = [
-            serialize_product(request, p, vendor=v)
-            for p in v.products.filter(is_active=True)
+            serialize_product(request, p, vendor=v, ratings=product_ratings)
+            for p in products
         ]
     return data
 
@@ -145,14 +152,20 @@ def event_vendors(request, event_id):
     # Open stalls only. A pending one is waiting for the organiser and a
     # closed one has gone; neither belongs on the event page.
     vendors = event.vendors.filter(status__in=Vendor.OPEN_STATUSES).prefetch_related('products')
+    vendors = reviews.attach('stall', vendors)
+    product_ratings = reviews.ratings('product', VendorProduct.objects.filter(
+        vendor__in=vendors).values_list('pk', flat=True))
+
     return _ok(
         {
             'event_id': event.event_id,
             'event_name': event.name,
             # Products included: the shop page browses across every stall's
             # catalogue, not just the stall list.
-            'vendors': [serialize_vendor(request, v, include_products=True) for v in vendors],
-            'count': vendors.count(),
+            'vendors': [serialize_vendor(request, v, include_products=True,
+                                         product_ratings=product_ratings)
+                        for v in vendors],
+            'count': len(vendors),
         },
         'Vendors retrieved.',
     )

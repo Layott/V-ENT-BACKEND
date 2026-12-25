@@ -152,6 +152,8 @@ INSTALLED_APPS = [
     'vent_sites',
     # Circuits (P5): seasons of tournaments ranked as one competition.
     'vent_circuits',
+    # One Review model for everything sold or shown (inbox 721, R90).
+    'vent_reviews',
 ]
 
 MIDDLEWARE = [

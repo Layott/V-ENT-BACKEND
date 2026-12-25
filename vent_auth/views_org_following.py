@@ -201,7 +201,10 @@ def my_organizations(request):
             'role': org_link.role_of(org, user),
             'logo': _media(request, getattr(org, 'logo', None)),
         }
-        for org in org_link.mine(user)
+        # `?for=tournaments` for the tournament wizard: attaching one takes
+        # that area (inbox 645).
+        for org in org_link.mine(
+            user, area='tournaments' if request.query_params.get('for') == 'tournaments' else None)
     ]
     return _ok({'organizations': rows, 'count': len(rows)},
                'Organizations you can run things under.')

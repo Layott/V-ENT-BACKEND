@@ -704,6 +704,16 @@
     "first_seen": "2026-09-12",
     "since": "2026-09-12"
   },
+  "reviews": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
+  },
+  "reviews self-test": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
+  },
   "role walks": {
     "count": 0,
     "first_seen": "2026-09-30",

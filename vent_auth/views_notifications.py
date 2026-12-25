@@ -11,6 +11,8 @@ Read endpoints authenticate with the standard Bearer helper
 `views_profile._user_from_bearer` and speak the {status, data, message}
 envelope like the rest of vent_auth.
 """
+import contextlib
+import contextvars
 import logging
 
 from vent.settings import FRONTEND_URL
@@ -39,6 +41,20 @@ _CATEGORY_MAX = 40
 # §1.2 - fire-and-forget writer
 # ---------------------------------------------------------------------------
 
+_silent = contextvars.ContextVar('vent_notifications_silent', default=False)
+
+
+@contextlib.contextmanager
+def nobody_told():
+    """For work about to be rolled back (a preview): the rows would go with it,
+    an email, a push or a Discord message would not."""
+    token = _silent.set(True)
+    try:
+        yield
+    finally:
+        _silent.reset(token)
+
+
 def create_notification(user, category, title, body='', link='', metadata=None, email=True):
     """Create a single notification. Fire-and-forget.
 
@@ -50,6 +66,8 @@ def create_notification(user, category, title, body='', link='', metadata=None, 
     thing (a ticket with its QR code, a registration receipt, a payout
     decision): the generic copy would be a second email about one event.
     """
+    if _silent.get():
+        return None
     try:
         if not isinstance(user, Users):
             user = Users.objects.filter(pk=user).first()

@@ -23,6 +23,7 @@ from .models import Invoice, Subscription
 from .permissions import error, may_manage_plan, ok, require_viewer
 from .views_plans import _plan_by_ref
 from vent_auth import inputs
+from vent_reviews import service as reviews
 
 
 def _resolve(request, ref):
@@ -66,8 +67,10 @@ def members(request, ref):
     if state in dict(states.CHOICES):
         rows = rows.filter(state=state)
 
+    shown = list(rows[:500])
+    reviews.attach('membership', [s.plan for s in shown])
     listed = [serializers.subscription_row(s, request=request, for_organiser=True)
-              for s in rows[:500]]
+              for s in shown]
 
     counts = {row['state']: row['n'] for row in Subscription.objects.filter(
         plan=plan).values('state').annotate(n=Count('subscription_id'))}
@@ -273,7 +276,7 @@ def org_overview(request):
     total_monthly = 0
     total_owed = 0
     total_past_due = 0
-    for plan in org.plans.select_related('org', 'owner'):
+    for plan in reviews.attach('membership', org.plans.select_related('org', 'owner')):
         # `Plan.live_subscriptions`, the same function the plan's public page
         # counts with, so "members" means the same number on both screens. The
         # walk on 8 September had the public page saying "1 members" and this

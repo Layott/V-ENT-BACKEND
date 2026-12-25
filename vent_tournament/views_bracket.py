@@ -265,6 +265,13 @@ def report_match_score(request, match_id):
     if not results.players_report(tournament):
         return _err('This tournament records results via the organizer', 'ORGANIZER_ONLY_MODE', http.HTTP_409_CONFLICT)
 
+    period = inputs.read_text(request.data, 'period', max_length=8) or 'full'
+    if period not in ('full', 'half'):
+        return _err('Say whether this is the half-time or the full-time score.', 'VALIDATION_FAILED',
+                    http.HTTP_400_BAD_REQUEST, field_errors={'period': ['full or half']})
+    if period == 'half':
+        return _report_half(request, user, match)
+
     if match.status in ('completed', 'bye'):
         return _err('This match is already finished', 'STATE_CONFLICT', http.HTTP_409_CONFLICT)
     if match.status == 'disputed':
@@ -314,7 +321,7 @@ def report_match_score(request, match_id):
             games=decision.games, evidence_url=evidence_url,
         )
         (MatchScore.objects
-            .filter(match=locked, confirmed=False, superseded_by__isnull=True)
+            .filter(match=locked, confirmed=False, superseded_by__isnull=True, period='full')
             .exclude(pk=submission.pk)
             .update(superseded_by=submission))
 
@@ -333,6 +340,74 @@ def report_match_score(request, match_id):
         'status': 'pending_opponent_confirm',
         'awaiting_confirmation': True,
     }, 'Score reported. Awaiting opponent confirmation.')
+
+
+# ---------------------------------------------------------------------------
+# Half time (inbox 653): report-score and confirm-score with period 'half'
+# ---------------------------------------------------------------------------
+
+def _result_refused(exc, status_code=None):
+    conflict = ('HALF_TIME_OFF', 'STATE_CONFLICT', 'FULL_TIME_ALREADY_REPORTED',
+                'HALF_TIME_ALREADY_SET', 'HALF_TIME_DISPUTED', 'PARTICIPANTS_NOT_SET')
+    return _err(exc.message or 'That half-time score cannot stand for this match.', exc.code,
+                status_code or (http.HTTP_409_CONFLICT if exc.code in conflict
+                                else http.HTTP_400_BAD_REQUEST),
+                field_errors={exc.field: [exc.code]} if exc.field else None)
+
+
+def _report_half(request, user, match):
+    """A side's half-time score. It ends nothing and moves nobody on, so it
+    needs no screenshot."""
+    evidence_url = (inputs.read_text(request.data, 'screenshot_url', max_length=1000)
+                    or inputs.read_text(request.data, 'evidence_url', max_length=1000))
+    try:
+        report = results.report_half(
+            match, user, request.data.get('score_p1'), request.data.get('score_p2'),
+            game=request.data.get('game'), evidence_url=evidence_url)
+    except results.ResultError as exc:
+        return _result_refused(exc)
+    return _ok({'match_id': match.id, 'score_submission_id': report.id, 'period': 'half',
+                'game': report.game, 'status': match.status, 'awaiting_confirmation': True},
+               'Half-time score sent. Awaiting opponent confirmation.')
+
+
+def _confirm_half(request, user, match):
+    """The opponent agrees a half-time report, or rejects it, which puts it to
+    the organiser and stops nothing else."""
+    reports = results.pending_half_reports(match)
+    game = inputs.read_int(request.data, 'game', minimum=1, maximum=99)
+    if game:
+        reports = reports.filter(game=game)
+    report = reports.first()
+    if report is None:
+        return _err('No half-time score is waiting for you.', 'STATE_CONFLICT', http.HTTP_409_CONFLICT)
+    if report.submitted_by_id == user.user_id:
+        return _err('The opponent must confirm the score you reported', 'FORBIDDEN',
+                    http.HTTP_403_FORBIDDEN)
+    if results.disputed_half(match, report):
+        return _err('The organiser is deciding the half-time score.', 'HALF_TIME_DISPUTED',
+                    http.HTTP_409_CONFLICT)
+
+    if not inputs.read_bool(request.data, 'agree'):
+        description = (inputs.read_text(request.data, 'dispute_description', max_length=inputs.LONGEST_TEXT)
+                       or inputs.read_text(request.data, 'description', max_length=inputs.LONGEST_TEXT))
+        if not description:
+            return _err('A reason is required when rejecting the score', 'VALIDATION_FAILED',
+                        http.HTTP_400_BAD_REQUEST, field_errors={'dispute_description': ['required']})
+        try:
+            dispute = results.reject_half(match, report, user, description)
+        except results.ResultError as exc:
+            return _result_refused(exc)
+        _notify_dispute_raised(match.tournament, match)
+        return _ok({'match_id': match.id, 'status': match.status, 'period': 'half',
+                    'dispute_id': dispute.id}, 'Half-time score rejected - dispute opened.')
+
+    try:
+        locked = results.confirm_half(match, report, confirmed_by=user)
+    except results.ResultError as exc:
+        return _result_refused(exc)
+    return _ok({'match_id': locked.id, 'status': locked.status, 'period': 'half',
+                'half_time': locked.half_time}, 'Half-time score confirmed.')
 
 
 # ---------------------------------------------------------------------------
@@ -357,11 +432,14 @@ def confirm_match_score(request, match_id):
 
     if not results.players_report(tournament):
         return _err('This tournament records results via the organizer', 'ORGANIZER_ONLY_MODE', http.HTTP_409_CONFLICT)
+    if inputs.read_text(request.data, 'period', max_length=8) == 'half':
+        return _confirm_half(request, user, match)
     if match.status != 'pending_opponent_confirm':
         return _err('No score is awaiting confirmation on this match', 'STATE_CONFLICT', http.HTTP_409_CONFLICT)
 
     submission = (
-        MatchScore.objects.filter(match=match, confirmed=False, superseded_by__isnull=True)
+        MatchScore.objects.filter(match=match, confirmed=False, superseded_by__isnull=True,
+                                  period='full')
         .order_by('-submitted_at').first()
     )
     if submission is None:
@@ -466,7 +544,8 @@ def raise_dispute(request, match_id):
     evidence_urls = [inputs.read_text({'evidence_urls': u}, 'evidence_urls', max_length=1000)
                      for u in evidence_urls[:5]]
 
-    if TournamentDispute.objects.filter(match=match, raised_by=user, status__in=('open', 'under_review')).exists():
+    if TournamentDispute.objects.filter(match=match, raised_by=user, period='full',
+                                        status__in=('open', 'under_review')).exists():
         return _err('You already have an open dispute on this match', 'DISPUTE_ALREADY_OPEN',
                     http.HTTP_409_CONFLICT)
 
@@ -528,8 +607,12 @@ def match_detail(request, match_id):
             'evidence_url': s.evidence_url,
             'confirmed': s.confirmed,
             'submitted_at': s.submitted_at,
+            # 'half' rows are half-time reports of one game (inbox 653).
+            'period': s.period,
+            'game': s.game,
         }
-        for s in match.score_submissions.filter(superseded_by__isnull=True).select_related('submitted_by')
+        for s in match.score_submissions.filter(superseded_by__isnull=True, rejected=False)
+        .select_related('submitted_by')
     ]
 
     from . import match_shape, stage_engine, stage_settings
@@ -549,6 +632,8 @@ def match_detail(request, match_id):
     fixed = reopen_refusal(match) if manages else None
     body.update({
         'score_submissions': submissions,
+        # Whether half-time scores are kept here (football, the option on).
+        'half_time_on': results.half_time_on(match),
         # Who records, so the room offers Report only where it works.
         'score_confirmation_mode': match.tournament.score_confirmation_mode,
         'players_report': results.players_report(match.tournament),
@@ -574,7 +659,7 @@ def match_detail(request, match_id):
         # the same button again.
         'my_dispute': (lambda d: {'status': d.status, 'note': d.resolution_note,
                                   'at': d.created_at} if d else None)(
-            match.disputes.filter(raised_by=user).order_by('-created_at').first()),
+            match.disputes.filter(raised_by=user, period='full').order_by('-created_at').first()),
         'room_host': settings.get('room_host', 'p1'),
         'room_settings': settings.get('room_settings', ''),
         'check_in_minutes': settings.get('check_in_minutes', 0),

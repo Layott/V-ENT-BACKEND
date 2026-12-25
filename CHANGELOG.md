@@ -7,11 +7,18 @@ Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one p
 ### Added
 - An event's tickets can be priced and charged in any currency the payment account takes, pounds included.
 - `GET /event/<name>/access/` says what the reader may do on an event; a new helper is told and given the way in.
+- An organiser can allow an approved venue partner to show a private tournament or an unlisted event, and take it back; the partner API then answers for it to that partner only, with `show_on`.
+- The people who hold an organisation's tournaments area can run its tournaments; money, prizes, helpers and cancelling stay the organiser's.
+- Reviews: one model for events, tournaments, stalls, products, marketplace listings, series, memberships and Premium, written only by people who used the thing, with reporting and moderation. The old marketplace and anime ratings moved into it.
+- `GET /reviews/waiting/` lists what a signed-in person can still review.
+- Football half-time scores: reported, confirmed, disputed and corrected apart from the full-time score, and on the overlay feed, exports, venue file and partner bracket.
 
 ### Security
 - The sign-in screen's email lookup answers only what comes next and is limited. The old one gave a username for any email address.
+- The partner API no longer answers for an unlisted event by its id unless its organiser has allowed that partner.
 
 ### Fixed
+- Attaching a tournament to an organisation takes the tournaments area, and somebody who plays cannot rule their own side's dispute.
 - An entry the organiser declined is told apart from one the player took back.
 - `api.v-ent.co/favicon.ico` answers.
 - Somebody still waiting to be accepted is not on the stream, and putting them in a match accepts them.

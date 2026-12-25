@@ -30,6 +30,7 @@ from .views_promos import _actor_for_event, event_by_ref
 from .views_tickets import _error, _ok
 from .views_vendors import _vendor_by_ref, serialize_vendor
 from vent_auth import inputs
+from vent_reviews import service as reviews
 
 DECISIONS = {
     # decision: (statuses it may be taken from, status it lands on)
@@ -67,7 +68,7 @@ def event_stalls_manage(request, event_id):
         return err
     stalls = (event.vendors.select_related('owner')
               .order_by('status', 'name'))
-    rows = [_stall_row(request, s) for s in stalls]
+    rows = [_stall_row(request, s) for s in reviews.attach('stall', stalls)]
     return _ok({
         'stalls': rows,
         'pending': sum(1 for r in rows if r['status'] == 'pending'),

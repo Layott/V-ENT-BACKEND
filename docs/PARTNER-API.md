@@ -139,9 +139,45 @@ credential.
 | GET | `/api/v1/players/<username>/` | `players:read` | By username, not by id |
 | GET | `/api/v1/rankings/` | `rankings:read` | |
 
-Only published, public records are ever returned. Drafts, private tournaments
-and anything belonging to a suspended account are not in these results, and no
-scope opens them.
+Only published, public records are returned. Drafts and anything belonging to a
+suspended account are not in these results, and no scope opens them. Private
+tournaments and unlisted events are not returned either, unless their organiser
+has allowed you to show them.
+
+The reads of a tournament also include `/api/v1/tournaments/<id>/stats/`
+(`tournaments:brackets:read`), and `/structure/` and `/standings/` under a slug
+or id (`tournaments:structure:read`).
+
+### Private tournaments and events at your venue
+
+An organiser can allow your venue to show one private tournament or unlisted
+event. They pick you by your public name on their own console; there is nothing
+for you to call. You need to be approved and to hold `tournaments:read` (for a
+tournament) or `events:read` (for an event).
+
+While the permission is live:
+
+- the reads above answer for that record to your keys, each with its own scope,
+  and it appears in your own `tournaments/` or `events/` list;
+- every such answer carries `show_on`, in `data` for a single read and on the
+  row in a list;
+- the fields are the ones a public record gives, and nothing more;
+- the answer is sent with `Cache-Control: no-store`.
+
+| `show_on` | Where you may show it |
+|---|---|
+| `screens` | The screens at your venue only |
+| `site` | Those screens and your website |
+
+A public record never carries `show_on`. A draft tournament is not returned even
+with a permission; it appears once it is published.
+
+Making the record public (or listing the event) also ends the permission; it
+does not come back if the record is made private again.
+
+The organiser can take the permission back at any time. Your very next read of
+that record answers `404` with the same body as a record that does not exist,
+so stop showing it then, and do not keep a copy to show later.
 
 ### Showing that the data came from V-ENT
 

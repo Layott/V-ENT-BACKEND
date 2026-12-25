@@ -19,6 +19,7 @@ from vent_auth import premium
 
 import logging
 
+from .access import runs_it
 from . import partner_check
 from . import requirements as req
 from .models import EntryRequirement, EntrySubmission, Tournament
@@ -63,8 +64,7 @@ def _tournament_or_none(tournament_id):
 
 
 def _may_manage(user, tournament):
-    return (tournament.tournament_creator_id == user.user_id
-            or may_override(user, 'cancel_tournament'))
+    return runs_it(user, tournament) or may_override(user, 'cancel_tournament')
 
 
 # --------------------------------------------------------------------------

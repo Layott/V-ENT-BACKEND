@@ -643,6 +643,14 @@ CATCHERS = [
      'the DateField check catches the 675 shape and passes the right ones',
      FRONTEND, ['node', 'scripts/check-datefield.mjs', '--self-test'], True),
 
+    ('reviews',
+     'everything sold or shown draws its reviews, and no star is written by hand (R90)',
+     FRONTEND, ['node', 'scripts/check-reviews.mjs'], True),
+
+    ('reviews self-test',
+     'a page that loses its reviews section is caught',
+     FRONTEND, ['node', 'scripts/check-reviews.mjs', '--self-test'], True),
+
     ('quiet refresh',
      'no quiet refresh wipes a refusal off the screen',
      FRONTEND, ['node', 'scripts/check-quiet-refresh.mjs'], True),

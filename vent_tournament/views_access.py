@@ -31,6 +31,7 @@ from vent_auth.actors import actor_from_request, may_override
 
 from vent_auth import premium
 
+from .access import may_decline, runs_it
 from . import documents
 from . import match_shape
 from .models import Tournament, TournamentInvite, TournamentRegistration
@@ -103,7 +104,7 @@ def _organiser(request, tournament):
     user, err = actor_from_request(request)
     if err:
         return None, err
-    if tournament.tournament_creator_id == user.user_id:
+    if runs_it(user, tournament):
         return user, None
     if may_override(user, 'cancel_tournament'):
         return user, None
@@ -296,7 +297,7 @@ def registrations(request, tournament_id):
         return _err('Tournament not found', 'TOURNAMENT_NOT_FOUND',
                     status.HTTP_404_NOT_FOUND)
 
-    _user, err = _organiser(request, tournament)
+    user, err = _organiser(request, tournament)
     if err:
         return err
 
@@ -312,6 +313,7 @@ def registrations(request, tournament_id):
                 'status': r.status,
                 'status_said': r.status_said,
                 'entry_fee_paid': r.entry_fee_paid,
+                'can_decline': may_decline(user, tournament, r),
                 'registered_at': r.registered_at,
                 # One accessor, so a squad is listed by its own name rather
                 # than blank and typed as a team.
@@ -334,6 +336,10 @@ def registrations(request, tournament_id):
         # Somebody else's registration in the list changes nothing at all.
         return _err('Those registrations are not in this tournament.', 'NOT_FOUND',
                     status.HTTP_404_NOT_FOUND)
+
+    if decision == 'decline' and not all(may_decline(user, tournament, r) for r in rows):
+        return _err('Only the organiser can decline an entry.', 'CREATOR_ONLY_MONEY',
+                    status.HTTP_403_FORBIDDEN)
 
     # A decline gives back what was paid: the fee is taken when somebody
     # enters, before the organiser answers, and a person never let in owes

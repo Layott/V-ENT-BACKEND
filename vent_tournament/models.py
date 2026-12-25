@@ -1011,6 +1011,11 @@ class BracketMatch(models.Model):
     draw_allowed = models.BooleanField(default=False)
     # The per-game or per-leg scores behind the headline, [{"p1": 2, "p2": 1}].
     games = models.JSONField(default=list, blank=True)
+    # The half-time score of a football match, one row for each game or leg,
+    # [{"game": 1, "p1": 1, "p2": 0}], None until one is agreed (inbox 653).
+    # Written only by results.set_half_times. It ends nothing and counts in no
+    # table.
+    half_time = models.JSONField(null=True, blank=True)
     # A penalty shoot-out, when a knockout was level after play. Recorded as
     # its own score because "2-2, won 4-3 on penalties" is two facts and a
     # result of 3-2 would be a lie about the goals.
@@ -1160,6 +1165,11 @@ class TournamentDispute(models.Model):
     resolution_note = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     resolved_at = models.DateTimeField(null=True, blank=True)
+    # A dispute about a half-time report names it, and stops nothing else: the
+    # match goes on being played (inbox 653).
+    period = models.CharField(max_length=4, default='full', db_default='full')
+    report = models.ForeignKey('MatchScore', on_delete=models.SET_NULL, null=True,
+                               blank=True, related_name='+')
 
     def __str__(self):
         return f"Dispute by {self.raised_by.username} on {self.tournament.tournament_title}"
@@ -1178,6 +1188,14 @@ class MatchScore(models.Model):
     penalties_p2 = models.PositiveSmallIntegerField(null=True, blank=True)
     games = models.JSONField(default=list, blank=True)
     evidence_url = models.CharField(max_length=500, blank=True)
+    # Which score this is: the whole match, or half time of one game or leg
+    # (inbox 653). db_default, because the code still serving while this
+    # migration runs inserts rows without naming these columns.
+    period = models.CharField(max_length=4, default='full', db_default='full',
+                              choices=[('full', 'Full time'), ('half', 'Half time')])
+    game = models.PositiveSmallIntegerField(default=1, db_default=1)
+    # A half-time report a ruling threw out.
+    rejected = models.BooleanField(default=False, db_default=False)
     confirmed = models.BooleanField(default=False)
     confirmed_by = models.ForeignKey(
         Users, on_delete=models.SET_NULL, null=True, blank=True, related_name='match_scores_confirmed'

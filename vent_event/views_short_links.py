@@ -42,6 +42,7 @@ from rest_framework.response import Response
 from vent_auth.actors import actor_from_request, may_override
 from vent_auth.slugs import TOKEN_ALPHABET
 
+from vent_tournament.access import runs_it
 from .models import ShortLink
 from vent_auth import inputs
 
@@ -292,7 +293,7 @@ def _tournament_and_permission(request, tournament_id):
         return None, None, _err('No such tournament.', 'NOT_FOUND',
                                 http_status=status.HTTP_404_NOT_FOUND)
 
-    if tournament.tournament_creator_id != user.user_id:
+    if not runs_it(user, tournament):
         if not may_override(user, 'manage_tournaments'):
             return None, None, _err(
                 'Only the organiser can shorten this tournament.',

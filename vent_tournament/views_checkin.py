@@ -26,6 +26,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from vent_auth.views_profile import _user_from_bearer
+from .access import may_close_check_in, runs_it
 from . import options as tournament_options
 from .services import wallet as wallet_service
 from .models import Tournament, TournamentRegistration
@@ -117,6 +118,7 @@ def check_in_status(request, tournament_id):
         # bracket walk, 28 September 2026: "Close check-in" on a finished
         # tournament).
         'bracket_drawn': tournament.is_drawn,
+        'can_close': may_close_check_in(user, tournament),
         'checked_in_count': tournament.registrations.filter(
             status__in=('pending', 'confirmed'), checked_in_at__isnull=False,
         ).count(),
@@ -186,7 +188,7 @@ def close_check_in(request, tournament_id):
     if tournament is None:
         return _err('No such tournament.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
 
-    if tournament.tournament_creator_id != user.user_id and not user.is_staff:
+    if not may_close_check_in(user, tournament):
         return _err('Only the organiser can close check-in.', 'FORBIDDEN',
                     status.HTTP_403_FORBIDDEN)
 
@@ -286,7 +288,7 @@ def extend_check_in(request, tournament_id):
     if tournament is None:
         return _err('No such tournament.', 'NOT_FOUND', status.HTTP_404_NOT_FOUND)
 
-    if tournament.tournament_creator_id != user.user_id and not user.is_staff:
+    if not runs_it(user, tournament) and not user.is_staff:
         return _err('Only the organiser can extend check-in.', 'FORBIDDEN',
                     status.HTTP_403_FORBIDDEN)
 

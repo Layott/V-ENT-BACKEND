@@ -252,11 +252,16 @@ def org_set_role(request, org_id):
         if role == OrgMember.ROLE_MANAGER else []
     target.save(update_fields=['role', 'scopes'])
 
+    runs_tournaments = target.may_run(OrgMember.SCOPE_TOURNAMENTS)
+    message = 'You are now %s.' % role
+    if runs_tournaments:
+        message += " You can run this organisation's tournaments. They are in My tournaments."
     create_notification(
         target.user, 'system',
         'Your role at %s changed' % org.org_name,
-        'You are now %s.' % role,
-        link='/organizations/%s' % (org.slug or org.org_id),
+        message,
+        link=('/tournaments/my-tournaments' if runs_tournaments
+              else '/organizations/%s' % (org.slug or org.org_id)),
         metadata={'org': org.slug, 'role': role},
     )
     return _ok({'member': serialize_member(request, target)},

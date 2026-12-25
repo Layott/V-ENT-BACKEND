@@ -30,7 +30,8 @@ def _err(message, code, http_status):
 def _readable(request, tournament_id):
     """(tournament, None) when this reader may see it, else (None, response)."""
     from vent_auth.slugs import resolve_or_redirect
-    from .views import _is_creator, _may_override, _actor_from_request
+    from .access import runs_it
+    from .views import _may_override, _actor_from_request
 
     tournament, moved_to = resolve_or_redirect(
         tournament_id, entity_type='tournament', id_field='tournament_id', model=Tournament)
@@ -42,9 +43,8 @@ def _readable(request, tournament_id):
         }, status=status.HTTP_200_OK)
     if tournament is None:
         return None, _err('No such tournament.', 'TOURNAMENT_NOT_FOUND', status.HTTP_404_NOT_FOUND)
-    if tournament.is_draft and not (
-            _is_creator(request, tournament)
-            or _may_override(_actor_from_request(request)[0])):
+    viewer = _actor_from_request(request)[0] if tournament.is_draft else None
+    if tournament.is_draft and not (runs_it(viewer, tournament) or _may_override(viewer)):
         return None, _err('No such tournament.', 'TOURNAMENT_NOT_FOUND', status.HTTP_404_NOT_FOUND)
     return tournament, None
 

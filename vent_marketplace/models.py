@@ -279,31 +279,6 @@ class Purchase(models.Model):
         super().save(*args, **kwargs)
 
 
-class Review(models.Model):
-    """What a buyer thought, written only by somebody who actually bought.
-
-    `purchase` is a OneToOne and it is required. A rating anybody can write is
-    a rating nobody trusts, and the marketplace's whole trust story is the
-    seller's record.
-    """
-
-    purchase = models.OneToOneField(Purchase, on_delete=models.CASCADE,
-                                    related_name='review')
-    listing = models.ForeignKey(Listing, on_delete=models.CASCADE,
-                                related_name='reviews')
-    reviewer = models.ForeignKey(Users, on_delete=models.CASCADE,
-                                 related_name='reviews_written')
-    seller = models.ForeignKey(Users, on_delete=models.CASCADE,
-                               related_name='reviews_received')
-    rating = models.PositiveSmallIntegerField()      # 1 to 5
-    body = models.TextField(blank=True, default='')
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        ordering = ['-created_at']
-        indexes = [models.Index(fields=['seller', '-created_at'])]
-
-
 class Wishlist(models.Model):
     """What somebody is looking for, so they can be told when it appears.
 

@@ -224,13 +224,23 @@ def _matches(user, entries, tournament, now):
         opponent = m.participant_2 if slot == 1 else m.participant_1
         brief = _match_brief(m, opponent)
         if m.status == 'pending_opponent_confirm':
-            latest = (MatchScore.objects.filter(match=m, confirmed=False, superseded_by__isnull=True)
+            latest = (MatchScore.objects.filter(match=m, confirmed=False, superseded_by__isnull=True,
+                                                period='full')
                       .order_by('-submitted_at').first())
             if latest is not None and latest.submitted_by_id != user.user_id:
                 out.append(_row('confirm_score', match=brief, registration=mine))
             continue
         checked_in = getattr(m, 'checked_in_p%s_at' % slot) is not None
-        if m.status == 'scheduled' and m.check_in_deadline and not checked_in:
+        must_check_in = m.status == 'scheduled' and m.check_in_deadline and not checked_in
+        # A half-time score from the other side waits on this one (inbox 653),
+        # after the check-in that would forfeit them.
+        half = results.pending_half_reports(m).first()
+        if (half is not None and not must_check_in and half.submitted_by_id != user.user_id
+                and results.players_report(tournament) and results.half_time_on(m)
+                and not results.disputed_half(m, half)):
+            out.append(_row('confirm_score', match=brief, registration=mine))
+            continue
+        if must_check_in:
             if m.check_in_deadline > now:
                 out.append(_row('check_in_match', deadline=m.check_in_deadline, match=brief,
                                 registration=mine))
@@ -341,7 +351,8 @@ def _stuck(tournament, now):
             # settle_no_show leaves "neither checked in" for a person.
             out.append(_item('no_show', since=m.check_in_deadline, match=m, stage=m.stage))
         elif m.status == 'pending_opponent_confirm':
-            latest = (MatchScore.objects.filter(match=m, confirmed=False, superseded_by__isnull=True)
+            latest = (MatchScore.objects.filter(match=m, confirmed=False, superseded_by__isnull=True,
+                                                period='full')
                       .order_by('-submitted_at').first())
             if latest is not None and now - latest.submitted_at > UNCONFIRMED_AFTER:
                 out.append(_item('unconfirmed', since=latest.submitted_at, match=m, stage=m.stage))
@@ -468,7 +479,7 @@ def actions_list(tournament, user, now=None):
     first. Each: `kind`, `key`, `permission`, `since`, `stage`, `match`,
     `detail`. Only the kinds their permissions reach: a viewer who runs
     nothing gets an empty list (the door refuses them before this is asked)."""
-    from .access import may_manage, permissions_of
+    from .access import may_close_check_in, may_manage, permissions_of
     now = _now(now)
     if tournament.is_draft:
         return []
@@ -479,7 +490,9 @@ def actions_list(tournament, user, now=None):
     if 'place' in held:
         items += _placing(tournament) + _to_finish(tournament)
     if may_manage(user, tournament):
-        items += _declined(tournament) + _close_check_in(tournament, now)
+        items += _declined(tournament)
+    if may_close_check_in(user, tournament):
+        items += _close_check_in(tournament, now)
     items.sort(key=lambda i: (KINDS.index(i['kind']), i['since'] is None,
                               i['since'] if i['since'] is not None else now))
     return items

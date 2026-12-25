@@ -16,6 +16,7 @@ from rest_framework.response import Response
 
 from vent_auth.actors import actor_from_request, may_override
 
+from .access import runs_it
 from . import formats as fmt
 from . import rules as rules_mod
 from .models import BracketMatch, LeagueRules, Tournament, TournamentRuleset
@@ -163,7 +164,7 @@ def set_tournament_rules(request, tournament_id):
         return _err('No such tournament.', 'TOURNAMENT_NOT_FOUND',
                     status.HTTP_404_NOT_FOUND)
 
-    is_owner = tournament.tournament_creator_id == user.user_id
+    is_owner = runs_it(user, tournament)
     is_admin = may_override(user, 'cancel_tournament')
     if not (is_owner or is_admin):
         return _err('These are not your tournament\'s rules to change.',
@@ -212,7 +213,7 @@ def reset_tournament_rules(request, tournament_id):
         return _err('No such tournament.', 'TOURNAMENT_NOT_FOUND',
                     status.HTTP_404_NOT_FOUND)
 
-    if not (tournament.tournament_creator_id == user.user_id
+    if not (runs_it(user, tournament)
             or may_override(user, 'cancel_tournament')):
         return _err('These are not your tournament\'s rules to change.',
                     'NOT_YOURS', status.HTTP_403_FORBIDDEN)

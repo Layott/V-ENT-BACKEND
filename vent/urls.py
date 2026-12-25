@@ -73,6 +73,8 @@ urlpatterns = [
     # Circuits: seasons of tournaments ranked as one competition (P5).
     path("circuits/", include('vent_circuits.urls')),
     path("team/", include('vent_team.urls')),
+    # Reviews of everything, one model (inbox 721).
+    path("reviews/", include('vent_reviews.urls')),
     # Subscriptions and memberships an organiser sells.
     path("billing/", include('vent_billing.urls')),
     # Vermillion City. Every route inside is wrapped by `switch.gated`, and the

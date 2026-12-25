@@ -979,7 +979,7 @@ def admin_override_match_score(request, match_id):
     except results.ResultError as exc:
         return Response(
             {'code': exc.code, 'status': 'error',
-             'message': 'That result cannot stand for this match.',
+             'message': exc.message or 'That result cannot stand for this match.',
              'data': {'field': exc.field}},
             status=status.HTTP_400_BAD_REQUEST)
 

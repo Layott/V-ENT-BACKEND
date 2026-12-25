@@ -116,20 +116,20 @@ class ResultsAccessTests(TestCase):
 
     def test_access_answers_everybody_and_says_the_truth(self):
         self.assertEqual(self.access(self.league).json()['data'],
-                         {'role': None, 'can_manage': False, 'can_record_results': False,
+                         {'role': None, 'can_manage': False, 'may_own': False, 'can_record_results': False,
                           'is_entrant': False, 'permissions': []})
         self.assertEqual(self.access(self.league, self.stranger_auth).json()['data'],
-                         {'role': None, 'can_manage': False, 'can_record_results': False,
+                         {'role': None, 'can_manage': False, 'may_own': False, 'can_record_results': False,
                           'is_entrant': False, 'permissions': []})
         self.assertEqual(self.access(self.league, self.auth).json()['data'],
-                         {'role': 'organiser', 'can_manage': True, 'can_record_results': True,
+                         {'role': 'organiser', 'can_manage': True, 'may_own': True, 'can_record_results': True,
                           # The organiser owns both teams here, so they play in it.
                           'is_entrant': True,
                           'permissions': ['structure', 'place', 'report', 'standings', 'caster']})
         self.add_keeper(self.league)
         # Named with no permissions said, as every screen before P7 did: results.
         self.assertEqual(self.access(self.league, self.keeper_auth).json()['data'],
-                         {'role': 'staff', 'can_manage': False, 'can_record_results': True,
+                         {'role': 'staff', 'can_manage': False, 'may_own': False, 'can_record_results': True,
                           'is_entrant': False, 'permissions': ['report']})
 
     # -------------------------------------------------------------- staff

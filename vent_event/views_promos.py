@@ -19,6 +19,7 @@ from vent_auth.models import Organization, OrgMember, Users
 from .models import Event, EventManager, EventPromo, EventReferral, TicketTier, Vendor
 from .permissions import may_run_event
 from vent_auth import inputs
+from vent_reviews import service as reviews
 
 
 def event_by_ref(ref):
@@ -689,8 +690,9 @@ def run_rows(events, user, managed_role=None):
         managed_role = dict(
             EventManager.objects.filter(user=user).values_list('event_id', 'role'))
     rows = []
-    for e in events:
+    for e in reviews.attach('event', events):
         rows.append({
+            'rating': reviews.rating_of('event', e),
             'id': e.event_id,
             'slug': e.slug,
             'name': e.name,

@@ -24,6 +24,7 @@ from datetime import timedelta
 from django.db import models
 from django.utils import timezone
 
+from vent_auth.deletion import CASCADE_IN_ORDER
 from vent_auth.models import Users, Organization
 
 
@@ -813,3 +814,58 @@ class StudioMonthlyPlayer(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=['game', 'month', 'user'],
                                                name='studio_player_once_a_month')]
+
+
+def _show_ref():
+    return 'sg_' + secrets.token_hex(8)
+
+
+class PartnerShowGrant(models.Model):
+    """One partner may show one private tournament or event (inbox 651).
+
+    A venue's screens and website read only public records. The organiser gives
+    a grant to show a private one, and takes it back by stamping it: the row
+    stays, so who allowed what and when can be answered later. Every read asks
+    the table, so nothing has to be cleared when it is taken back.
+
+    One live grant for each pair. MySQL, which live runs, has no unique
+    constraint with a condition, so `live_key` carries the pair while the grant
+    is live and NULL afterwards; NULLs never collide.
+    """
+
+    SCREENS = 'screens'
+    SITE = 'site'
+    SHOW_ON = [
+        (SCREENS, "The venue's own screens only"),
+        (SITE, "Screens and the partner's website"),
+    ]
+
+    ref = models.CharField(max_length=24, unique=True, default=_show_ref)
+    partner = models.ForeignKey(Partner, on_delete=models.CASCADE, related_name='show_grants')
+    # Exactly one of the two.
+    tournament = models.ForeignKey(
+        'vent_tournament.Tournament', on_delete=CASCADE_IN_ORDER, null=True, blank=True,
+        related_name='show_grants')
+    event = models.ForeignKey(
+        'vent_event.Event', on_delete=CASCADE_IN_ORDER, null=True, blank=True,
+        related_name='show_grants')
+    show_on = models.CharField(max_length=8, choices=SHOW_ON, default=SCREENS)
+    given_by = models.ForeignKey(
+        Users, on_delete=models.SET_NULL, null=True, blank=True, related_name='show_grants_given')
+    given_at = models.DateTimeField(auto_now_add=True)
+    taken_back_by = models.ForeignKey(
+        Users, on_delete=models.SET_NULL, null=True, blank=True, related_name='show_grants_ended')
+    taken_back_at = models.DateTimeField(null=True, blank=True)
+    live_key = models.CharField(max_length=48, unique=True, null=True, blank=True)
+
+    class Meta:
+        ordering = ('-given_at', '-id')
+        constraints = [models.CheckConstraint(
+            check=(models.Q(tournament__isnull=False, event__isnull=True)
+                   | models.Q(tournament__isnull=True, event__isnull=False)),
+            name='show_grant_one_record')]
+
+    def __str__(self):
+        what = f'tournament {self.tournament_id}' if self.tournament_id else f'event {self.event_id}'
+        return f'{self.partner_id} shows {what} on {self.show_on}'
+

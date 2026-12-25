@@ -22,6 +22,7 @@ from .permissions import error, ok, require_viewer
 from .views_plans import _plan_by_ref
 from vent_auth import coins as vent_coins
 from vent_auth import inputs
+from vent_reviews import service as reviews
 
 
 def _mine(who, token):
@@ -38,6 +39,8 @@ def my_subscriptions(request):
     rows = Subscription.objects.filter(subscriber=who).select_related(
         'plan', 'plan__org', 'plan__owner', 'pending_plan', 'card')
 
+    rows = list(rows)
+    reviews.attach('membership', [s.plan for s in rows])
     wallet, card = charging.payment_source(who)
     return ok({
         'subscriptions': [serializers.subscription_row(s, request=request)

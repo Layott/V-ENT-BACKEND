@@ -84,6 +84,7 @@ APP_NAMES = {
     'vent_partners': 'Partners',
     'vent_anime': 'Anime',
     'vent_marketplace': 'Marketplace',
+    'vent_reviews': 'Reviews',
 }
 
 _WORDS = (
@@ -269,6 +270,7 @@ NOT_SENSITIVE = {
     'vent_auth.thread.is_pinned': 'whether a thread is pinned',
     'vent_auth.scrim.map_code': 'a map name',
     'vent_marketplace.listing.discount_code': 'a public discount code a seller advertises',
+    'vent_reviews.review.token': 'the public address of a review',
     'vent_tournament.bracketmatch.running_order': 'a position in the running order',
     'vent_tournament.bracketmatch.room_code': 'the room number shown to both sides',
     'vent_tournament.brmap.room_code': 'the room number shown to every team',
@@ -284,6 +286,7 @@ NOT_SENSITIVE = {
     'vent_partners.studiogame.secret_hint': 'the last four characters of a signing secret',
     'vent_partners.studiodelivery.last_status_code': 'the HTTP status a studio answered',
     'vent_partners.studiodelivery.session': 'which game session a call is about',
+    'vent_partners.partnershowgrant.live_key': 'the partner and record a live grant is for, so there is only one',
     'vent_partners.studiosession.idempotency_key': 'the key naming one lobby request to a studio',
     'vent_partners.studiosession.studio_session_id': 'the studio\'s own id for a lobby',
     'vent_partners.studiosession.error_code': 'why a game session needs the organiser',
@@ -332,6 +335,15 @@ def model_for(key):
         if key_of(model) == key:
             return model
     return None
+
+
+# Read here, changed only through their own doors. Unlike MONEY, one going with
+# a deleted account does not block that delete.
+VIEW_ONLY = {'vent_reviews.review'}  # hide and restore: vent_reviews
+
+
+def is_view_only(model):
+    return key_of(model) in VIEW_ONLY
 
 
 def is_money(model):
@@ -451,7 +463,7 @@ def field_kind(field):
 
 def editable(model, field):
     """May an admin change this column here?"""
-    if is_money(model) or field.primary_key or not field.editable or field.auto_created:
+    if is_money(model) or is_view_only(model) or field.primary_key or not field.editable or field.auto_created:
         return False
     if field.name in hidden_fields(model):
         return False
@@ -597,6 +609,8 @@ def apply_edit(obj, values, admin, reason, reverts=None):
     if is_money(model):
         raise RecordError('Money records are view only. Correct them with a new entry.',
                           'MONEY_IS_VIEW_ONLY')
+    if is_view_only(model):
+        raise RecordError('This record is view only here.', 'RECORD_IS_VIEW_ONLY')
     if not isinstance(values, dict) or not values:
         raise RecordError('Say what to change.', 'NOTHING_TO_CHANGE')
     reason = str(reason or '').strip()
@@ -677,6 +691,8 @@ def delete_preview(obj):
     model = obj.__class__
     if is_money(model):
         return {'allowed': False, 'code': 'MONEY_IS_VIEW_ONLY', 'counts': {}, 'money': [key_of(model)]}
+    if is_view_only(model):
+        return {'allowed': False, 'code': 'RECORD_IS_VIEW_ONLY', 'counts': {}, 'money': []}
     if _is_soft(model):
         # The organiser's own delete decides this, so the console answers the
         # same: somebody paid, so cancel (which refunds) before deleting.

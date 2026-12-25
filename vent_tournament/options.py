@@ -74,6 +74,9 @@ DEFAULTS = {
 
     # Conduct
     'require_screenshot': False,
+    # Football only: the two sides and the organiser may record the half-time
+    # score as well as the full-time one (inbox 653). See results.half_time_on.
+    'half_time_scores': False,
     # 24 hours, which is what players have always had (the views hard-coded
     # it). The wizard saved 30 here with no control, so reading it would have
     # cut every window to half an hour without anybody choosing that. The
@@ -94,7 +97,7 @@ DEFAULTS = {
 BOOLEANS = {
     'require_verified_email', 'require_kyc', 'allow_roster_changes_between_rounds',
     'forfeit_without_check_in', 'refund_no_shows', 'third_place_match', 'every_place', 'group_stage',
-    'require_screenshot', 'rules_acknowledgement',
+    'require_screenshot', 'rules_acknowledgement', 'half_time_scores',
 }
 
 #: Integers whose 0 means "off", so 0 is kept and not clamped up to the floor.

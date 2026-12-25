@@ -29,8 +29,17 @@ def prefs():
     return mapping, rows
 
 
-def categories_in(tree):
-    """Literal categories passed to create_notification: (category, line)."""
+def class_categories(tree):
+    """`category = '...'` written on the classes of a file: what
+    `subject.category` can be where the call names it."""
+    return [n.value.value for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for n in c.body
+            if isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', '') == 'category'
+            and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)]
+
+
+def categories_in(tree, named=()):
+    """Categories passed to create_notification: (category, line). `named` is
+    what the app's classes call theirs, for a call that passes `x.category`."""
     out = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -42,6 +51,8 @@ def categories_in(tree):
             value = node.args[1]
         if isinstance(value, ast.Constant) and isinstance(value.value, str):
             out.append((value.value, node.lineno))
+        elif isinstance(value, ast.Attribute) and value.attr == 'category' and named:
+            out.extend((c, node.lineno) for c in sorted(set(named)))
         elif value is not None:
             out.append((None, node.lineno))
     return out
@@ -86,10 +97,18 @@ def self_test():
         got = len(problems(found, mapping, rows))
         failed += got != want
         print('%s %s: %d (want %d)' % ('ok  ' if got == want else 'FAIL', label, got, want))
+    for label, cls, want in (('a class category with a row', 'tournament', 0),
+                             ('a class category without one', 'raffle', 1)):
+        named = class_categories(ast.parse("class S:\n    category = %r" % cls))
+        found = [('x.py', c, l) for c, l in categories_in(
+            ast.parse("create_notification(u, s.category, 't')"), named)]
+        got = len(problems(found, mapping, rows))
+        failed += got != want
+        print('%s %s: %d (want %d)' % ('ok  ' if got == want else 'FAIL', label, got, want))
     got = len(problems([], {'tournament': 'gone'}, rows))
     failed += got != 1
     print('%s a row that does not exist: %d (want 1)' % ('ok  ' if got == 1 else 'FAIL', got))
-    print('%d self-test case(s) pass' % (len(cases) + 1 - failed) if not failed else '%d FAILED' % failed)
+    print('%d self-test case(s) pass' % (len(cases) + 3 - failed) if not failed else '%d FAILED' % failed)
     return failed == 0
 
 
@@ -97,13 +116,16 @@ def main():
     if '--self-test' in sys.argv:
         sys.exit(0 if self_test() else 1)
     mapping, rows = prefs()
-    found = []
+    found, trees, named = [], [], {}
     for rel, full in sources():
         try:
             tree = ast.parse(open(full, encoding='utf-8').read())
         except SyntaxError:
             continue
-        found += [(rel, c, l) for c, l in categories_in(tree)]
+        trees.append((rel, tree))
+        named.setdefault(rel.split('/')[0], []).extend(class_categories(tree))
+    for rel, tree in trees:
+        found += [(rel, c, l) for c, l in categories_in(tree, named[rel.split('/')[0]])]
     bad = problems(found, mapping, rows)
     for line in bad:
         print('  ' + line)

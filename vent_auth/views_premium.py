@@ -75,6 +75,8 @@ def premium_offer(request):
             ],
         })
 
+    from vent_reviews import service as reviews
+    data['rating'] = reviews.ratings('plan', [1])[1]
     return _ok(data, 'The premium offer.')
 
 

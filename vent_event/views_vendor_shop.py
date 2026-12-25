@@ -38,6 +38,7 @@ from .views_vendors import read_variants
 from vent_auth import uploads
 from vent_auth import coins
 from vent_auth import inputs
+from vent_reviews import service as reviews
 
 PAGE_SIZE = 100
 
@@ -112,7 +113,7 @@ def _stall_i_work(user, ref):
     return _shop.stall_by_ref(user, ref, roles=('owner', 'staff'))
 
 
-def _product_row(request, p):
+def _product_row(request, p, ratings=None):
     return {
         'id': p.id,
         'name': p.name,
@@ -133,6 +134,7 @@ def _product_row(request, p):
         'sale_price_vc': int(_ngn_to_coins(p.sale_price)),
         'low_stock_at': p.low_stock_at,
         'low_stock': bool(p.low_stock_at) and p.stock <= p.low_stock_at,
+        'rating': ratings[p.id] if ratings is not None else reviews.rating_of('product', p),
     }
 
 
@@ -307,8 +309,11 @@ def my_stall_detail(request, vendor_id):
         if fields:
             stall.save(update_fields=fields)
 
+    products = list(stall.products.all())
+    product_ratings = reviews.ratings('product', [p.pk for p in products])
     return _ok({
         'stall': {
+            'rating': reviews.rating_of('stall', stall),
             'id': stall.id, 'slug': stall.slug, 'name': stall.name,
             'status': stall.status, 'category': stall.category or None,
             'description': stall.description,
@@ -329,7 +334,7 @@ def my_stall_detail(request, vendor_id):
                        'name': m.user.full_name or m.user.username}
                       for m in stall.staff.select_related('user')],
         },
-        'products': [_product_row(request, p) for p in stall.products.all()],
+        'products': [_product_row(request, p, product_ratings) for p in products],
     }, 'Your stall.')
 
 

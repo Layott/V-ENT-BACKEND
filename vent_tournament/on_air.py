@@ -72,11 +72,20 @@ def _side(match, side, request, records):
         'shown': match_shape.side_shown(match, side),
         # Empty until it starts: a score bug drew "0 0" before kick off.
         'score_now': (score or 0) if match_shape.has_score(match) else '',
+        # Half time of the game on, or the last played; empty when there is
+        # none (inbox 653).
+        'half_time': _half_time(match, side),
     }
     if identity is None:
         return dict({'name': '', 'tag': '', 'logo': '', 'score': score, 'penalties': penalties,
                      'decided': False}, **standing)
     return dict(identity, score=score, penalties=penalties, decided=True, **standing)
+
+
+def _half_time(match, side):
+    from .results import half_time_shown
+    row = half_time_shown(match)
+    return row['p%s' % side] if row else ''
 
 
 def _records_for(match, request):
@@ -372,6 +381,7 @@ def stamp(data):
         return 'none:%s' % ((data or {}).get('station') or '')
     m = data['match']
     nxt = data.get('next') or {}
-    return '%s:%s:%s-%s:%s-%s:%s' % (m['match_id'], m['status'], m['home']['score'], m['away']['score'],
-                                     m['home']['penalties'], m['away']['penalties'],
-                                     nxt.get('match_id') or '')
+    return '%s:%s:%s-%s:%s-%s:%s-%s:%s' % (
+        m['match_id'], m['status'], m['home']['score'], m['away']['score'],
+        m['home']['penalties'], m['away']['penalties'],
+        m['home'].get('half_time', ''), m['away'].get('half_time', ''), nxt.get('match_id') or '')

@@ -352,8 +352,12 @@ _DISPUTE_STATUSES = ('open', 'under_review', 'resolved', 'dismissed')
 
 
 def _dispute_row(d):
+    from vent_tournament.results import disputed_figures
     return {
         'id': d.id,
+        # 'half': about the half-time score, where upholding throws it out.
+        'period': d.period,
+        'reported': disputed_figures(d),
         'tournament_id': d.tournament_id,
         'tournament_title': d.tournament.tournament_title if d.tournament else None,
         'match_id': d.match_id,

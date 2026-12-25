@@ -23,12 +23,13 @@ from .money import CURRENCIES, from_coins, rates, to_coins
 from . import options as tournament_options
 from . import ladder, match_shape, stage_settings
 from . import next_actions
+from .access import may_own, orgs_run_by, runs_it
 from . import welcome
 from . import tournament_input as tin
 from . import tournament_choices as choices
 from django.contrib.contenttypes.models import ContentType
 from vent_auth import org_link
-from vent_auth.models import Organization
+from vent_auth.models import Organization, OrgMember
 from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -56,6 +57,7 @@ from . import formats as _formats
 import logging
 from vent_auth import uploads
 from vent_auth import inputs
+from vent_reviews import service as reviews
 logger = logging.getLogger(__name__)
 
 
@@ -83,6 +85,9 @@ def _card_lookups(tournaments):
         return {}, {}
 
     from django.db.models import Count, Sum
+
+    # Ratings ride on each tournament, as the typed prize does below.
+    reviews.attach('tournament', tournaments)
 
     counts = {
         row['tournament']: row['n']
@@ -204,6 +209,7 @@ def serialize_tournament_card(t, confirmed_count=0, prize_pool=0):
         # sitemap reads the listing, and a page nothing points at is a page
         # nobody finds. Reads an annotation when the queryset supplied one.
         "has_run_of_show": _has_public_run_sheet(t),
+        "rating": reviews.rating_of('tournament', t),
     }
 
 
@@ -1341,7 +1347,7 @@ def create_tournament(request):
             organization, org_error = org_link.resolve(
                 inputs.read_text(request.data, 'organization', max_length=200)
                 or inputs.read_text(request.data, 'tournament_organization', max_length=200),
-                creator)
+                creator, area=OrgMember.SCOPE_TOURNAMENTS)
             if org_error == 'ORG_NOT_FOUND':
                 return Response({'status': 'error', 'code': 'ORG_NOT_FOUND',
                                  'message': 'That organization does not exist.',
@@ -1644,18 +1650,6 @@ def _check_in_summary(tournament):
     }
 
 
-def _is_creator(request, tournament):
-    """True when the caller's Bearer token belongs to the tournament's creator."""
-    header = request.headers.get('Authorization') or ''
-    if not header.startswith('Bearer '):
-        return False
-    token = header.split(' ', 1)[1]
-    if not token or not tournament.tournament_creator_id:
-        return False
-    return Users.objects.filter(
-        login_session_token=token, user_id=tournament.tournament_creator_id
-    ).exists()
-
 def _may_read_draft(request, tournament):
     """Who may read a tournament that is still a draft: whoever is on its
     staff (`access.is_staff`: its creator, a helper, an admin who may run it).
@@ -1895,6 +1889,7 @@ def view_tournament(request, tournament_id):
             "participant_type": "team" if (tournament.tournament_access or '').lower().startswith("team") else "individual",
             "tournament_id": tournament.tournament_id,
             "tournament_title": tournament.tournament_title,
+            "rating": reviews.rating_of('tournament', tournament),
             "game": tournament.tournament_game.game_title if tournament.tournament_game else None,
             "game_mode": tournament.game_mode,
             "status": tournament.status,
@@ -2048,7 +2043,7 @@ def view_tournament(request, tournament_id):
             data["lineups"] = 'off'
 
         # What the wizard asked, for the people who can edit it and nobody else.
-        if _is_creator(request, tournament) or _may_override(_actor_from_request(request)[0]):
+        if runs_it(_actor_from_request(request)[0], tournament) or _may_override(_actor_from_request(request)[0]):
             data["wizard_answers"] = tournament.wizard_answers or {}
 
         covered, link = entry_is_covered(viewer, tournament)
@@ -2167,7 +2162,8 @@ def view_user_drafted_tournaments(request):
                     "prize_distributions": serialize_prizes(t),
                 }
 
-            serialized_data = [serialize_tournament(t) for t in tournaments]
+            serialized_data = [serialize_tournament(t)
+                               for t in reviews.attach('tournament', tournaments)]
 
             return Response({"status": "success", "data": serialized_data}, status=status.HTTP_200_OK)
 
@@ -2334,7 +2330,7 @@ def update_bracket(request, tournament_id):
         # recorded by the organiser either; it is now worked out from the score
         # and only needed where nothing on the scoreboard settles it.
         from . import results
-        if (match.disputes.filter(status__in=results.OPEN_DISPUTE).exists()
+        if (results.gating_disputes(match.disputes).exists()
                 and results.only_reads(match, user)):
             return Response(
                 {'code': 'OWN_DISPUTE', 'status': 'error', 'data': {},
@@ -2343,13 +2339,23 @@ def update_bracket(request, tournament_id):
         try:
             with transaction.atomic():
                 locked = BracketMatch.objects.select_for_update().get(pk=match.pk)
+                # The half time recorded beside the result is written first, so
+                # the one rule compares the two; a refusal undoes both.
+                before = locked.half_time
+                raw_half = request.data.get('half_time')
+                half_given = raw_half not in (None, '')
+                if half_given:
+                    # Held, not written: nothing is saved or announced until
+                    # the whole result is accepted.
+                    locked.half_time = results.clean_half_times(locked, raw_half) or None
                 decision = results.decide(
                     locked, score_p1, score_p2,
                     penalties_p1=request.data.get('penalties_p1'),
                     penalties_p2=request.data.get('penalties_p2'),
                     games=request.data.get('games'),
                     winner_id=winner_registration_id)
-                standing = results.standing_against(locked, decision)
+                standing = results.standing_against(
+                    locked, decision, before)
                 if standing and not inputs.read_bool(request.data, 'replace'):
                     # Two people entering the same match: the second one is
                     # told what is there, and changes it only on purpose.
@@ -2358,6 +2364,9 @@ def update_bracket(request, tournament_id):
                          'message': 'This match already has a result: %s. Say so if you mean to '
                                     'replace it.' % standing['result']},
                         status=status.HTTP_409_CONFLICT)
+                if half_given:
+                    locked.half_time = before
+                    results.set_half_times(locked, raw_half, user, beside_result=True)
                 match = results.apply(locked, decision, recorded_by=user)
         except results.ResultError as exc:
             return Response(
@@ -2418,6 +2427,9 @@ def organizer_rows(tournaments, now=None, user=None):
             prize_pool=prize_pools.get(t.tournament_id, 0),
         )
         row.update({
+            # Whose name it runs in, a name as My events sends it.
+            'organization': (t.tournament_organization.org_name
+                             if t.tournament_organization_id else None),
             'registrations': t.registrations.count() if not t.is_draft else 0,
             'open_disputes': t.disputes.filter(status='open').count() if not t.is_draft else 0,
             'computed_status': (
@@ -2439,7 +2451,11 @@ def organizer_rows(tournaments, now=None, user=None):
 
 @api_view(['GET'])
 def get_organizer_tournaments(request):
-    """GET /tournament/get-organizer-tournaments/ - organizer's published + draft tournaments."""
+    """GET /tournament/get-organizer-tournaments/ - what this person runs, drafts included.
+
+    Theirs, and every tournament of an organisation whose tournaments they run
+    (inbox 645), as My events does. `role` says which: 'owner' or 'org'.
+    """
     session_token = request.headers.get('Authorization')
     if not session_token or not session_token.startswith('Bearer '):
         return Response({ 'code': 'AUTHORIZATION_HEADER_REQUIRED','status': 'error', 'message': 'Authorization header is required'}, status=status.HTTP_401_UNAUTHORIZED)
@@ -2453,13 +2469,16 @@ def get_organizer_tournaments(request):
         if user.login_session_created_at is None or timezone.now() - user.login_session_created_at > timedelta(minutes=session_timeout_minutes()):
             return Response({ 'code': 'SESSION_TOKEN_EXPIRED','status': 'error', 'message': 'Session token has expired'}, status=status.HTTP_401_UNAUTHORIZED)
 
-        tournaments = (
+        tournaments = list(
             Tournament.objects
-            .filter(tournament_creator=user)
-            .select_related('tournament_game', 'tournament_creator')
+            .filter(Q(tournament_creator=user)
+                    | Q(tournament_organization_id__in=orgs_run_by(user)))
+            .select_related('tournament_game', 'tournament_creator', 'tournament_organization')
             .order_by('-start_date_and_time')
         )
         data = organizer_rows(tournaments, user=user)
+        for row, t in zip(data, tournaments):
+            row['role'] = 'owner' if t.tournament_creator_id == user.user_id else 'org'
 
         return Response({'status': 'success', 'data': data}, status=status.HTTP_200_OK)
 
@@ -2503,8 +2522,10 @@ def get_helping_tournaments(request):
         tournaments = (
             Tournament.objects
             .filter(tournament_id__in=list(held))
+            # Theirs and their organisation's are on the other list.
             .exclude(tournament_creator=user)
-            .select_related('tournament_game', 'tournament_creator')
+            .exclude(tournament_organization_id__in=orgs_run_by(user))
+            .select_related('tournament_game', 'tournament_creator', 'tournament_organization')
             .order_by('-start_date_and_time')
         )
         data = organizer_rows(tournaments, user=user)
@@ -2580,6 +2601,19 @@ def _may_override(user):
     return may_override(user, 'cancel_tournament')
 
 
+def _money_terms(tournament):
+    """Everything about a tournament that decides where money goes."""
+    rows = tournament.prize_distributions.order_by('position', 'pk')
+    return (
+        tournament.entry_fee, Decimal(tournament.entry_fee_price or 0), tournament.fee_bearer,
+        tournament.prize_type, tournament.prize_currency,
+        tournament.prize_pool_total, tournament.prize_pool_total_vc,
+        bool(tournament_options.clean(tournament.options).get('refund_no_shows')),
+        [(r.position, r.prize, r.amount_original, r.currency, r.extras, r.extras_amount, r.extras_prize)
+         for r in rows],
+    )
+
+
 @api_view(['PUT'])
 def edit_tournament(request, tournament_id):
     """PUT /tournament/edit-tournament/{id}/ - edit a published or draft tournament.
@@ -2617,7 +2651,8 @@ def _edit_tournament(request, tournament_id):
         # same validation: an admin edit that went through a separate endpoint
         # would drift from the organiser's until the two screens disagreed about
         # what a tournament even has.
-        is_owner = tournament.tournament_creator_id == user.user_id
+        # Its organiser, or its organisation's tournaments people (inbox 645).
+        is_owner = runs_it(user, tournament)
         acting_as_admin = (not is_owner) and _may_override(user)
 
         if not is_owner and not acting_as_admin:
@@ -2625,6 +2660,13 @@ def _edit_tournament(request, tournament_id):
 
         # As it arrived, for the rules that depend on what this request changes.
         terms = choices.entry_terms(tournament)
+
+        # An area holder runs it and may not move money or hand it over. What
+        # the money was, compared once everything has been read, so every name
+        # a request can send it under is covered; a refusal rolls it all back.
+        kept = None
+        if not (may_own(user, tournament) or acting_as_admin):
+            kept = (_money_terms(tournament), tournament.tournament_organization_id)
 
         # Publishing a draft needs the choices a draft may leave blank.
         # Checked before anything is written: a refusal returned later in
@@ -2688,6 +2730,12 @@ def _edit_tournament(request, tournament_id):
                    if 'organization' in request.data
                    else inputs.read_text(request.data, 'tournament_organization', max_length=200))
             organization, org_error = org_link.resolve(raw, user)
+            # Attaching it hands its running to that organisation's tournaments
+            # people, so it takes the area. One already there saves as it was.
+            if (organization is not None
+                    and organization.pk != tournament.tournament_organization_id
+                    and not org_link.holds(organization, user, OrgMember.SCOPE_TOURNAMENTS)):
+                organization, org_error = None, 'ORG_NOT_YOURS'
             if org_error == 'ORG_NOT_FOUND':
                 return Response({'status': 'error', 'code': 'ORG_NOT_FOUND',
                                  'message': 'That organization does not exist.',
@@ -2709,6 +2757,10 @@ def _edit_tournament(request, tournament_id):
             extras = wizard_extras.read(request.data, organiser_id=tournament.tournament_creator_id)
         except wizard_extras.ExtrasError as err:
             return err.response()
+        if kept is not None and extras.get('staff'):
+            return Response({'status': 'error', 'code': 'CREATOR_ONLY_HELPERS', 'data': {},
+                             'message': 'Only the organiser can decide who helps run this tournament.'},
+                            status=status.HTTP_403_FORBIDDEN)
 
         # The registration window and the edition, under the names the create
         # wizard sends. Kept out of `editable_text` because they map onto
@@ -3138,6 +3190,17 @@ def _edit_tournament(request, tournament_id):
 
         answers = choices.read_answers(request.data)
         if answers is not None:
+            # The event chosen for publishing changes who enters free, so it is
+            # the organiser's. Answers sent back without it keep it.
+            if kept is not None:
+                stored = (tournament.wizard_answers or {}).get('linked_event') or ''
+                sent = choices.sent_answers(request.data)
+                if stored and 'linked_event' not in sent:
+                    answers['linked_event'] = stored
+                if (answers.get('linked_event') or '') != stored:
+                    return Response({'status': 'error', 'code': 'CREATOR_ONLY_EVENT_LINK', 'data': {},
+                                     'message': 'Only the organiser can choose the event this tournament is part of.'},
+                                    status=status.HTTP_403_FORBIDDEN)
             tournament.wizard_answers = answers
             updated_fields.append('wizard_answers')
         # A venue typed without the wizard's tick (the Edit screen) is not a
@@ -3184,6 +3247,20 @@ def _edit_tournament(request, tournament_id):
 
         if updated_fields:
             tournament.save(update_fields=updated_fields)
+        if kept is not None:
+            stored = Tournament.objects.get(pk=tournament.pk)
+            if stored.tournament_organization_id != kept[1]:
+                return Response({'status': 'error', 'code': 'CREATOR_ONLY_ORGANISATION', 'data': {},
+                                 'message': 'Only the organiser can change which organisation this tournament is run by.'},
+                                status=status.HTTP_403_FORBIDDEN)
+            if _money_terms(stored) != kept[0]:
+                return Response({'status': 'error', 'code': 'CREATOR_ONLY_MONEY', 'data': {},
+                                 'message': 'Only the organiser can change the entry fee and the prizes.'},
+                                status=status.HTTP_403_FORBIDDEN)
+        if 'tournament_visibility' in updated_fields:
+            # A venue's permission to show a private one ends here (inbox 651).
+            from vent_partners import shows
+            shows.end_if_public(shows.TOURNAMENT, tournament, user)
         if publishing:
             # The organiser's link, also when an admin publishes for them.
             choices.link_chosen_event(tournament, tournament.tournament_creator or user)

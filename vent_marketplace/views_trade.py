@@ -22,7 +22,9 @@ from vent_auth.views_notifications import create_notification
 from vent_auth.slugs import lookup_kwargs
 
 from . import catalogue, holds
-from .models import Bid, Listing, Purchase, Review, Wishlist
+from vent_reviews import service as reviews, subjects
+
+from .models import Bid, Listing, Purchase, Wishlist
 from .views_listings import _person, _row
 from vent_auth import inputs
 
@@ -62,7 +64,17 @@ def _bid_row(bid):
     }
 
 
-def _purchase_row(purchase, *, who=None):
+def _purchase_rows(purchases, *, who=None):
+    """Rows for a list: ratings and "has a review" asked once, not per row."""
+    purchases = list(purchases)
+    reviews.attach('listing', [p.listing for p in purchases])
+    reviewed = reviews.written('listing', [(p.buyer_id, p.listing_id) for p in purchases])
+    return [_purchase_row(p, who=who, reviewed=reviewed) for p in purchases]
+
+
+def _purchase_row(purchase, *, who=None, reviewed=None):
+    if reviewed is None:
+        reviewed = reviews.written('listing', [(purchase.buyer_id, purchase.listing_id)])
     row = {
         'token': purchase.slug,
         'listing': _row(purchase.listing),
@@ -74,7 +86,7 @@ def _purchase_row(purchase, *, who=None):
         'settled_at': purchase.settled_at,
         'buyer': _person(purchase.buyer),
         'seller': _person(purchase.seller),
-        'has_review': hasattr(purchase, 'review'),
+        'has_review': (purchase.buyer_id, purchase.listing_id) in reviewed,
     }
     # The seller sees the commission and what they actually receive. The buyer
     # sees what they paid, which is the number they agreed to; showing them a
@@ -263,8 +275,8 @@ def my_purchases(request):
     bought = Purchase.objects.filter(buyer=user).select_related('listing', 'seller')
     sold = Purchase.objects.filter(seller=user).select_related('listing', 'buyer')
     return _ok({
-        'bought': [_purchase_row(p, who=user) for p in bought],
-        'sold': [_purchase_row(p, who=user) for p in sold],
+        'bought': _purchase_rows(bought, who=user),
+        'sold': _purchase_rows(sold, who=user),
     }, 'Your purchases')
 
 
@@ -365,7 +377,8 @@ def review(request, token):
     if purchase.status != 'released':
         return _err('Review it once it is delivered and settled.',
                     'NOT_SETTLED', status.HTTP_409_CONFLICT)
-    if hasattr(purchase, 'review'):
+    subject = subjects.SUBJECTS['listing']
+    if reviews.mine(subject, purchase.listing, user) is not None:
         return _err('You have already reviewed this.', 'ALREADY_REVIEWED',
                     status.HTTP_409_CONFLICT)
 
@@ -376,17 +389,13 @@ def review(request, token):
     if not 1 <= rating <= 5:
         return _err('One to five.', 'VALIDATION_FAILED', field='rating')
 
-    row = Review.objects.create(
-        purchase=purchase, listing=purchase.listing, reviewer=user,
-        seller=purchase.seller, rating=rating,
-        body=str(request.data.get('body') or '')[:2000])
-    create_notification(
-        purchase.seller_id, 'marketplace', 'A new review',
-        body='%s left %s stars on "%s".'
-             % (user.username, rating, purchase.listing.title),
-        link='/marketplace/seller/%s' % purchase.seller.username,
-        metadata={'review': row.id})
-    return _ok({'rating': row.rating, 'body': row.body}, 'Thank you.',
+    try:
+        row, _created = reviews.write(
+            subject, purchase.listing, user, rating,
+            str(request.data.get('body') or '')[:reviews.WORDS_MAX])
+    except reviews.ReviewError as exc:
+        return _err(exc.message, exc.code, exc.status)
+    return _ok({'rating': row.stars, 'body': row.words}, 'Thank you.',
                status.HTTP_201_CREATED)
 
 
@@ -518,7 +527,7 @@ def admin_holds(request):
 
     rows = holds.open_holds().select_related('listing', 'buyer', 'seller')
     return _ok({
-        'holds': [_purchase_row(p) for p in rows],
+        'holds': _purchase_rows(rows),
         'total_held': sum(p.amount for p in rows),
         'commission_rate': holds.commission_rate(),
     }, 'Open holds')

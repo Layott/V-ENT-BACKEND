@@ -20,6 +20,7 @@ from vent_auth.actors import actor_from_request
 
 from . import bracket_presets, format_later, formats, match_shape, ranking, stage_engine, stage_settings, stages
 from .access import MANAGE, may, may_manage, permissions_list, permissions_of
+from . import results
 from .models import TournamentRegistration
 
 from . import lookup
@@ -554,8 +555,8 @@ def advance_preview(request, tournament_id, stage_id):
         'next': _row(nxt) if nxt else None,
         'finished': stage_engine.stage_finished(stage),
         'open_matches': stage_engine.open_count(stage),
-        'open_disputes': tournament.disputes.filter(
-            status__in=('open', 'under_review'), match__stage=stage).count(),
+        'open_disputes': results.gating_disputes(
+            tournament.disputes.filter(match__stage=stage)).count(),
         'advancing': stage_engine.advancing(stage) if stage.drawn_at else [],
         'standings': stage_engine.standings(stage),
         # What each line would send (P1b), so the organiser sees who goes

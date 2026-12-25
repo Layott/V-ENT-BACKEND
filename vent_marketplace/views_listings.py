@@ -5,7 +5,6 @@ while Vermillion City is closed. That is applied once per route rather than as a
 decorator on each view, because a rule remembered at twenty sites holds at
 nineteen.
 """
-from django.db.models import Avg, Count
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -17,10 +16,11 @@ from vent_auth.actors import actor_from_request, may_override
 from vent_auth.slugs import lookup_kwargs, resolve_or_redirect
 
 from . import catalogue, listings as listing_rules
-from .models import Listing, ListingMedia, Review
+from .models import Listing, ListingMedia
 from vent_auth import uploads
 from vent_auth import fuzzy
 from vent_auth import inputs
+from vent_reviews import service as reviews
 
 
 def _ok(data, message='OK', http_status=status.HTTP_200_OK):
@@ -60,13 +60,13 @@ def _seller_record(user):
     """What a buyer needs to decide whether to trust somebody."""
     from .models import Purchase
 
-    reviews = Review.objects.filter(seller=user).aggregate(
-        count=Count('id'), average=Avg('rating'))
+    # Everything of theirs, not their listings alone.
+    score = reviews.score_of_owner(user)
     return {
         **(_person(user) or {}),
         'sales': Purchase.objects.filter(seller=user, status='released').count(),
-        'reviews': reviews['count'] or 0,
-        'rating': round(reviews['average'], 1) if reviews['average'] else None,
+        'reviews': score['count'],
+        'rating': score['average'],
     }
 
 
@@ -88,6 +88,7 @@ def _row(listing, *, full=False):
         'seller': _person(listing.seller),
         'created_at': listing.created_at,
         'cover': None,
+        'rating': reviews.rating_of('listing', listing),
         # Hoisting is the premium promotion the spec names. A listing that is
         # hoisted says so, because an advert that does not admit it is one is
         # the thing people resent.
@@ -122,9 +123,10 @@ def _row(listing, *, full=False):
                 for m in listing.media.all()
             ],
             'reviews': [
-                {'rating': r.rating, 'body': r.body, 'at': r.created_at,
-                 'by': _person(r.reviewer)}
-                for r in listing.reviews.select_related('reviewer')[:20]
+                {'rating': r.stars, 'body': r.words, 'at': r.created_at,
+                 'by': _person(r.author)}
+                for r in reviews.shown().filter(kind='listing', object_id=listing.pk)
+                .select_related('author')[:20]
             ],
         })
     return data
@@ -187,6 +189,7 @@ def browse(request):
         rows = fuzzy.search(rows, search, ['title', 'offered', 'wanted', 'description'])
     rows = rows[:200]
 
+    rows = reviews.attach('listing', rows)
     out = [_row(listing) for listing in rows]
 
     min_rating = inputs.read_float(request.GET, 'min_rating', minimum=0, maximum=5)
@@ -251,7 +254,7 @@ def seller_detail(request, username):
     rows = Listing.objects.filter(seller=seller, status='active')
     return _ok({
         'seller': _seller_record(seller),
-        'listings': [_row(listing) for listing in rows],
+        'listings': [_row(listing) for listing in reviews.attach('listing', rows)],
     }, 'Seller')
 
 
@@ -436,7 +439,7 @@ def my_listings(request):
     rows = Listing.objects.filter(seller=user).prefetch_related('media')
     may_see = premium.has_premium(user)
     out = []
-    for listing in rows:
+    for listing in reviews.attach('listing', rows):
         row = _row(listing)
         row['analytics'] = ({
             'views': listing.views,

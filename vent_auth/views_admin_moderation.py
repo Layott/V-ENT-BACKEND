@@ -94,8 +94,10 @@ def _record(admin, action, model, target_id, reason='', **metadata):
 # The queue
 # ---------------------------------------------------------------------------
 
-def _report_row(row):
+def _report_row(row, reviews=None):
     return {
+        # The words reported, when what was reported is a review (inbox 721).
+        'review': (reviews or {}).get(row.context),
         'id': row.id,
         'reason': row.reason,
         'reason_label': dict(UserReport.REASONS).get(row.reason, row.reason),
@@ -138,8 +140,11 @@ def admin_reports(request):
     for group in UserReport.objects.values('status').annotate(n=Count('id')):
         counts[group['status']] = group['n']
 
+    rows = list(rows[:200])
+    from vent_reviews import service as reviews
+    reported_reviews = reviews.in_reports(r.context for r in rows)
     return _ok({
-        'results': [_report_row(r) for r in rows[:200]],
+        'results': [_report_row(r, reported_reviews) for r in rows],
         'counts': counts,
         'statuses': [{'value': v, 'label': label}
                      for v, label in UserReport.STATUS],

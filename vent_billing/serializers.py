@@ -13,6 +13,7 @@ from datetime import timedelta
 
 from . import benefits, dunning, states
 from .models import Invoice, Subscription
+from vent_reviews import service as reviews
 
 
 def person_row(user, request=None):
@@ -40,6 +41,7 @@ def plan_row(plan, *, viewer=None, request=None, include_private=False):
     """
     row = {
         'slug': plan.slug,
+        'rating': reviews.rating_of('membership', plan),
         'name': plan.name,
         'tagline': plan.tagline,
         'description': plan.description,

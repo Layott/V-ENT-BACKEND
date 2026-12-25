@@ -321,8 +321,8 @@ def undraw(stage, user, discard_results=False, preview=False):
         raise EditError('STAGE_NOT_DRAWN')
     if _next_drawn(stage):
         raise EditError('NEXT_STAGE_DRAWN')
-    disputes = tournament.disputes.filter(status__in=('open', 'under_review'),
-                                          match__stage=stage).count()
+    from . import results
+    disputes = results.gating_disputes(tournament.disputes.filter(match__stage=stage)).count()
     if disputes:
         raise EditError('DISPUTES_OPEN', count=disputes)
     played = played_count(tournament, stage)
@@ -650,6 +650,7 @@ def _result_of(match):
         'score': [match.score_p1, match.score_p2],
         'penalties': ([match.penalties_p1, match.penalties_p2]
                       if match.penalties_p1 is not None or match.penalties_p2 is not None else None),
+        'half_time': match.half_time or [],
         'winner': _who(match.winner_id), 'status': match.status,
         'recorded_by': (match.recorded_by.username if getattr(match, 'recorded_by_id', None) else None),
         'recorded_at': (match.recorded_at.isoformat() if getattr(match, 'recorded_at', None) else None),
@@ -798,7 +799,8 @@ def reopen(match, user, preview=False, cascade=False, because=None):
     # in the match cannot make it unless they also run the tournament.
     open_disputes = list(tournament.disputes.filter(match=match,
                                                     status__in=results.OPEN_DISPUTE))
-    if open_disputes and results.only_reads(match, user):
+    if (results.gating_disputes(tournament.disputes.filter(match=match)).exists()
+            and results.only_reads(match, user)):
         raise EditError('DISPUTES_OPEN')
 
     seats, played = _downstream(match)
@@ -817,7 +819,7 @@ def reopen(match, user, preview=False, cascade=False, because=None):
 
     BracketMatch.objects.filter(pk=match.pk).update(
         status='scheduled', winner_id=None, score_p1=0, score_p2=0,
-        penalties_p1=None, penalties_p2=None, games=[], completed_at=None,
+        penalties_p1=None, penalties_p2=None, games=[], half_time=None, completed_at=None,
         forfeit_reason='', recorded_by=None, recorded_at=None,
         # No automatic forfeit on a match somebody took back, and nobody is
         # held to a check-in made for the result that is gone.
