@@ -26,6 +26,8 @@ from . import options as tournament_options
 from .models import BracketMatch, Progression
 
 OPEN = ('scheduled', 'in_progress')
+#: Stations one tournament can have.
+MAX_PER_TOURNAMENT = 64
 #: Started and not settled.
 UNSETTLED = ('in_progress', 'pending_opponent_confirm', 'disputed')
 # A chain of feeds longer than this is not a real event, and the walk must end.
@@ -113,7 +115,22 @@ def clashes(match, when=None, station=None):
 def defined(tournament):
     from .models import TournamentStation
     return list(TournamentStation.objects.filter(tournament=tournament)
+                .select_related('house_station__branch__organization')
                 .prefetch_related('moderators'))
+
+
+def rename(station, name):
+    """Give a station a new name; its old address keeps working and its matches
+    go with it. The caller saves."""
+    old = station.name
+    if name == old:
+        return
+    station.name = name
+    new_slug = slug_for(station.tournament, name, exclude_id=station.pk)
+    if new_slug != station.slug:
+        station.previous_slugs = list(dict.fromkeys((station.previous_slugs or []) + [station.slug]))[-10:]
+        station.slug = new_slug
+    rename_on_matches(station.tournament, old, name)
 
 
 def slug_for(tournament, name, exclude_id=None):
@@ -167,6 +184,7 @@ REFUSALS = {
     'UNKNOWN_STATION': ("That is not one of this tournament's stations.", 400),
     'TOURNAMENT_CANCELLED': ('This tournament was cancelled, so nothing more can be done to it.', 409),
     'TOURNAMENT_FINISHED': ('This tournament has finished.', 409),
+    'STATION_NOT_WORKING': ('That station is out of order.', 409),
 }
 
 
@@ -212,6 +230,10 @@ def place(match, station=None, wave=None, allow_clash=False):
             raise PlaceRefused(over)
         if station is not None and placement_problem(locked.tournament, station):
             raise PlaceRefused('UNKNOWN_STATION')
+        if station and station != locked.station:
+            from . import house_stations
+            if house_stations.out_of_order(locked.tournament, station):
+                raise PlaceRefused('STATION_NOT_WORKING')
         found = clashes(locked, station=station)
         if found and not (allow_clash() if callable(allow_clash) else allow_clash):
             raise PlaceRefused('MATCH_CLASH', found)
@@ -225,18 +247,27 @@ def place(match, station=None, wave=None, allow_clash=False):
     return found
 
 
-def place_by_key(match, key, allow_clash=False):
+def place_by_key(match, key, allow_clash=False, named=None):
     """`place`, for somebody who may only use the stations the organiser set up,
     never free text: a game house or a venue partner. `key` is a station's name
-    or slug, '' to clear."""
-    if key:
-        names = [row.name for row in defined(match.tournament)]
-        if key not in names:
-            row = resolve(match.tournament, key)[0] if names else None
-            if row is None:
-                raise PlaceRefused('UNKNOWN_STATION')
-            key = row.name
-    return place(match, station=key, allow_clash=allow_clash)
+    or slug, '' to clear; `named(key)` may turn another kind of key into one.
+
+    The name is looked up under the lock `place` takes, so a rename at the same
+    moment is either before or after, never between."""
+    from .models import Tournament
+
+    with transaction.atomic():
+        Tournament.objects.select_for_update().get(pk=match.tournament_id)
+        if key and named is not None:
+            key = named(key)
+        if key:
+            names = [row.name for row in defined(match.tournament)]
+            if key not in names:
+                row = resolve(match.tournament, key)[0] if names else None
+                if row is None:
+                    raise PlaceRefused('UNKNOWN_STATION')
+                key = row.name
+        return place(match, station=key, allow_clash=allow_clash)
 
 
 def clashes_shown(found, readable):
@@ -277,7 +308,7 @@ def floor(tournament):
                .order_by(*BracketMatch.SCHEDULE_ORDER))
     return {
         'stations': [{'slug': s.slug, 'name': s.name, 'consoles': s.consoles,
-                      'streamed': s.streamed} for s in defined(tournament)],
+                      'streamed': s.streamed, **house_fields(s)} for s in defined(tournament)],
         'matches': [{'match_id': m.id, 'label': match_label(m), **sides(m),
                      'status': m.status, 'scheduled_at': m.scheduled_at,
                      'station': m.station} for m in matches],
@@ -314,6 +345,14 @@ def board(tournament, station, *, private=False):
     return row
 
 
+def house_fields(station):
+    """Whether it can take a match, and whose game house it is, if any."""
+    from . import house_stations
+    ours = station.house_station if station.house_station_id else None
+    return {'working': ours is None or house_stations.is_working(ours),
+            'from_house': ours.branch.organization.org_name if ours else None}
+
+
 def station_row(station):
     return {
         'slug': station.slug,
@@ -323,4 +362,5 @@ def station_row(station):
         'position': station.position,
         'note': station.note,
         'moderators': [{'username': u.username} for u in station.moderators.all()],
+        **house_fields(station),
     }

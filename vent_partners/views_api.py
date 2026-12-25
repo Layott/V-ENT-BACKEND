@@ -150,6 +150,12 @@ def api_index(request):
             'stations': '/api/v1/tournaments/<slug or id>/stations/',
             'match station (POST)': '/api/v1/tournaments/<slug or id>/matches/<match_id>/station/',
             'registrations (POST)': '/api/v1/tournaments/<slug or id>/registrations/',
+            # A game house's own system (inbox 757).
+            'houses': '/api/v1/houses/',
+            'house structure (GET, PUT)': '/api/v1/houses/<house>/structure/',
+            'house tournaments': '/api/v1/houses/<house>/tournaments/',
+            'house tournament': '/api/v1/houses/<house>/tournaments/<slug>/',
+            'house webhook (GET, PUT, DELETE)': '/api/v1/houses/webhook/',
             'studio': '/api/v1/studio/',
             'teams': '/api/v1/teams/',
             'team': '/api/v1/teams/<id>/',

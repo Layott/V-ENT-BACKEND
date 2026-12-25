@@ -21,6 +21,9 @@ The body every studio receives, whatever the kind:
      "created_at": "...", "game": "<slug>", "environment": "live",
      "data": {...}}
 
+A game house's system (`house_links`) is sent the same way, with
+"house": "<organisation slug>" in place of "game".
+
 A 2xx is delivered. A 410 means the studio has taken the address down, and we
 stop at once. Anything else, a timeout, a refused connection or an address that
 now resolves inside a private network, is tried again on the kind's schedule,
@@ -43,6 +46,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import studio_signing, studio_urls
+from .models import HouseSystem
 
 logger = logging.getLogger(__name__)
 
@@ -78,20 +82,25 @@ def _inline():
 
 def address_for(game, kind):
     """Where a kind is sent: events to the events address, falling back to the
-    session address; session calls to the session address."""
+    session address; session calls to the session address. A game house's
+    system has the one address."""
+    if isinstance(game, HouseSystem):
+        return game.webhook_url
     if kind == 'event':
         return game.events_webhook_url or game.session_webhook_url
     return game.session_webhook_url
 
 
-def queue(game, kind, data, *, event='', session=None):
-    """Write a delivery to be sent. None when the game gave no address for it."""
+def queue(game, kind, data, *, event='', session=None, house=''):
+    """Write a delivery to be sent, to a studio's game or a game house's system
+    (`house`, the organisation it is about). None when it gave no address."""
     from .models import StudioDelivery
 
     url = address_for(game, kind)
     if not url:
         return None
-    delivery = StudioDelivery(game=game, kind=kind, event=event or '', url=url,
+    to = {'system': game, 'house_slug': house or ''} if isinstance(game, HouseSystem) else {'game': game}
+    delivery = StudioDelivery(**to, kind=kind, event=event or '', url=url,
                               payload=data or {}, status='pending',
                               next_attempt_at=timezone.now())
     if session is not None:
@@ -102,14 +111,17 @@ def queue(game, kind, data, *, event='', session=None):
 
 def body_of(delivery):
     """The exact bytes signed and sent."""
-    game = delivery.game
+    if delivery.system_id:
+        about, environment = {'house': delivery.house_slug or None}, 'live'
+    else:
+        about, environment = {'game': delivery.game.slug}, delivery.game.environment
     return json.dumps({
         'id': delivery.ref,
         'type': delivery.kind,
         'event': delivery.event or None,
         'created_at': delivery.created_at.isoformat() if delivery.created_at else None,
-        'game': game.slug,
-        'environment': game.environment,
+        **about,
+        'environment': environment,
         'data': delivery.payload or {},
     }, separators=(',', ':'), default=str).encode()
 
@@ -141,7 +153,7 @@ def _claim(ref, now):
 
     with transaction.atomic():
         delivery = (StudioDelivery.objects.select_for_update()
-                    .select_related('game', 'game__partner')
+                    .select_related('game', 'game__partner', 'system', 'system__partner')
                     .filter(ref=ref, status='pending', next_attempt_at__lte=now).first())
         if delivery is None:
             return None
@@ -192,8 +204,7 @@ def attempt_ref(ref, now=None):
 
 
 def _send(delivery, now):
-    game = delivery.game
-    secrets = game.signing_secrets(now=now)
+    secrets = delivery.target.signing_secrets(now=now)
     if not secrets:
         return _record(delivery, now, error='STUDIO_SECRET_UNREADABLE')
     if not studio_urls.resolves_public(delivery.url):
@@ -259,8 +270,9 @@ def resend(delivery):
     """The same body again, as a new delivery to the game's address today."""
     from .models import StudioDelivery
 
-    again = StudioDelivery(game=delivery.game, kind=delivery.kind, event=delivery.event,
-                           url=address_for(delivery.game, delivery.kind) or delivery.url,
+    again = StudioDelivery(game=delivery.game, system=delivery.system,
+                           house_slug=delivery.house_slug, kind=delivery.kind, event=delivery.event,
+                           url=address_for(delivery.target, delivery.kind) or delivery.url,
                            payload=delivery.payload, status='pending',
                            next_attempt_at=timezone.now())
     if getattr(delivery, 'session_id', None):

@@ -1,11 +1,13 @@
 """The doors of a game house (inbox 753).
 
     GET  /tournament/<ref>/houses/                       who runs it: where it is played, and what can be picked
-    POST /tournament/<ref>/houses/                       {house: slug}: it is played there
+    POST /tournament/<ref>/houses/                       {house: slug}: ask it to host (inbox 757)
+    POST /tournament/<ref>/houses/<row>/stations/        {stations: [refs]}: use the house's stations
     POST /tournament/<ref>/houses/<row>/take-back/       it is not any more
     GET  /tournament/<ref>/floor/                        whoever may set stations: the stations and the open matches
     POST /tournament/<ref>/floor/<match_id>/station/     {station: name or slug, '' clears; allow_clash}
-    GET  /organization/<org>/hosting/                    the house's people: what is played there
+    GET  /organization/<org>/hosting/                    the house's people: what is asked and played there
+    POST /organization/<org>/hosting/<row>/accept/       the house says yes
     POST /organization/<org>/hosting/<row>/leave/        the house does not host it
 
 Somebody with nothing to do with a tournament gets the answer one that does not
@@ -22,10 +24,10 @@ from vent_auth.models import OrgMember
 from vent_auth.throttle import limited
 from vent_auth.views_orgs_manage import _require
 
-from . import houses, stations
+from . import house_stations, houses, stations
 from .access import may_manage, role_of
 from .lookup import find
-from .models import BracketMatch
+from .models import BracketMatch, TournamentStation
 
 
 def _ok(data, message='OK', http=status.HTTP_200_OK):
@@ -51,13 +53,35 @@ def _house(org):
     return {'slug': org.slug, 'name': org.org_name, 'location': org.location or None}
 
 
-def _card(tournament):
+def _state(row):
+    return 'asked' if row.accepted_at is None else 'accepted'
+
+
+def _pickable(tournament, row):
+    """What the organiser may use of an accepted house."""
+    from vent_partners import house_links
+
+    added = set(TournamentStation.objects.filter(tournament=tournament)
+                .values_list('house_station_id', flat=True))
+    link = house_links.connection(row.organization)
+    listed = [s for b in house_stations.branches(row.organization)
+              for s in b.stations.filter(removed_at__isnull=True)]
     return {
-        'houses': [_house(org) for org in houses.eligible()],
-        'rows': [{'ref': row.ref, 'house': _house(row.organization), 'added_at': row.added_at,
-                  'added_by': row.added_by.username if row.added_by_id else None}
-                 for row in houses.live(tournament=tournament)],
+        'stations': [{'ref': s.ref, 'name': s.name, 'branch': s.branch.name, 'kind': s.kind,
+                      'consoles': s.consoles, 'working': s.working, 'added': s.pk in added}
+                     for s in listed],
+        'system': link.partner.name if link else None,
     }
+
+
+def _card(tournament):
+    rows = []
+    for row in houses.live(tournament=tournament):
+        rows.append({'ref': row.ref, 'house': _house(row.organization), 'added_at': row.added_at,
+                     'added_by': row.added_by.username if row.added_by_id else None,
+                     'state': _state(row), 'accepted_at': row.accepted_at,
+                     **(_pickable(tournament, row) if row.accepted_at else {})})
+    return {'houses': [_house(org) for org in houses.eligible()], 'rows': rows}
 
 
 @api_view(['GET', 'POST'])
@@ -79,6 +103,30 @@ def tournament_houses(request, tournament_id):
     except IntegrityError:
         return _err('This tournament is already played there.', 'HOUSE_ALREADY_ADDED', status.HTTP_409_CONFLICT)
     return _ok(_card(tournament), 'Added.', status.HTTP_201_CREATED)
+
+
+def _house_refused(exc):
+    message, http = house_stations.REFUSALS[exc.code]
+    return _err(message, exc.code, http)
+
+
+@api_view(['POST'])
+@limited('game-houses', 60)
+def house_stations_add(request, tournament_id, row_ref):
+    user, tournament, error = _tournament(request, tournament_id, may_manage)
+    if error is not None:
+        return error
+    refs = request.data.get('stations') if hasattr(request.data, 'keys') else None
+    if (not isinstance(refs, list) or not refs or len(refs) > house_stations.MAX_STATIONS
+            or not all(isinstance(ref, str) and len(ref) <= 24 for ref in refs)):
+        raise inputs.BadInput('stations', 'not a list of stations')
+    try:
+        found = house_stations.add_to_tournament(tournament, row_ref, refs)
+    except house_stations.HouseRefused as exc:
+        return _house_refused(exc)
+    if not found:
+        return _err('That game house is not on this tournament.', 'HOUSE_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    return _ok(_card(tournament), 'Stations added.')
 
 
 @api_view(['POST'])
@@ -147,7 +195,8 @@ def _hosted(org):
     rows = (houses.live(organization=org, tournament__deleted_at__isnull=True).select_related('tournament__tournament_game')
             .order_by('tournament__start_date_and_time', 'id'))
     return {'rows': [{
-        'ref': row.ref, 'added_at': row.added_at,
+        'ref': row.ref, 'added_at': row.added_at, 'state': _state(row),
+        'asked_by': row.added_by.username if row.added_by_id else None,
         'tournament': {'slug': row.tournament.slug, 'title': row.tournament.tournament_title,
                        'game': row.tournament.tournament_game.game_title if row.tournament.tournament_game_id else None,
                        'start_date': row.tournament.start_date_and_time,
@@ -161,6 +210,17 @@ def house_tournaments(request, org_ref):
     if error is not None:
         return error
     return _ok(_hosted(org), 'Played here')
+
+
+@api_view(['POST'])
+@limited('game-houses', 60)
+def house_accept(request, org_ref, row_ref):
+    org, me, error = _require(request, org_ref, area=OrgMember.SCOPE_TOURNAMENTS)
+    if error is not None:
+        return error
+    if houses.accept(org, row_ref, me.user) is None:
+        return _err('That tournament is not played here.', 'HOUSE_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    return _ok(_hosted(org), 'Accepted.')
 
 
 @api_view(['POST'])

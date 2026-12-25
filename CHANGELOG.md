@@ -12,6 +12,9 @@ Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one p
 ### Added
 - Organisations have the type "Game house". An organiser can say a tournament is played at one (`/tournament/<name>/houses/`), and its owner and the managers who run its tournaments can set which station a match is played on (`/tournament/<name>/floor/`), nothing else.
 - Either side can end it, and it ends by itself when the organisation stops being a game house.
+- Being played at a game house is now asked first: nothing is granted until the house accepts or declines (`/organization/<name>/hosting/<row>/accept/`), unless the organiser runs the house too.
+- A game house keeps its branches and stations (`/organization/<name>/house/`), by hand or through its own system. An organiser picks from them for a tournament; a name or console change follows into tournaments that are not over, and a station marked not working or removed takes no new match.
+- Partner API for a game house's own system, behind the new reviewed scope `houses:manage`: send the branches and stations, answer and read the tournaments played there (a private one too), set the station of a match, and be told by signed webhook of every change.
 
 ## v1.8.0 - 2026-12-25
 

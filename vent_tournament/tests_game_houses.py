@@ -50,10 +50,14 @@ class GameHouseTests(TestCase):
     def at(self, tail=''):
         return '/tournament/%s/%s' % (self.t.slug, tail)
 
-    def give(self):
+    def give(self, accept=True):
         res = self.call(self.organiser, self.at('houses/'), {'house': self.house.slug})
         self.assertEqual(res.status_code, 201, res.content)
-        return res.json()['data']['rows'][0]['ref']
+        ref = res.json()['data']['rows'][0]['ref']
+        if accept:
+            done = self.call(self.owner, '/organization/%s/hosting/%s/accept/' % (self.house.slug, ref), {})
+            self.assertEqual(done.status_code, 200, done.content)
+        return ref
 
     def put(self, user, station='Station 1', **more):
         return self.call(user, self.at('floor/%d/station/' % self.match.id), {'station': station, **more})
@@ -170,10 +174,10 @@ class GameHouseTests(TestCase):
                          ['Gamers Den'])
 
     def test_the_house_is_told_with_a_door_and_sees_its_list(self):
-        self.give()
-        told = {n.user.username: n for n in Notification.objects.filter(title__contains='is played at')}
+        self.give(accept=False)
+        told = {n.user.username: n for n in Notification.objects.filter(title__contains='asks to be played at')}
         self.assertEqual(set(told), {'gh_owner', 'gh_manager'})
-        self.assertEqual(told['gh_manager'].link, '/tournaments/%s/floor' % self.t.slug)
+        self.assertEqual(told['gh_manager'].link, '/organizations/%s/manage?tab=stations' % self.house.slug)
         path = '/organization/%s/hosting/' % self.house.slug
         rows = self.call(self.manager, path).json()['data']['rows']
         self.assertEqual([r['tournament']['slug'] for r in rows], [self.t.slug])
@@ -181,6 +185,7 @@ class GameHouseTests(TestCase):
         self.assertEqual(self.call(None, path).status_code, 401)
         res = self.call(self.member, '%s%s/leave/' % (path, rows[0]['ref']), {})
         self.assertEqual(res.status_code, 403)
+        self.assertEqual(self.call(self.manager, '%s%s/accept/' % (path, rows[0]['ref']), {}).status_code, 200)
         res = self.call(self.manager, '%s%s/leave/' % (path, rows[0]['ref']), {})
         self.assertEqual(res.json()['data']['rows'], [])
         self.assertTrue(Notification.objects.filter(user=self.organiser, title__contains='no longer hosting').exists())

@@ -956,6 +956,7 @@ def matches(request, tournament_id):
         rnd['matches'].append(shape)
 
     stations = [station_row(s) for s in TournamentStation.objects.filter(tournament=owner)
+                .select_related('house_station__branch__organization')
                 .order_by('position', 'id').prefetch_related('moderators')]
 
     live = (owner.broadcast_sessions.filter(status='live')

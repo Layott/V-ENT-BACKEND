@@ -93,6 +93,8 @@ urlpatterns = [
     path("<str:tournament_id>/houses/", views_houses.tournament_houses, name="tournament_houses"),
     path("<str:tournament_id>/houses/<str:row_ref>/take-back/", views_houses.house_take_back,
          name="house_take_back"),
+    path("<str:tournament_id>/houses/<str:row_ref>/stations/", views_houses.house_stations_add,
+         name="house_stations_add"),
     path("<str:tournament_id>/floor/", views_houses.floor, name="floor"),
     path("<str:tournament_id>/floor/<int:match_id>/station/", views_houses.floor_station,
          name="floor_station"),

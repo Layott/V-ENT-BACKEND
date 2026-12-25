@@ -219,6 +219,120 @@ with a tournament you cannot read says when and where, and nothing else.
 | `MATCH_NOT_OPEN` | 409 | The match is finished |
 | `MATCH_CLASH` | 409 | Two matches at once; `data.clashes` |
 
+### A game house's own system
+
+For software that runs gaming venues. `houses:manage` is reviewed. It lets your
+system keep the branches and stations of the game houses that connect it, answer
+and read the tournaments played there, and set their stations. V-ENT never takes
+customers, prices or takings: fields it does not know are ignored and not stored.
+
+**Getting connected.** Apply to the partner programme, ask for `houses:manage`,
+and once approved take a live key. A game house's owner or admin then picks your
+system on their organisation's page. One house has one system; you may serve many.
+`GET /api/v1/houses/` lists the houses connected to you.
+
+**Sending the structure.** Every send is the whole list; what you leave out is
+marked removed. Your `id` is how a branch or station is recognised next time, so
+keep it stable: a station `id` is used once in the whole house, and sending it in
+another branch moves that station. A station typed in on V-ENT with the same name
+in the same branch is taken over. It is all or nothing, at most 50 branches and
+300 stations.
+
+```bash
+curl -X PUT https://api.v-ent.co/api/v1/houses/gamers-den/structure/ \
+  -H "Authorization: Bearer vent_pk_<key id>.<secret>" \
+  -H "Content-Type: application/json" \
+  -d '{"branches": [{"id": "1", "name": "Ikeja", "location": "Lagos", "stations": [
+        {"id": "st-7", "name": "PS5 1", "kind": "console", "consoles": 1,
+         "players": 2, "working": true}]}]}'
+```
+
+`kind` is `console`, `pc`, `vr`, `table` or `other`; `consoles` 1 or 2; `players`
+1 to 64. `GET` on the same address answers what V-ENT holds, with its own `ref`s.
+While you are connected the house cannot edit the list on V-ENT. Send again
+whenever something changes, including a station going out of order.
+
+**Answering a request.** An organiser asks the house to host. You get
+`tournament_asked`; `GET houses/<house>/tournaments/` lists asked and accepted
+ones. While asked you see the title, game, dates, organiser and number of
+entrants. `POST .../tournaments/<slug>/accept/` or `/decline/` answers (the house
+may also answer on V-ENT, and `decline` also ends an accepted one).
+
+**The one read.** `GET houses/<house>/tournaments/<slug>/` answers, for an
+accepted tournament, private or not. This address and the two below it are the
+only ones hosting opens: a private tournament stays `404` on the other partner
+addresses (details, participants, stats, bracket, stations).
+
+| Key | What |
+|---|---|
+| `tournament` | slug, title, game, start_date, end_date, status, organiser, entrants |
+| `show_on` | `screens`: your venue's screens only. `site`: your website too. A private tournament is never `site` unless its organiser allowed it |
+| `stages` | label, order, format, status, groups |
+| `matches` | match_id, stage (its order), group, round, label, participant_1, participant_1_name, participant_2, participant_2_name, score_1, score_2, winner, status, scheduled_at, station |
+| `standings` | a ranked table for each stage |
+| `stations` | slug, name, consoles, streamed, working, from_house, house_station_id (your id) |
+
+**Setting a station.** `POST .../tournaments/<slug>/matches/<match_id>/station/`
+with `{"station": "st-7"}`: your id, or the station's name or slug; `""` clears
+it. One of your own ids that is not set up in this tournament answers
+`UNKNOWN_STATION`; it is never read as somebody else's name. `"allow_clash": true` keeps a clash. The refusals are those of the station
+write above, plus `STATION_NOT_WORKING`.
+
+**Webhooks.** `PUT houses/webhook/` with `{"url": "https://..."}` (https, public).
+The signing secret is in the answer once; `{"rotate": true}` makes a new one and
+the old one signs for another day. `GET` reads the address, `DELETE` removes it,
+`POST houses/webhook/ping/` sends a test. Deliveries are retried for about two
+days; answer any 2xx.
+
+```json
+{"id": "dl_5c0e1f9a2b7d4e11", "type": "event", "event": "tournament_changed",
+ "created_at": "2026-12-25T10:00:00+00:00", "house": "gamers-den",
+ "environment": "live", "data": {"slug": "lagos-cup", "title": "Lagos Cup"}}
+```
+
+The events are exactly:
+
+| Event | Meaning |
+|---|---|
+| `tournament_asked` | An organiser asks the house to host |
+| `tournament_accepted` | The house is hosting it |
+| `tournament_ended` | It is not any more; `data.reason` is `taken_back`, `declined`, `left` or `not_a_game_house` |
+| `tournament_changed` | Something you can read changed: read the tournament again |
+| `house_connected`, `house_disconnected` | The connection began or ended |
+| `ping` | The test you asked for (`house` is null) |
+
+Every request is signed. `V-Ent-Signature` is `v1=` and the base64 HMAC SHA-256
+of `POST`, a newline, the path (with any query), a newline, then
+`V-Ent-Timestamp;host;V-Ent-Content-SHA256`, the last being the base64 SHA-256 of
+the raw body. During a rotation there are two signatures, comma separated. Refuse
+a timestamp more than five minutes off.
+
+```python
+import base64, hashlib, hmac, time
+
+def is_from_vent(secret, path, host, headers, body):
+    stamp = headers["V-Ent-Timestamp"]
+    if abs(time.time() - int(stamp)) > 300:
+        return False
+    content = base64.b64encode(hashlib.sha256(body).digest()).decode()
+    message = "POST\n%s\n%s;%s;%s" % (path, stamp, host.lower(), content)
+    mac = hmac.new(secret.encode(), message.encode(), hashlib.sha256).digest()
+    wanted = "v1=" + base64.b64encode(mac).decode()
+    return any(hmac.compare_digest(wanted, given.strip())
+               for given in headers["V-Ent-Signature"].split(","))
+```
+
+| Code | HTTP | What happened |
+|---|---|---|
+| `HOUSE_NOT_CONNECTED` | 404 | No such house connected to you |
+| `TOURNAMENT_NOT_FOUND` | 404 | Not a tournament of that house |
+| `HOUSE_NOT_ACCEPTED` | 409 | The house has only been asked |
+| `BAD_STRUCTURE` | 400 | The list; `data.problems` is `[{path, problem}]` |
+| `TOO_MANY_BRANCHES`, `TOO_MANY_HOUSE_STATIONS` | 400 | Over the limits |
+| `STATION_NOT_WORKING` | 409 | That station is broken or removed |
+| `STUDIO_NO_ADDRESS` | 400 | No webhook address set |
+| `URL_NOT_HTTPS`, `URL_HAS_CREDENTIALS`, `URL_PRIVATE_HOST`, `URL_TOO_LONG` | 400 | The address |
+
 ### Showing that the data came from V-ENT
 
 `GET /api/v1/` carries a `brand` block, so you do not have to go and take a logo

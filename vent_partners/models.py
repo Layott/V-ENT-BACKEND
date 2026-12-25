@@ -58,6 +58,9 @@ SCOPES = {
     # Writes one thing: where a match is played (inbox 744). Reviewed.
     'tournaments:stations:write': 'Set which station a match is played on, in tournaments you '
                                   'run or are allowed to',
+    # A game house's own system (inbox 757). Reviewed.
+    'houses:manage': 'Keep the branches and stations of game houses that connect your system, '
+                     'answer and read the tournaments played there, and set their stations',
 }
 
 SCOPE_CHOICES = [(key, label) for key, label in SCOPES.items()]
@@ -436,7 +439,66 @@ STUDIO_TESTER_LIMIT = 20
 STUDIO_RESERVED_SLUGS = {'register', 'sandbox-key', 'link', 'my-links', 'tournament'}
 
 
-class StudioGame(models.Model):
+class SigningSecrets(models.Model):
+    """The secret V-ENT signs its requests with, for whoever receives them: a
+    studio's game or a game house's system."""
+
+    # Encrypted, never hashed: every webhook is signed with it, so we need it
+    # back (studio_secrets). The hint is its last four characters, so its owner
+    # can tell which secret they are holding without us showing it again.
+    signing_secret_encrypted = models.TextField(blank=True, default='')
+    previous_secret_encrypted = models.TextField(blank=True, default='')
+    previous_secret_expires_at = models.DateTimeField(null=True, blank=True)
+    secret_hint = models.CharField(max_length=8, blank=True, default='')
+
+    class Meta:
+        abstract = True
+
+    # -- the secret ---------------------------------------------------------
+
+    def set_secret(self, plain=None):
+        """Lock a secret onto this row and return its one readable copy."""
+        from . import studio_secrets
+
+        plain = plain or studio_secrets.new_signing_secret()
+        self.signing_secret_encrypted = studio_secrets.encrypt(plain)
+        self.secret_hint = plain[-4:]
+        return plain
+
+    def rotate_secret(self):
+        """A new secret now; the one it replaces still works for a day."""
+        self.previous_secret_encrypted = self.signing_secret_encrypted
+        self.previous_secret_expires_at = timezone.now() + SECRET_OVERLAP
+        plain = self.set_secret()
+        self.save(update_fields=['signing_secret_encrypted', 'previous_secret_encrypted',
+                                 'previous_secret_expires_at', 'secret_hint', 'updated_at'])
+        return plain
+
+    def signing_secrets(self, now=None):
+        """The secrets that sign and verify right now: current first.
+
+        An unreadable secret (the server lost its key) signs nothing rather
+        than raising, so one broken receiver never stops anybody else's delivery.
+        """
+        from . import studio_secrets
+
+        now = now or timezone.now()
+        out = []
+        try:
+            if self.signing_secret_encrypted:
+                out.append(studio_secrets.decrypt(self.signing_secret_encrypted))
+        except studio_secrets.SecretUnreadable:
+            return []
+        if (self.previous_secret_encrypted and self.previous_secret_expires_at
+                and now < self.previous_secret_expires_at):
+            try:
+                out.append(studio_secrets.decrypt(self.previous_secret_encrypted))
+            except studio_secrets.SecretUnreadable:
+                pass
+        return out
+
+
+class StudioGame(SigningSecrets):
     """A game a studio has connected to V-ENT.
 
     CEO, 16 October 2026 (inbox 482): "then even build the section and part for
@@ -471,14 +533,6 @@ class StudioGame(models.Model):
 
     session_webhook_url = models.URLField(max_length=300, blank=True, default='')
     events_webhook_url = models.URLField(max_length=300, blank=True, default='')
-
-    # Encrypted, never hashed: every webhook is signed with it, so we need it
-    # back (studio_secrets). The hint is its last four characters, so a studio
-    # can tell which secret it is holding without us showing it again.
-    signing_secret_encrypted = models.TextField(blank=True, default='')
-    previous_secret_encrypted = models.TextField(blank=True, default='')
-    previous_secret_expires_at = models.DateTimeField(null=True, blank=True)
-    secret_hint = models.CharField(max_length=8, blank=True, default='')
 
     result_schema = models.JSONField(default=dict, blank=True)
     scoring_expression = models.CharField(max_length=500, default='team.score')
@@ -516,49 +570,6 @@ class StudioGame(models.Model):
         if changed and fields is not None:
             kwargs['update_fields'] = list(set(fields) | {'slug'})
         super().save(*args, **kwargs)
-
-    # -- the secret ---------------------------------------------------------
-
-    def set_secret(self, plain=None):
-        """Lock a secret onto this game and return its one readable copy."""
-        from . import studio_secrets
-
-        plain = plain or studio_secrets.new_signing_secret()
-        self.signing_secret_encrypted = studio_secrets.encrypt(plain)
-        self.secret_hint = plain[-4:]
-        return plain
-
-    def rotate_secret(self):
-        """A new secret now; the one it replaces still works for a day."""
-        self.previous_secret_encrypted = self.signing_secret_encrypted
-        self.previous_secret_expires_at = timezone.now() + SECRET_OVERLAP
-        plain = self.set_secret()
-        self.save(update_fields=['signing_secret_encrypted', 'previous_secret_encrypted',
-                                 'previous_secret_expires_at', 'secret_hint', 'updated_at'])
-        return plain
-
-    def signing_secrets(self, now=None):
-        """The secrets that sign and verify right now: current first.
-
-        An unreadable secret (the server lost its key) signs nothing rather
-        than raising, so one broken game never stops anybody else's delivery.
-        """
-        from . import studio_secrets
-
-        now = now or timezone.now()
-        out = []
-        try:
-            if self.signing_secret_encrypted:
-                out.append(studio_secrets.decrypt(self.signing_secret_encrypted))
-        except studio_secrets.SecretUnreadable:
-            return []
-        if (self.previous_secret_encrypted and self.previous_secret_expires_at
-                and now < self.previous_secret_expires_at):
-            try:
-                out.append(studio_secrets.decrypt(self.previous_secret_encrypted))
-            except studio_secrets.SecretUnreadable:
-                pass
-        return out
 
     # -- where it may reach ----------------------------------------------------
 
@@ -634,7 +645,14 @@ class StudioDelivery(models.Model):
     id = models.AutoField(primary_key=True)
     # The id the studio sees, also sent as V-Ent-Delivery for their replay cache.
     ref = models.CharField(max_length=24, unique=True, default=_delivery_ref)
-    game = models.ForeignKey(StudioGame, on_delete=models.CASCADE, related_name='deliveries')
+    # What it is for: a studio's game or a game house's system, exactly one
+    # (`studio_delivery.queue`, the only writer).
+    game = models.ForeignKey(StudioGame, on_delete=models.CASCADE, null=True, blank=True,
+                             related_name='deliveries')
+    system = models.ForeignKey('HouseSystem', on_delete=models.CASCADE, null=True, blank=True,
+                               related_name='deliveries')
+    # The organisation a system's delivery is about; empty for a ping.
+    house_slug = models.CharField(max_length=160, blank=True, default='')
     kind = models.CharField(max_length=24, choices=KIND_CHOICES, default='event')
     event = models.CharField(max_length=40, blank=True, default='')
     url = models.URLField(max_length=300)
@@ -655,6 +673,10 @@ class StudioDelivery(models.Model):
 
     class Meta:
         ordering = ('-created_at', '-id')
+
+    @property
+    def target(self):
+        return self.game if self.game_id else self.system
 
     def __str__(self):
         return f'{self.ref} {self.kind} {self.status}'
@@ -882,3 +904,44 @@ class PartnerShowGrant(models.Model):
         what = f'tournament {self.tournament_id}' if self.tournament_id else f'event {self.event_id}'
         return f'{self.partner_id} shows {what} on {self.show_on}'
 
+
+# ---------------------------------------------------------------------------
+# A game house's own system (inbox 757). `house_links` owns both.
+# ---------------------------------------------------------------------------
+
+class HouseSystem(SigningSecrets):
+    """Where a partner's system is told about the game houses connected to it."""
+
+    partner = models.OneToOneField(Partner, on_delete=models.CASCADE, related_name='house_system')
+    webhook_url = models.URLField(max_length=300, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'system of {self.partner_id}'
+
+
+def _house_link_ref():
+    return 'hl_' + secrets.token_hex(8)
+
+
+class HouseLink(models.Model):
+    """One game house connected to one partner's system. The row stays when it
+    ends; `live_key` holds the house while it is live, so there is only one."""
+
+    ref = models.CharField(max_length=24, unique=True, default=_house_link_ref)
+    partner = models.ForeignKey(Partner, on_delete=models.CASCADE, related_name='house_links')
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='house_links')
+    connected_by = models.ForeignKey(Users, on_delete=models.SET_NULL, null=True, related_name='+')
+    connected_at = models.DateTimeField(auto_now_add=True)
+    ended_by = models.ForeignKey(Users, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    ended_at = models.DateTimeField(null=True, blank=True)
+    # The last time the system sent its branches and stations.
+    last_sent_at = models.DateTimeField(null=True, blank=True)
+    live_key = models.CharField(max_length=32, unique=True, null=True, blank=True)
+
+    class Meta:
+        ordering = ('-connected_at',)
+
+    def __str__(self):
+        return f'{self.organization_id} <-> {self.partner_id}'

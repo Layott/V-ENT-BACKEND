@@ -19,7 +19,7 @@ from . import views_challenges as challenges
 from . import views_clubs_actions as clubs
 from . import views_orgs_manage as orgm
 from . import views_gallery_release as gallery
-from vent_tournament import views_houses
+from vent_tournament import views_house_structure, views_houses
 
 urlpatterns = [
     # Rankings (root-mounted: the /rankings page calls /ranking/ with no prefix)
@@ -32,6 +32,17 @@ urlpatterns = [
     # What is played at a game house (inbox 753).
     path('organization/<str:org_ref>/hosting/', views_houses.house_tournaments),
     path('organization/<str:org_ref>/hosting/<str:row_ref>/leave/', views_houses.house_leave),
+    path('organization/<str:org_ref>/hosting/<str:row_ref>/accept/', views_houses.house_accept),
+
+    # A game house's branches, stations and connected system (inbox 757).
+    path('organization/<str:org_ref>/house/', views_house_structure.house),
+    path('organization/<str:org_ref>/house/branches/', views_house_structure.branch_add),
+    path('organization/<str:org_ref>/house/branches/<str:branch_ref>/', views_house_structure.branch),
+    path('organization/<str:org_ref>/house/branches/<str:branch_ref>/stations/',
+         views_house_structure.station_add),
+    path('organization/<str:org_ref>/house/stations/<str:station_ref>/', views_house_structure.station),
+    path('organization/<str:org_ref>/house/connect/', views_house_structure.connect),
+    path('organization/<str:org_ref>/house/disconnect/', views_house_structure.disconnect),
     # Literal routes FIRST. `<str:org_id>` matches a single segment, so
     # anything declared after it that is also a single segment is
     # unreachable: `linkable-teams` was, and answered 404 forever.
