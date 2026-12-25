@@ -20,3 +20,5 @@ Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one p
 - A tournament, event or team with history can be deleted on MySQL.
 - A helper can open a draft they were given a role on.
 - A design that is not a design is refused with a code instead of an error.
+- An overlay in the Program link behaves as on air: held clear until its data arrives, no editor placeholders.
+- A picture that is gone is hidden on air instead of drawing an empty box.

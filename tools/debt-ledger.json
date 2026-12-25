@@ -49,6 +49,16 @@
     "first_seen": "2026-10-13",
     "since": "2026-10-13"
   },
+  "background pictures": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
+  },
+  "background pictures self-test": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
+  },
   "build guard": {
     "count": 0,
     "first_seen": "2026-09-10",
@@ -568,6 +578,11 @@
     "count": 0,
     "first_seen": "2026-09-12",
     "since": "2026-09-12"
+  },
+  "overlay runtime self-test": {
+    "count": 0,
+    "first_seen": "2026-12-25",
+    "since": "2026-12-25"
   },
   "parity": {
     "count": 0,
