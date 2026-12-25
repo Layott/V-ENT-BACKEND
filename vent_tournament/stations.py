@@ -19,6 +19,7 @@ nothing to clash with yet; a finished one is never in the way.
 """
 from datetime import timedelta
 
+from django.db import transaction
 from django.db.models import Q
 
 from . import options as tournament_options
@@ -156,6 +157,50 @@ def placement_problem(tournament, label):
     if names and label not in names:
         return 'UNKNOWN_STATION'
     return None
+
+
+class PlaceRefused(Exception):
+    """Why a match could not be placed: `code`, and the clashes for MATCH_CLASH."""
+
+    def __init__(self, code, clashes=None):
+        super().__init__(code)
+        self.code = code
+        self.clashes = clashes or []
+
+
+def place(match, station=None, wave=None, allow_clash=False):
+    """Set where `match` is played. The one owner of that: the console and the
+    partner API both call it, after each has decided who may.
+
+    None leaves a label alone and '' clears it. `allow_clash` may be a callable,
+    asked only when there is a clash. Returns the clashes that were kept, or
+    raises PlaceRefused.
+
+    Everything is checked under a lock on the tournament, against the match as
+    it is stored then, so two writes at once cannot both take one station.
+    """
+    from .models import Tournament
+
+    with transaction.atomic():
+        Tournament.objects.select_for_update().get(pk=match.tournament_id)
+        locked = (BracketMatch.objects.select_for_update()
+                  .select_related('tournament', 'participant_1', 'participant_2')
+                  .get(pk=match.pk))
+        if locked.status not in OPEN:
+            raise PlaceRefused('MATCH_NOT_OPEN')
+        if station is not None and placement_problem(locked.tournament, station):
+            raise PlaceRefused('UNKNOWN_STATION')
+        found = clashes(locked, station=station)
+        if found and not (allow_clash() if callable(allow_clash) else allow_clash):
+            raise PlaceRefused('MATCH_CLASH', found)
+        changes = {key: value for key, value in (('station', station), ('wave', wave))
+                   if value is not None}
+        for key, value in changes.items():
+            setattr(locked, key, value)
+        if changes:
+            locked.save(update_fields=list(changes))
+    match.refresh_from_db()
+    return found
 
 
 def rename_on_matches(tournament, old, new):

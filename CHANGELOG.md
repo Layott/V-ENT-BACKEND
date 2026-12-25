@@ -4,6 +4,20 @@ Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one p
 
 ## Unreleased
 
+### Added
+- An invite code can open and close at set times, take a set number of people, be changed, and be removed while unused; `GET /tournament/<name>/join/<code>/` says what a link opens.
+- A player can claim the place an organiser typed under their name: asked for through a link, answered by the organiser or a helper who places entrants; the bracket, seed and results stay with the place.
+- Partner API: `GET /api/v1/tournaments/<name>/stations/` and `POST .../matches/<match>/station/`, behind the new reviewed scope `tournaments:stations:write`, in tournaments the key's owner runs or was allowed to. The bracket answer carries each match's station.
+
+### Fixed
+- Two people could pass one single-use code at the same moment, and pressing Join again used up a second place on a code.
+- Two station changes at the same moment could put two matches on one station.
+- The sign-in page's question about Discord is answered without an error when Discord is not set up.
+
+### Internal
+- The event ticket and identity rules of an entry are each one function, asked by registering and by claiming.
+- check-all writes its route list to one file instead of leaving a new one behind on every run.
+
 ## v1.6.0 - 2026-12-25
 
 ### Added

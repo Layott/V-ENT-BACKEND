@@ -87,7 +87,9 @@ def _fresh_routes():
     worktree has none, so the main checkout's is used to import this code).
     """
     import tempfile
-    out = os.path.join(tempfile.gettempdir(), 'vent-routes-%d.txt' % (abs(hash(BACKEND)) % 10 ** 8))
+    import zlib
+    # crc32, not hash(): hash() differs in every process, so each run left a new file.
+    out = os.path.join(tempfile.gettempdir(), 'vent-routes-%d.txt' % zlib.crc32(BACKEND.encode()))
     subprocess.run([DJANGO_PY, os.path.join(BACKEND, 'tools', 'dump-routes.py'), '--out', out],
                    cwd=BACKEND, capture_output=True, text=True, timeout=300)
     return out

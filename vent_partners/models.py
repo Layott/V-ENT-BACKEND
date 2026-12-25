@@ -55,6 +55,9 @@ SCOPES = {
     # writes, so a live key with it is reviewed like the studio scopes.
     'tournaments:registrations:write': 'Add registrations to tournaments the key\'s owner runs, '
                                        'from any list shape, through a column mapping',
+    # Writes one thing: where a match is played (inbox 744). Reviewed.
+    'tournaments:stations:write': 'Set which station a match is played on, in tournaments you '
+                                  'run or are allowed to',
 }
 
 SCOPE_CHOICES = [(key, label) for key, label in SCOPES.items()]
@@ -821,7 +824,11 @@ def _show_ref():
 
 
 class PartnerShowGrant(models.Model):
-    """One partner may show one private tournament or event (inbox 651).
+    """What one partner was allowed on one record.
+
+    `purpose` 'show': may show one private tournament or event (inbox 651).
+    `purpose` 'stations': may set which station a match is played on, in one
+    tournament (inbox 744).
 
     A venue's screens and website read only public records. The organiser gives
     a grant to show a private one, and takes it back by stamping it: the row
@@ -832,6 +839,10 @@ class PartnerShowGrant(models.Model):
     constraint with a condition, so `live_key` carries the pair while the grant
     is live and NULL afterwards; NULLs never collide.
     """
+
+    SHOW = 'show'
+    STATIONS = 'stations'
+    PURPOSE = [(SHOW, 'Show a private record'), (STATIONS, "Set a match's station")]
 
     SCREENS = 'screens'
     SITE = 'site'
@@ -849,6 +860,8 @@ class PartnerShowGrant(models.Model):
     event = models.ForeignKey(
         'vent_event.Event', on_delete=CASCADE_IN_ORDER, null=True, blank=True,
         related_name='show_grants')
+    purpose = models.CharField(max_length=8, choices=PURPOSE, default=SHOW)
+    # Means something for a show grant only.
     show_on = models.CharField(max_length=8, choices=SHOW_ON, default=SCREENS)
     given_by = models.ForeignKey(
         Users, on_delete=models.SET_NULL, null=True, blank=True, related_name='show_grants_given')

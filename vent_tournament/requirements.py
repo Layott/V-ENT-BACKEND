@@ -593,3 +593,85 @@ def evaluate(requirements, user, *, tournament=None, team=None, submissions=None
 def blocking(results):
     """The ones that actually stop a registration."""
     return [r for r in results if r.get('required', True) and not r['met']]
+
+
+def entry_gate(tournament, user, team_id=None):
+    """Why the organiser's entry rules keep this person (or the team they are
+    entering) out, or None.
+
+    The restrictions (verified email, age, country, identity) and whatever the
+    organiser composed (a connected game account, an in-game name, a team logo,
+    a follow to send in). The join endpoint and the claim on a named slot
+    (slot_claims) both ask here, so the two doors cannot disagree. Returns the
+    body of the refusal: `code`, `message` and sometimes `data`.
+    """
+    from vent_auth.models import Teams
+
+    from . import options
+    from .models import EntrySubmission
+
+    refusal = options.entry_refusal(tournament, user)
+    if refusal:
+        return {'code': 'NOT_ELIGIBLE', 'message': refusal}
+
+    # The answer names WHICH one and what to do about it. "You are not
+    # eligible" sends somebody to support; "Connect your Free Fire account on
+    # your profile first" they can fix in a minute.
+    composed = [
+        {'kind': r.kind, 'config': r.config, 'required': r.required}
+        for r in tournament.entry_requirements.all()
+    ]
+    if not composed:
+        return None
+    submitted = {
+        s.requirement.kind: {'status': s.status, 'note': s.note}
+        for s in EntrySubmission.objects.filter(
+            requirement__tournament=tournament, user=user
+        ).select_related('requirement')
+    }
+    # A per-person requirement is checked against every member of the team.
+    team = Teams.objects.filter(team_id=team_id).first() if team_id else None
+    outstanding = blocking(evaluate(
+        composed, user, tournament=tournament, team=team, submissions=submitted))
+    if outstanding:
+        return {'code': 'REQUIREMENTS_NOT_MET',
+                'message': outstanding[0]['reason'],
+                'data': {'outstanding': outstanding}}
+    return None
+
+
+def ticket_refusal(tournament, user):
+    """The refusal when the event's ticket IS the entry and this person holds
+    none, or None. The join endpoint and a claim on a named slot both ask."""
+    from vent_event.views_linking import entry_requires_ticket, holds_entry_ticket
+
+    needed, link = entry_requires_ticket(tournament)
+    if not needed or holds_entry_ticket(user, link):
+        return None
+    wanted = link.entry_tier.name if link.entry_tier_id else None
+    return {
+        'code': 'EVENT_TICKET_REQUIRED',
+        'message': ('Entry to this tournament is a %s ticket for %s.' % (wanted, link.event.name)
+                    if wanted else
+                    'Entry to this tournament is a ticket for %s.' % link.event.name),
+        'data': {
+            'event_id': link.event_id,
+            'event_slug': getattr(link.event, 'slug', None),
+            'event_name': link.event.name,
+            'tier_name': wanted,
+            'tier_id': link.entry_tier_id,
+        },
+    }
+
+
+def identity_refusal(tournament, user):
+    """The refusal when this tournament charges entry or awards a prize and the
+    person's identity has not been checked, or None (locked CEO decision,
+    26 May 2026). The join endpoint and a claim on a named slot both ask."""
+    from vent_auth.models import UserWallet
+
+    if not tournament.is_paid_entry or UserWallet.objects.filter(
+            user=user, kyc_verified=True).exists():
+        return None
+    return {'code': 'KYC_REQUIRED',
+            'message': 'KYC verification is required to join a paid tournament'}

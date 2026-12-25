@@ -1740,6 +1740,15 @@ class TournamentInvite(models.Model):
     max_uses = models.PositiveIntegerField(default=1)
     used_count = models.PositiveIntegerField(default=0)
 
+    # When the join link works (inbox 742). Either may be empty: no start, or
+    # no end. `invite_codes` owns the rules; nothing else reads these to decide.
+    opens_at = models.DateTimeField(null=True, blank=True)
+    closes_at = models.DateTimeField(null=True, blank=True)
+    # Whether somebody opening the link may say a typed name is theirs
+    # (inbox 743), and whether the organiser approves each one.
+    lets_claim = models.BooleanField(default=False)
+    approve_claims = models.BooleanField(default=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey(
         Users, on_delete=models.SET_NULL, null=True, blank=True,
@@ -1758,6 +1767,57 @@ class TournamentInvite(models.Model):
 
     def matches(self, given):
         return str(given or '').strip().lower() == self.code.strip().lower()
+
+
+class SlotClaim(models.Model):
+    """"That name is me": somebody asking for the place an organiser typed
+    them into (inbox 743). `slot_claims` owns every write.
+
+    `name` is the name as claimed, because once the claim is taken the
+    registration is shown under the claimant's own.
+    """
+
+    PENDING = 'pending'
+    APPROVED = 'approved'
+    REFUSED = 'refused'
+    WITHDRAWN = 'withdrawn'
+    STATUS_CHOICES = [
+        (PENDING, 'Waiting for the organiser'),
+        (APPROVED, 'Approved'),
+        (REFUSED, 'Refused'),
+        (WITHDRAWN, 'Taken back'),
+    ]
+
+    token = models.CharField(max_length=40, unique=True)
+    tournament = models.ForeignKey(
+        Tournament, on_delete=models.CASCADE, related_name='slot_claims')
+    registration = models.ForeignKey(
+        TournamentRegistration, on_delete=models.CASCADE, related_name='claims')
+    user = models.ForeignKey(
+        Users, on_delete=models.CASCADE, related_name='slot_claims')
+    invite = models.ForeignKey(
+        TournamentInvite, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='claims')
+    #: The account V-ENT made for the typed name.
+    from_user = models.ForeignKey(
+        Users, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='slot_claimed_from')
+    name = models.CharField(max_length=148, blank=True, default='')
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default=PENDING)
+    #: '<tournament>:<user>' while waiting, else empty: one waiting claim for
+    #: each person in a tournament. MySQL has no conditional unique constraint.
+    live_key = models.CharField(max_length=64, null=True, blank=True, unique=True)
+    asked_at = models.DateTimeField(auto_now_add=True)
+    answered_at = models.DateTimeField(null=True, blank=True)
+    answered_by = models.ForeignKey(
+        Users, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='slot_claims_answered')
+
+    class Meta:
+        ordering = ['id']
+
+    def __str__(self):
+        return '%s claims %s (%s)' % (self.user_id, self.registration_id, self.status)
 
 
 class TournamentMetric(models.Model):

@@ -18,8 +18,6 @@ behind a library nobody needs to run a tournament.
 """
 import csv
 import io
-import secrets
-import string
 
 from django.db import transaction
 from rest_framework import status
@@ -28,20 +26,18 @@ from django.http import HttpResponse
 from rest_framework.response import Response
 
 from vent_auth.actors import actor_from_request, may_override
+from vent_auth.throttle import over_limit
 
 from vent_auth import premium
 
-from .access import may_decline, runs_it
+from .access import PLACE_REFUSAL, may_decline, may_place, plays_in, runs_it
 from . import documents
+from . import invite_codes
 from . import match_shape
+from . import slot_claims
 from .models import Tournament, TournamentInvite, TournamentRegistration
 from vent_auth.text import count as _count
 from vent_auth import inputs
-
-# No I, O, 0 or 1. These get read off a phone screen and typed by somebody in a
-# hurry, and those four are the pairs that get mistyped.
-ALPHABET = ''.join(c for c in string.ascii_uppercase + string.digits
-                   if c not in 'IO01')
 
 #: How many codes one press may make for a tournament with no size set. Not a
 #: limit on the tournament (there is none since inbox 441): a bound on one
@@ -112,22 +108,9 @@ def _organiser(request, tournament):
                       'ONLY_TOURNAMENT_ORGANIZER_CAN', status.HTTP_403_FORBIDDEN)
 
 
-def _new_code(length=8):
-    return ''.join(secrets.choice(ALPHABET) for _ in range(length))
-
-
-def _invite_row(invite, base_url=''):
-    return {
-        'id': invite.pk,
-        'code': invite.code,
-        'label': invite.label,
-        'max_uses': invite.max_uses,
-        'used_count': invite.used_count,
-        'spent': invite.spent,
-        # The link is the code on the end of the address, so an organiser can
-        # send one thing rather than a link and a code to paste into it.
-        'url': ('%s?invite=%s' % (base_url, invite.code)) if base_url else None,
-    }
+def _refused(exc):
+    """A refusal from invite_codes or slot_claims, in the envelope."""
+    return _err(exc.message, exc.code, exc.http, data=exc.data)
 
 
 @api_view(['GET', 'POST', 'DELETE'])
@@ -146,9 +129,10 @@ def invites(request, tournament_id):
         request.data.get('base_url') or '', tournament.slug or tournament.pk)
 
     if request.method == 'GET':
-        rows = TournamentInvite.objects.filter(tournament=tournament)
+        rows = (TournamentInvite.objects.filter(tournament=tournament)
+                .select_related('tournament'))
         return _ok({
-            'invites': [_invite_row(i) for i in rows],
+            'invites': [invite_codes.row(i) for i in rows],
             'count': rows.count(),
             'limit': _code_limit(tournament),
         }, 'Invite codes')
@@ -162,11 +146,13 @@ def invites(request, tournament_id):
 
     # POST: mint a batch, or take the ones the organiser typed.
     given = request.data.get('codes')
-    label = str(request.data.get('label') or '')[:120]
     try:
-        max_uses = max(1, inputs.read_int(request.data, 'max_uses', default=1))
-    except (TypeError, ValueError):
-        return _err('Uses has to be a whole number.', 'INVALID_NUMBER')
+        terms = invite_codes.read_terms(request.data)
+        invite_codes.check_times(terms.get('opens_at'), terms.get('closes_at'),
+                                 'closes_at' in terms)
+    except invite_codes.InviteError as exc:
+        return _refused(exc)
+    terms['max_uses'] = max(1, terms.get('max_uses', 1))
 
     existing = TournamentInvite.objects.filter(tournament=tournament).count()
 
@@ -198,13 +184,18 @@ def invites(request, tournament_id):
         seen = set(TournamentInvite.objects.filter(tournament=tournament)
                    .values_list('code', flat=True))
         while len(wanted) < count:
-            code = _new_code()
+            code = invite_codes.new_code()
             if code not in seen:
                 seen.add(code)
                 wanted.append(code)
 
     if not wanted:
         return _err('No codes given.', 'VALIDATION_ERROR')
+    # A longer code does not fit, and anything else makes a link that opens nothing.
+    if any(len(c) > invite_codes.CODE_LENGTH or not invite_codes.SHAPE.fullmatch(c)
+           for c in wanted):
+        return _err('A code is at most %s letters, numbers, dashes or underscores.'
+                    % invite_codes.CODE_LENGTH, 'VALIDATION_ERROR')
     # The same limit the screen displays. Showing 0/5 and then minting 64 is
     # two rules disagreeing about one number, which is worse than either.
     if len(wanted) > CODES_PER_REQUEST:
@@ -221,15 +212,194 @@ def invites(request, tournament_id):
         for code in wanted:
             invite, created = TournamentInvite.objects.get_or_create(
                 tournament=tournament, code=code,
-                defaults={'label': label, 'max_uses': max_uses,
-                          'created_by': user})
+                defaults=dict(terms, created_by=user))
             if created:
                 made.append(invite)
 
-    return _ok({'invites': [_invite_row(i, base) for i in made],
+    return _ok({'invites': [invite_codes.row(i, base) for i in made],
                 'made': len(made),
                 'total': TournamentInvite.objects.filter(tournament=tournament).count()},
                '%s ready.' % _count(len(made), 'code'), status.HTTP_201_CREATED)
+
+
+@api_view(['POST', 'DELETE'])
+def invite_detail(request, tournament_id, code):
+    """Change one code's terms, or remove one nobody has used."""
+    tournament = _tournament(tournament_id)
+    if tournament is None:
+        return _err('Tournament not found', 'TOURNAMENT_NOT_FOUND',
+                    status.HTTP_404_NOT_FOUND)
+    _user, err = _organiser(request, tournament)
+    if err:
+        return err
+    invite = invite_codes.find(tournament, code)
+    if invite is None:
+        return _err('No such code.', 'INVITE_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+
+    try:
+        if request.method == 'DELETE':
+            invite_codes.remove(invite)
+            return _ok({'removed': 1}, 'Code removed.')
+        invite = invite_codes.change(invite, request.data)
+    except invite_codes.InviteError as exc:
+        return _refused(exc)
+    return _ok({'invite': invite_codes.row(invite)}, 'Saved.')
+
+
+# ------------------------------------------------ the join link and claims
+
+def _signed_in(request):
+    """The viewer of a public page, or None. An expired session is signed out."""
+    if not request.headers.get('Authorization'):
+        return None
+    user, err = actor_from_request(request)
+    return None if err else user
+
+
+def _joinable(ref):
+    """The tournament a join link may speak about: not a draft, not deleted."""
+    tournament = _tournament(ref)
+    if tournament is None or tournament.is_draft or tournament.deleted_at is not None:
+        return None
+    return tournament
+
+
+def _no_link():
+    return _err('This link does not work.', 'INVITE_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+
+
+@api_view(['GET'])
+def join_link(request, tournament_id, code):
+    """What a join link says. Public: the code is the thing that was sent."""
+    user = _signed_in(request)
+    # A venue's players share one address and each has this page open, so a
+    # signed-in person is counted on their own and strangers get a wide door.
+    slow = (over_limit(request, 'join-link', 60, extra=str(user.pk)) if user is not None
+            else over_limit(request, 'join-link', 600))
+    if slow is not None:
+        return slow
+    tournament = _joinable(tournament_id)
+    invite = invite_codes.find(tournament, code) if tournament else None
+    if invite is None:
+        return _no_link()
+
+    if invite.lets_claim:
+        slot_claims.settle(tournament)
+        invite.refresh_from_db()
+    link_state = invite_codes.state(invite)
+    free = slot_claims.slots(tournament) if invite.lets_claim else []
+    game = tournament.tournament_game
+    return _ok({
+        'state': link_state,
+        'opens_at': invite.opens_at,
+        'closes_at': invite.closes_at,
+        'lets_claim': invite.lets_claim,
+        'approve_claims': invite.approve_claims,
+        'tournament': {
+            'slug': tournament.slug,
+            'title': tournament.tournament_title,
+            'game': game.game_title if game else None,
+            'logo': tournament.tournament_logo.url if tournament.tournament_logo else None,
+            'starts_at': tournament.start_date_and_time,
+            'status': tournament.status,
+            'visibility': tournament.tournament_visibility,
+            'entry_fee_vc': (int(tournament.entry_fee_price or 0)
+                             if tournament.entry_fee == 'Paid' else 0),
+            'individual': (tournament.tournament_access or '').lower() == 'individual',
+        },
+        # The names themselves only to somebody signed in, while the link works.
+        'slots': free if user is not None and link_state == invite_codes.OPEN else [],
+        'slots_open': len(free),
+        'my_entry': user is not None and plays_in(user, tournament),
+        'my_claim': slot_claims.mine(user, tournament) if user is not None else None,
+    }, 'Join link')
+
+
+@api_view(['POST'])
+def join_claim(request, tournament_id, code):
+    """"That name is me."""
+    user, err = actor_from_request(request)
+    if err:
+        return err
+    slow = over_limit(request, 'slot-claim', 10, extra=str(user.pk))
+    if slow is not None:
+        return slow
+    tournament = _joinable(tournament_id)
+    if tournament is None:
+        return _no_link()
+    registration_id = inputs.read_int(request.data, 'registration_id', required=True,
+                                      minimum=1, maximum=2147483647)
+    try:
+        claim = slot_claims.ask(tournament, user,
+                                invite_codes.find(tournament, code), registration_id)
+    except (slot_claims.ClaimError, invite_codes.InviteError) as exc:
+        return _refused(exc)
+    return _ok({'claim': slot_claims.row(claim)},
+               'That place is yours.' if claim.status == 'approved'
+               else 'Sent to the organiser.', status.HTTP_201_CREATED)
+
+
+@api_view(['POST'])
+def claim_withdraw(request, tournament_id, token):
+    user, err = actor_from_request(request)
+    if err:
+        return err
+    tournament = _tournament(tournament_id)
+    if tournament is None:
+        return _err('Tournament not found', 'TOURNAMENT_NOT_FOUND',
+                    status.HTTP_404_NOT_FOUND)
+    try:
+        claim = slot_claims.withdraw(tournament, token, user)
+    except slot_claims.ClaimError as exc:
+        return _refused(exc)
+    return _ok({'claim': slot_claims.row(claim)}, 'Taken back.')
+
+
+def _placer(request, tournament_id):
+    """(tournament, user, refusal) for the doors that decide who is in."""
+    tournament = _tournament(tournament_id)
+    if tournament is None:
+        return None, None, _err('Tournament not found', 'TOURNAMENT_NOT_FOUND',
+                                status.HTTP_404_NOT_FOUND)
+    user, err = actor_from_request(request)
+    if err:
+        return None, None, err
+    if not may_place(user, tournament):
+        code, sentence = PLACE_REFUSAL
+        return None, None, _err(sentence, code, status.HTTP_403_FORBIDDEN)
+    return tournament, user, None
+
+
+@api_view(['GET'])
+def claims(request, tournament_id):
+    tournament, _user, err = _placer(request, tournament_id)
+    if err:
+        return err
+
+    def person(user):
+        from vent_auth.views_community import _person
+        row = _person(request, user)
+        return {'username': row['username'], 'full_name': row['full_name'] or row['username'],
+                'picture': row['avatar']}
+
+    slot_claims.settle(tournament)
+    return _ok(slot_claims.listing(tournament, person), 'Claims')
+
+
+@api_view(['POST'])
+def claim_answer(request, tournament_id, token):
+    tournament, user, err = _placer(request, tournament_id)
+    if err:
+        return err
+    decision = inputs.read_text(request.data, 'decision', max_length=12).lower()
+    if decision not in ('approve', 'refuse'):
+        return _err('Say approve or refuse.', 'VALIDATION_ERROR')
+    try:
+        claim = slot_claims.answer(tournament, token, user, decision == 'approve')
+    except slot_claims.ClaimError as exc:
+        return _refused(exc)
+    return _ok({'claim': slot_claims.row(claim)},
+               'Accepted.' if claim.status == 'approved' else 'Declined.')
 
 
 @api_view(['GET'])

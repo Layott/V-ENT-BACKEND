@@ -2544,7 +2544,9 @@
    "attempt": {
     "as": "b",
     "method": "POST",
-    "body": {"half_time": []},
+    "body": {
+     "half_time": []
+    },
     "path": "/tournament/match/{id}/half-time/"
    },
    "id": "1",
@@ -9917,6 +9919,191 @@
     "method": "POST",
     "path": "/reviews/rv_nothing00000/report/",
     "body": {}
+   }
+  },
+  {
+   "name": "B cannot change a join code of A's tournament",
+   "route": "tournament/<str:tournament_id>/invites/<str:code>/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/invites/{id}/",
+    "body": {
+     "label": "Taken"
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the tournament named first is public, so whether it exists is no secret"
+   },
+   "id": "WALKCODE"
+  },
+  {
+   "name": "B cannot remove a join code of A's tournament",
+   "route": "tournament/<str:tournament_id>/invites/<str:code>/",
+   "attempt": {
+    "as": "b",
+    "method": "DELETE",
+    "path": "/tournament/walk-cup-fee/invites/{id}/"
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the tournament named first is public, so whether it exists is no secret"
+   },
+   "id": "WALKCODE"
+  },
+  {
+   "name": "A join link with a code that names nothing answers one 404",
+   "route": "tournament/<str:tournament_id>/join/<str:code>/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/walk-cup-fee/join/r88-none/",
+    "expect": [
+     404
+    ]
+   },
+   "r88": {
+    "skip": [
+     "existence",
+     "neighbours",
+     "methods"
+    ],
+    "reason": "public by design: the code is what was sent, and it names no person"
+   }
+  },
+  {
+   "name": "B cannot claim a name through a code that names nothing",
+   "route": "tournament/<str:tournament_id>/join/<str:code>/claim/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/join/r88-none/claim/",
+    "body": {
+     "registration_id": 1
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence",
+     "neighbours"
+    ],
+    "reason": "no join code in the local fixtures; the address is tried with a key that names nothing"
+   }
+  },
+  {
+   "name": "B cannot read the claims on A's tournament",
+   "route": "tournament/<str:tournament_id>/claims/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/tournament/walk-cup-fee/claims/"
+   },
+   "r88": {
+    "skip": [
+     "existence"
+    ],
+    "reason": "the tournament named first is public, so whether it exists is no secret"
+   }
+  },
+  {
+   "name": "B cannot answer a claim on A's tournament",
+   "route": "tournament/<str:tournament_id>/claims/<str:token>/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/claims/sc_r88none/",
+    "body": {
+     "decision": "approve"
+    }
+   },
+   "r88": {
+    "skip": [
+     "existence",
+     "neighbours"
+    ],
+    "reason": "claim tokens are random and the fixtures hold none"
+   }
+  },
+  {
+   "name": "B cannot take back somebody else's claim",
+   "route": "tournament/<str:tournament_id>/claims/<str:token>/withdraw/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/tournament/walk-cup-fee/claims/sc_r88none/withdraw/",
+    "body": {}
+   },
+   "r88": {
+    "skip": [
+     "existence",
+     "neighbours"
+    ],
+    "reason": "claim tokens are random and the fixtures hold none"
+   }
+  },
+  {
+   "name": "B cannot see who may set stations on A's tournament",
+   "route": "stations/tournament/<str:ref>/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/partners/stations/tournament/walk-cup-fee/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "B cannot take back a station permission on A's tournament",
+   "route": "stations/tournament/<str:ref>/<str:grant_ref>/take-back/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/partners/stations/tournament/walk-cup-fee/sg_0000000000000000/take-back/",
+    "body": {},
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "A signed-in session is no key: B cannot read the stations of A's tournament through the partner API",
+   "route": "tournaments/<str:tournament_ref>/stations/",
+   "attempt": {
+    "as": "b",
+    "method": "GET",
+    "path": "/api/v1/tournaments/walk-cup-fee/stations/",
+    "expect": [
+     401,
+     403,
+     404
+    ]
+   }
+  },
+  {
+   "name": "A signed-in session is no key: B cannot set a station on A's match through the partner API",
+   "route": "tournaments/<str:tournament_ref>/matches/<int:match_id>/station/",
+   "attempt": {
+    "as": "b",
+    "method": "POST",
+    "path": "/api/v1/tournaments/walk-cup-fee/matches/1/station/",
+    "body": {
+     "station": ""
+    },
+    "expect": [
+     401,
+     403,
+     404
+    ]
    }
   }
  ]

@@ -113,6 +113,7 @@ should have to make in one lump.
 | `players:read` | Public player profiles |
 | `players:stats:read` | Player win and loss records |
 | `rankings:read` | Platform rankings |
+| `tournaments:stations:write` | Set which station a match is played on, in tournaments you run or are allowed to |
 
 Both the **key** and the **partner** are checked on every request. A partner
 suspended after a key was issued stops working immediately, not at the next
@@ -138,6 +139,8 @@ credential.
 | GET | `/api/v1/teams/<id>/` | `teams:read` | |
 | GET | `/api/v1/players/<username>/` | `players:read` | By username, not by id |
 | GET | `/api/v1/rankings/` | `rankings:read` | |
+| GET | `/api/v1/tournaments/<slug or id>/stations/` | `tournaments:brackets:read` | Stations and open matches |
+| POST | `/api/v1/tournaments/<slug or id>/matches/<match_id>/station/` | `tournaments:stations:write` | Set a match's station |
 
 Only published, public records are returned. Drafts and anything belonging to a
 suspended account are not in these results, and no scope opens them. Private
@@ -178,6 +181,43 @@ does not come back if the record is made private again.
 The organiser can take the permission back at any time. Your very next read of
 that record answers `404` with the same body as a record that does not exist,
 so stop showing it then, and do not keep a copy to show later.
+
+### Setting which station a match is played on
+
+`tournaments:stations:write` is reviewed. It writes one thing, a match's
+station. It works in a tournament the key's owner organises, runs through its
+organisation or records results for as a helper, or one whose organiser allowed
+you under "Venues that may set stations". The organiser can take that back at any
+time, and your next write answers `403`. A private tournament answers `404`
+unless its organiser has also allowed you to show it.
+
+```bash
+curl https://api.v-ent.co/api/v1/tournaments/lagos-cup/stations/ \
+  -H "Authorization: Bearer vent_pk_<key id>.<secret>"
+
+curl -X POST https://api.v-ent.co/api/v1/tournaments/lagos-cup/matches/4821/station/ \
+  -H "Authorization: Bearer vent_pk_<key id>.<secret>" \
+  -H "Content-Type: application/json" \
+  -d '{"station": "station-2"}'
+```
+
+In the list, `participant_1` and `participant_2` are the username or team name, as
+in the bracket; `participant_1_name` and `participant_2_name` are the names to show.
+
+`station` is the name or slug of a station the organiser set up; `""` clears it.
+A tournament with no stations takes only `""`. A station that already
+holds another open match at that time, or a player due elsewhere, answers `409
+MATCH_CLASH` with `data.clashes`; send `"allow_clash": true` to keep it. A clash
+with a tournament you cannot read says when and where, and nothing else.
+
+| Code | HTTP | What happened |
+|---|---|---|
+| `STATION_REQUIRED` | 400 | No `station` in the body, or it is `null` |
+| `UNKNOWN_STATION` | 400 | Not one of this tournament's stations |
+| `STATIONS_NOT_ALLOWED` | 403 | You may not set stations in this tournament |
+| `MATCH_NOT_FOUND` | 404 | No such match in this tournament |
+| `MATCH_NOT_OPEN` | 409 | The match is finished |
+| `MATCH_CLASH` | 409 | Two matches at once; `data.clashes` |
 
 ### Showing that the data came from V-ENT
 

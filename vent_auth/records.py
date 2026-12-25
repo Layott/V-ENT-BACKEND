@@ -287,6 +287,8 @@ NOT_SENSITIVE = {
     'vent_partners.studiodelivery.last_status_code': 'the HTTP status a studio answered',
     'vent_partners.studiodelivery.session': 'which game session a call is about',
     'vent_partners.partnershowgrant.live_key': 'the partner and record a live grant is for, so there is only one',
+    'vent_tournament.slotclaim.token': 'the address of one claim; answering it asks who you are',
+    'vent_tournament.slotclaim.live_key': 'the player and tournament a waiting claim is for, so there is only one',
     'vent_partners.studiosession.idempotency_key': 'the key naming one lobby request to a studio',
     'vent_partners.studiosession.studio_session_id': 'the studio\'s own id for a lobby',
     'vent_partners.studiosession.error_code': 'why a game session needs the organiser',

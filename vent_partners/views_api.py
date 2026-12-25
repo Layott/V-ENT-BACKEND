@@ -1,12 +1,14 @@
 """The partner API: read-only, scoped, and paginated.
 
 Everything here answers the same envelope the rest of the platform uses, and
-every endpoint names the single scope it needs. Nothing writes. A partner reading
-V-ENT data cannot change V-ENT data, which keeps the blast radius of a leaked key
-to "somebody read what we publish".
+every endpoint names the single scope it needs. Two things write, each behind
+its own reviewed scope: registrations sent in (B4), and which station a match
+is played on (inbox 744). Every other scope only reads, so a leaked key without
+those two can do no more than read what we publish.
 """
 from django.db.models import Q
 from django.utils import timezone
+import logging
 import os
 
 from rest_framework import status
@@ -26,6 +28,8 @@ from . import shows
 from .auth import requires_scope
 from .models import SCOPES
 from vent_auth import inputs
+
+logger = logging.getLogger(__name__)
 
 MAX_PAGE_SIZE = 100
 DEFAULT_PAGE_SIZE = 25
@@ -141,7 +145,10 @@ def api_index(request):
             'stats': '/api/v1/tournaments/<id>/stats/',
             'structure': '/api/v1/tournaments/<slug or id>/structure/',
             'standings': '/api/v1/tournaments/<slug or id>/standings/',
-            # The one that writes (B4): POST, any list shape, through a column mapping.
+            # The two that write. Registrations (B4): POST, any list shape, through a
+            # column mapping. A match's station (inbox 744): POST.
+            'stations': '/api/v1/tournaments/<slug or id>/stations/',
+            'match station (POST)': '/api/v1/tournaments/<slug or id>/matches/<match_id>/station/',
             'registrations (POST)': '/api/v1/tournaments/<slug or id>/registrations/',
             'studio': '/api/v1/studio/',
             'teams': '/api/v1/teams/',
@@ -379,6 +386,8 @@ def tournament_bracket(request, tournament_id):
             'status': m.status,
             'scheduled_at': m.scheduled_at,
             'completed_at': m.completed_at,
+            # Where it is played; '' while nobody has said.
+            'station': m.station,
         })
 
     return _shown({
@@ -462,6 +471,129 @@ def tournament_standings(request, tournament_ref):
         'stages': [{'label': s.label, 'format': s.format, 'rows': stage_engine.standings(s)}
                    for s in t.stages.order_by('order', 'id')],
     }, 'Standings', _show_on(t, granted))
+
+
+# ---------------------------------------------------------------------------
+# Stations (inbox 744)
+# ---------------------------------------------------------------------------
+
+_PLACE_SAY = {
+    'MATCH_NOT_OPEN': ('This match is not open.', status.HTTP_409_CONFLICT),
+    'MATCH_CLASH': ('That puts a person or a station in two matches at once.',
+                    status.HTTP_409_CONFLICT),
+    'UNKNOWN_STATION': ("That is not one of this tournament's stations.",
+                        status.HTTP_400_BAD_REQUEST),
+}
+
+
+def _refuse(message, code, http_status=status.HTTP_400_BAD_REQUEST, data=None):
+    return Response({'status': 'error', 'code': code, 'message': message, 'data': data},
+                    status=http_status)
+
+
+def _match_label(m):
+    side = {'losers': 'Losers ', 'grand_final': 'Grand final ',
+            'placement': 'Placement '}.get(m.bracket_side, '')
+    group = f'Group {m.group_number}, ' if m.group_number else ''
+    stage = f'{m.stage.label}: ' if m.stage_id and m.stage.label else ''
+    words = f'{side}round {m.round_number}, match {m.match_number}'
+    return f'{stage}{group}{words[0].upper()}{words[1:]}'
+
+
+@api_view(['GET'])
+@requires_scope('tournaments:brackets:read')
+def tournament_stations(request, tournament_ref):
+    """The stations of a tournament and its open matches, with where each is."""
+    from vent_tournament import stations
+    from vent_tournament.match_shape import names
+
+    t, granted = _readable_tournament(request.partner, tournament_ref)
+    if t is None:
+        return _not_found_tournament()
+
+    def sides(m):
+        """`participant_1` is what the bracket answers; `_name` is what to show."""
+        out = {}
+        for side, reg in (('participant_1', m.participant_1), ('participant_2', m.participant_2)):
+            name, username = names(reg)
+            out[side], out[side + '_name'] = username or name, name
+        return out
+
+    matches = (BracketMatch.objects
+               .filter(tournament=t, status__in=stations.OPEN)
+               .select_related('stage', 'participant_1__team', 'participant_1__user',
+                               'participant_1__squad', 'participant_2__team',
+                               'participant_2__user', 'participant_2__squad')
+               .order_by(*BracketMatch.SCHEDULE_ORDER))
+    return _shown({
+        'stations': [{'slug': s.slug, 'name': s.name, 'consoles': s.consoles,
+                      'streamed': s.streamed} for s in stations.defined(t)],
+        'matches': [{'match_id': m.id, 'label': _match_label(m), **sides(m),
+                     'status': m.status, 'scheduled_at': m.scheduled_at,
+                     'station': m.station} for m in matches],
+    }, 'Stations', _show_on(t, granted))
+
+
+def _clashes_for(partner, found):
+    """The clash list as this partner may see it. A clash can name a match in a
+    tournament joined by a feed; one the partner cannot read says only that
+    there is a clash, when, and on which station."""
+    qs, _granted = _readable_tournaments(partner)
+    readable = set(qs.filter(slug__in=[row['tournament']['slug'] for row in found])
+                   .values_list('slug', flat=True))
+    return [row if row['tournament']['slug'] in readable
+            else dict(row, match_id=None, person='', tournament=None) for row in found]
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@requires_scope(shows.STATIONS_SCOPE)
+def match_station_write(request, tournament_ref, match_id):
+    """POST /api/v1/tournaments/<slug or id>/matches/<match_id>/station/
+
+    {"station": name or slug ('' clears), "allow_clash": bool}. Who may is
+    `shows.may_set_stations`. Only a station the tournament has set up is taken.
+    """
+    from vent_tournament import stations
+
+    t, _granted = _readable_tournament(request.partner, tournament_ref)
+    if t is None:
+        return _not_found_tournament()
+    if not shows.may_set_stations(request.partner, t):
+        return _refuse('You may not set stations in this tournament.', 'STATIONS_NOT_ALLOWED',
+                       status.HTTP_403_FORBIDDEN)
+    # Looked up inside this tournament, so another one's match is just missing.
+    match = (BracketMatch.objects.select_related('tournament')
+             .filter(pk=match_id, tournament=t).first())
+    if match is None:
+        return _refuse('No such match.', 'MATCH_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    body = request.data
+    if not hasattr(body, 'keys') or body.get('station') is None:
+        return _refuse('Send `station`: a name or slug, or "" to clear it.', 'STATION_REQUIRED')
+    station = inputs.read_text(body, 'station', max_length=60)
+    if station:
+        # A venue writes only a station the organiser set up, never free text,
+        # and may name it by its slug.
+        names = [row.name for row in stations.defined(t)]
+        if station not in names:
+            row = stations.resolve(t, station)[0] if names else None
+            if row is None:
+                message, http_status = _PLACE_SAY['UNKNOWN_STATION']
+                return _refuse(message, 'UNKNOWN_STATION', http_status)
+            station = row.name
+    try:
+        found = stations.place(match, station=station,
+                               allow_clash=inputs.read_bool(body, 'allow_clash'))
+    except stations.PlaceRefused as exc:
+        message, http_status = _PLACE_SAY[exc.code]
+        data = ({'clashes': _clashes_for(request.partner, exc.clashes)}
+                if exc.code == 'MATCH_CLASH' else None)
+        return _refuse(message, exc.code, http_status, data)
+    logger.info('partner %s set the station of match %s (tournament %s) to %r',
+                request.partner.slug, match.id, t.pk, match.station)
+    return _ok({'match': {'match_id': match.id, 'station': match.station,
+                          'scheduled_at': match.scheduled_at, 'status': match.status},
+                'clashes': _clashes_for(request.partner, found)}, 'Station set.')
 
 
 # ---------------------------------------------------------------------------

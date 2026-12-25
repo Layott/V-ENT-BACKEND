@@ -21,6 +21,7 @@ from rest_framework.permissions import AllowAny
 from django.db import transaction as db_transaction
 from .money import CURRENCIES, from_coins, rates, to_coins
 from . import options as tournament_options
+from . import invite_codes
 from . import ladder, match_shape, stage_settings
 from . import next_actions
 from .access import may_own, orgs_run_by, runs_it
@@ -378,21 +379,13 @@ def _overlapping_registration(user, tournament):
         if starts <= other_ends and ends >= other_starts:
             return other
     return None
-def _usable_invite(tournament, given):
-    """The invite this code names, if it exists and has a use left.
 
-    None for a blank, an unknown or a spent code - all of which mean the same
-    thing to the person at the door: not this way.
-    """
-    from .models import TournamentInvite
 
-    given = str(given or '').strip()
-    if not given:
-        return None
-    for invite in TournamentInvite.objects.filter(tournament=tournament):
-        if invite.matches(given) and not invite.spent:
-            return invite
-    return None
+def _invite_refusal(shut, tournament):
+    return Response({
+        'status': 'error', 'code': shut.code, 'message': shut.message,
+        'data': dict(shut.data, visibility=tournament.tournament_visibility),
+    }, status=shut.http)
 
 
 def _entry_status(tournament):
@@ -478,55 +471,13 @@ def join_tournament(request):
                     'data': {'capacity': capacity, 'registered': taken},
                 }, status=status.HTTP_409_CONFLICT)
 
-        # The entry restrictions the organiser set: verified email, age, country,
-        # identity. Refusing here rather than at the bracket means nobody pays an
-        # entry fee for a tournament they were never eligible for.
-        refusal = tournament_options.entry_refusal(tournament, user)
-        if refusal:
-            return Response({
-                'status': 'error',
-                'code': 'NOT_ELIGIBLE',
-                'message': refusal,
-            }, status=status.HTTP_403_FORBIDDEN)
-
-        # And whatever else the organiser composed: a connected game account, an
-        # in-game name, a team logo, a social follow they had to send in.
-        #
-        # The answer names WHICH one and what to do about it. "You are not
-        # eligible" sends somebody to support; "Connect your Free Fire account on
-        # your profile first" they can fix in a minute. A tournament with no
-        # requirements produces an empty list and nobody is stopped.
+        # The organiser's entry rules: the restrictions and whatever they
+        # composed. One function, which a claim on a named slot asks too.
         from . import requirements as entry_requirements
-        from .models import EntrySubmission
-
-        composed = [
-            {'kind': r.kind, 'config': r.config, 'required': r.required}
-            for r in tournament.entry_requirements.all()
-        ]
-        if composed:
-            submitted = {
-                s.requirement.kind: {'status': s.status, 'note': s.note}
-                for s in EntrySubmission.objects.filter(
-                    requirement__tournament=tournament, user=user
-                ).select_related('requirement')
-            }
-            # The team is loaded here rather than further down, where the
-            # registration is written: a per-person requirement has to be
-            # checked against every member, and the gate runs before that point.
-            entering_team = (
-                Teams.objects.filter(team_id=team_id).first() if team_id else None
-            )
-            results = entry_requirements.evaluate(
-                composed, user, tournament=tournament, team=entering_team,
-                submissions=submitted)
-            outstanding = entry_requirements.blocking(results)
-            if outstanding:
-                return Response({
-                    'status': 'error',
-                    'code': 'REQUIREMENTS_NOT_MET',
-                    'message': outstanding[0]['reason'],
-                    'data': {'outstanding': outstanding},
-                }, status=status.HTTP_403_FORBIDDEN)
+        refused = entry_requirements.entry_gate(tournament, user, team_id=team_id)
+        if refused:
+            return Response(dict(refused, status='error'),
+                            status=status.HTTP_403_FORBIDDEN)
 
         # A protected tournament is visible to everybody and open to nobody
         # without an invite. The visibility setting has always listed it that
@@ -536,19 +487,18 @@ def join_tournament(request):
         # An invite code is what opens it. The same code opens a private one,
         # which is the "unique URLs or codes shared with specific groups" the
         # PRD asks for.
-        invite = None
-        if tournament.tournament_visibility in ('protected', 'private'):
-            given = (inputs.read_text(request.data, 'invite_code', max_length=64)
-                     or inputs.read_text(request.data, 'code', max_length=64))
-            invite = _usable_invite(tournament, given)
-            if invite is None:
-                return Response({
-                    'status': 'error',
-                    'code': 'INVITE_REQUIRED',
-                    'message': ('This tournament is invitation only. Enter the code the '
-                                'organizer sent you.'),
-                    'data': {'visibility': tournament.tournament_visibility},
-                }, status=status.HTTP_403_FORBIDDEN)
+        #
+        # On a public tournament the door is open anyway: a code that works is
+        # counted, one that does not is ignored.
+        gated = tournament.tournament_visibility in ('protected', 'private')
+        given = (inputs.read_text(request.data, 'invite_code', max_length=inputs.LONGEST_TEXT)
+                 or inputs.read_text(request.data, 'code', max_length=inputs.LONGEST_TEXT))
+        invite = invite_codes.find(tournament, given)
+        shut = invite_codes.refusal(invite)
+        if shut is not None:
+            if gated:
+                return _invite_refusal(shut, tournament)
+            invite = None
 
         # Registration that has not opened yet. `registration_opens_at` was on
         # the model, was sent to every screen, and was enforced by nothing: an
@@ -606,31 +556,15 @@ def join_tournament(request):
         # Shared ticketing: when this tournament runs inside an event and the
         # organizer switched shared ticketing on, a valid ticket for that event
         # pays the entry fee, so there is nothing to debit and no PIN to ask for.
-        from vent_event.views_linking import (entry_is_covered,
-                                                entry_requires_ticket,
-                                                holds_entry_ticket)
+        from vent_event.views_linking import entry_is_covered
 
         # When the organiser said the event ticket IS the entry, somebody
         # without one cannot enter at all. Refused here rather than at the door,
         # where the answer costs them a journey.
-        _needs_ticket, _link = entry_requires_ticket(tournament)
-        if _needs_ticket and not holds_entry_ticket(user, _link):
-            wanted = _link.entry_tier.name if _link.entry_tier_id else None
-            return Response({
-                'code': 'EVENT_TICKET_REQUIRED',
-                'status': 'error',
-                'message': ('Entry to this tournament is a %s ticket for %s.'
-                            % (wanted, _link.event.name)) if wanted else
-                           ('Entry to this tournament is a ticket for %s.'
-                            % _link.event.name),
-                'data': {
-                    'event_id': _link.event_id,
-                    'event_slug': getattr(_link.event, 'slug', None),
-                    'event_name': _link.event.name,
-                    'tier_name': wanted,
-                    'tier_id': _link.entry_tier_id,
-                },
-            }, status=status.HTTP_402_PAYMENT_REQUIRED)
+        no_ticket = entry_requirements.ticket_refusal(tournament, user)
+        if no_ticket:
+            return Response(dict(no_ticket, status='error'),
+                            status=status.HTTP_402_PAYMENT_REQUIRED)
 
         _covered, _event_link = entry_is_covered(user, tournament)
         covered_by_ticket = bool(is_paid and _covered)
@@ -670,10 +604,9 @@ def join_tournament(request):
                                 status=status.HTTP_404_NOT_FOUND)
 
         # KYC required at registration for paid / prize tournaments.
-        if needs_kyc and not user_wallet.kyc_verified:
-            return Response({'status': 'error', 'code': 'KYC_REQUIRED',
-                             'message': 'KYC verification is required to join a paid tournament'},
-                            status=status.HTTP_403_FORBIDDEN)
+        no_identity = entry_requirements.identity_refusal(tournament, user)
+        if no_identity:
+            return Response(dict(no_identity, status='error'), status=status.HTTP_403_FORBIDDEN)
 
         # PIN check for the coin deduction (does not need the row lock).
         if is_paid:
@@ -696,34 +629,32 @@ def join_tournament(request):
                 return Response({'status': 'error', 'code': 'STATE_CONFLICT',
                                  'message': 'Registration is closed for this tournament'},
                                 status=status.HTTP_409_CONFLICT)
-            # The invite is spent inside the same transaction that creates the
-            # registration. Spending it first would burn a code on a
-            # registration that then failed; spending it after would let two
-            # people through one single-use code.
-            if invite is not None:
-                from .models import TournamentInvite
-                TournamentInvite.objects.filter(pk=invite.pk).update(
-                    used_count=F('used_count') + 1)
-
+            team = None
             if team_id:
                 team = get_object_or_404(Teams, team_id=team_id)
                 if TournamentRegistration.objects.filter(tournament=tournament, team=team).exists():
                     return Response({'status': 'error', 'code': 'TEAM_ALREADY_REGISTERED',
                                      'message': 'This team is already registered'},
                                     status=status.HTTP_409_CONFLICT)
-                registration = TournamentRegistration.objects.create(
-                    tournament=tournament, team=team,
-                    status=_entry_status(tournament), entry_fee_paid=not is_paid,
-                )
-            else:
-                if TournamentRegistration.objects.filter(tournament=tournament, user=user).exists():
-                    return Response({'status': 'error', 'code': 'ALREADY_REGISTERED',
-                                     'message': 'You are already registered for this tournament'},
-                                    status=status.HTTP_409_CONFLICT)
-                registration = TournamentRegistration.objects.create(
-                    tournament=tournament, user=user,
-                    status=_entry_status(tournament), entry_fee_paid=not is_paid,
-                )
+            elif TournamentRegistration.objects.filter(tournament=tournament, user=user).exists():
+                return Response({'status': 'error', 'code': 'ALREADY_REGISTERED',
+                                 'message': 'You are already registered for this tournament'},
+                                status=status.HTTP_409_CONFLICT)
+
+            # The use is counted here, after every refusal above (a return
+            # inside this block commits) and only if the code is still open:
+            # two people cannot pass a single-use code.
+            if invite is not None and not invite_codes.spend(invite):
+                if gated:
+                    invite.refresh_from_db()
+                    return _invite_refusal(
+                        invite_codes.refusal(invite) or invite_codes.InviteError(
+                            'INVITE_SPENT', 'This code has been used up.', 403), tournament)
+
+            registration = TournamentRegistration.objects.create(
+                tournament=tournament, team=team, user=None if team else user,
+                status=_entry_status(tournament), entry_fee_paid=not is_paid,
+            )
 
             # Record what paid for the entry when an event ticket did.
             if covered_by_ticket and _event_link:

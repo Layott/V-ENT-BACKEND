@@ -95,8 +95,15 @@ def discord_signin_start(request):
     """GET /auth/discord/start/ - where to send somebody who pressed the button.
 
     Public, because the whole point is that they have no account yet.
+
+    `?check=1` only asks whether the button can be offered: always 200 with
+    `configured`. The sign-in page asks on every visit, and the 503 below went
+    into the server log as an error each time (25 December 2026, inbox 749).
     """
     client_id, secret = _discord_credentials()
+    if inputs.read_bool(request.query_params, 'check'):
+        return Response({'status': 'success', 'message': 'OK',
+                         'data': {'configured': bool(client_id and secret)}})
     if not (client_id and secret):
         return Response({
             'status': 'error',

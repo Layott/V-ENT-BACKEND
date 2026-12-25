@@ -31,6 +31,9 @@ api_urlpatterns = [
     path('tournaments/<str:tournament_ref>/structure/', api.tournament_structure),
     path('tournaments/<str:tournament_ref>/standings/', api.tournament_standings),
     path('tournaments/<str:tournament_ref>/registrations/', api.tournament_registrations_write),
+    path('tournaments/<str:tournament_ref>/stations/', api.tournament_stations),
+    path('tournaments/<str:tournament_ref>/matches/<int:match_id>/station/',
+         api.match_station_write),
 
     path('teams/', api.teams_list),
     path('teams/<int:team_id>/', api.team_detail),
@@ -90,6 +93,10 @@ partner_urlpatterns = [
     path('shows/event/<str:ref>/', shows.show_grants, {'kind': 'event'}),
     path('shows/event/<str:ref>/<str:grant_ref>/take-back/', shows.show_take_back,
          {'kind': 'event'}),
+
+    # Which partner may set a tournament's stations (inbox 744).
+    path('stations/tournament/<str:ref>/', shows.station_grants),
+    path('stations/tournament/<str:ref>/<str:grant_ref>/take-back/', shows.station_take_back),
 
     # Admin review
     path('admin/list/', manage.admin_list),
