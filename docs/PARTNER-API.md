@@ -259,14 +259,16 @@ Each row answers `new`, `match` (an existing V-ENT account), `already_in`,
 answers `already_in` with `ours: true`; with a new name it renames the account
 V-ENT made for your player (`renamed: true`, the new `username`). An account
 that belongs to a person is never renamed (`note: NAME_NOT_CHANGED`). Two ids
-with one name are two players. `ours: false` means the name is already entered
+with one name are two players. Ids are compared exactly, capitals
+included. A new name already taken on V-ENT gets a number (`note: NAME_TAKEN`). `ours: false` means the name is already entered
 by somebody you did not send.
 
 **Teams.** In a tournament with a team size above one, rows naming the same
 `team` become one team, up to that size; later calls add to it. `data.teams`
 answers for each. A name already used by a team you did not send is never
 joined (`TEAM_NOT_YOURS`). Nobody is moved between teams: that answers
-`TEAM_NOT_CHANGED`, and you take them out and send them again.
+`TEAM_NOT_CHANGED`, and you take them out and send them again. Team names are
+compared without case or accents.
 
 Row codes added by these: `OUTSIDE_ID_INVALID`, `TEAM_FULL`, `TEAM_NOT_YOURS`,
 `TEAM_NAME_TOO_LONG`, `TEAM_DECLINED`, `ENTRY_DECLINED`.
@@ -288,7 +290,9 @@ curl -X DELETE https://api.v-ent.co/api/v1/tournaments/lagos-cup/registrations/m
 Only a player this partner added can be taken out, never somebody who signed up
 on V-ENT. The entry is withdrawn and its place is free; a team is withdrawn when
 its last player is. Sending the same player again puts them back, unless the
-organiser declined them. Asking twice answers success with `already_gone: true`.
+organiser declined them. Somebody with their own V-ENT account may sign up
+themselves afterwards: that entry is theirs, and sending them again answers
+`already_in` with `ours: false`. Asking twice answers success with `already_gone: true`.
 
 | Code | HTTP | What happened |
 |---|---|---|

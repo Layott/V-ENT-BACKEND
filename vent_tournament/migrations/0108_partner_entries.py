@@ -5,6 +5,15 @@ from django.conf import settings
 from django.db import migrations, models
 
 
+def exact_ids(apps, schema_editor):
+    """MySQL compares text without case or accents; a partner's `m-aB` and
+    `m-Ab` are two people, so this one column compares byte for byte."""
+    if schema_editor.connection.vendor == 'mysql':
+        schema_editor.execute(
+            'ALTER TABLE vent_tournament_partnerentry MODIFY outside_id '
+            'varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL')
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -38,4 +47,6 @@ class Migration(migrations.Migration):
                 'unique_together': {('tournament', 'partner', 'outside_id'), ('tournament', 'partner', 'user')},
             },
         ),
+        migrations.RunPython(exact_ids, migrations.RunPython.noop, atomic=False,
+                             elidable=False),
     ]

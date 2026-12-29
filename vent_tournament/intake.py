@@ -356,7 +356,7 @@ def apply(tournament, rows, columns, *, commit=False, actor=None, partner=None,
     """
     from vent_auth import placeholders
     from .models import TournamentRegistration
-    from .partner_entries import OUTSIDE_ID, Book
+    from .partner_entries import OUTSIDE_ID, Book, TeamFull
 
     headings = list(columns)
     columns = clean_columns(columns, headings)
@@ -426,6 +426,9 @@ def apply(tournament, rows, columns, *, commit=False, actor=None, partner=None,
         elif (user is not None and user.user_id in already) or (user is None and key in known):
             found, username = ((user.user_id, user.username) if user is not None else known[key])
             verdict = book.verdict(found, oid) if book else 'theirs'
+            if (verdict == 'another' and user is not None
+                    and not book.here(book.by_user[found])):
+                verdict = 'revive'   # The same account under a new id of theirs.
             if verdict == 'another' and user is None:
                 pass   # Our own player of the same name under another id: a second person.
             elif (verdict == 'revive' and not book.declined(book.by_user[found])
@@ -521,6 +524,8 @@ def apply(tournament, rows, columns, *, commit=False, actor=None, partner=None,
                 already.add(user.user_id)
                 known[key] = (user.user_id, user.username)
                 line['done'] = True
+        except TeamFull:
+            line.update(status='skipped', code='TEAM_FULL')
         except Exception:                                   # noqa: BLE001
             line.update(status='skipped', code='COULD_NOT_ADD')
 

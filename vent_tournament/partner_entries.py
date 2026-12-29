@@ -9,6 +9,7 @@ people from anywhere) and take them out again. Nothing a partner did not add is
 ever renamed, joined or removed.
 """
 import re
+import unicodedata
 
 from django.db import IntegrityError, transaction
 from django.db.models import Q
@@ -47,6 +48,16 @@ def _not_gone(tournament):
     return tournament.registrations.exclude(status__in=TournamentRegistration.GONE)
 
 
+class TeamFull(Exception):
+    pass
+
+
+def team_key(name):
+    """Two names MySQL holds as one (case and accents) are one team."""
+    plain = unicodedata.normalize('NFKD', name)
+    return ''.join(c for c in plain if not unicodedata.combining(c)).casefold()
+
+
 class Book:
     """One call's view of what this partner has in this tournament."""
 
@@ -77,12 +88,19 @@ class Book:
         return entry.removed_at is None and entry.registration_id is not None
 
     def remember(self, already, known):
-        """Players in a team are in too, though no registration names them."""
+        """Players in a team are in too, though no registration names them.
+        One taken out is still known by name, so the same list sent again finds
+        the same account instead of making a second one."""
         for e in self.entries:
-            if e.registration_id is None:
+            if e.registration_id is None and e.removed_at is None:
                 continue
-            already.add(e.user_id)
-            known.setdefault('t:' + e.user.username.lower(), (e.user_id, e.user.username))
+            who = (e.user_id, e.user.username)
+            if e.registration_id is not None:
+                already.add(e.user_id)
+            known.setdefault('t:' + e.user.username.lower(), who)
+            if e.sent_name:
+                known.setdefault('t:' + e.sent_name.lower(), who)
+                known.setdefault('n:' + e.sent_name.lower(), who)
 
     def for_id(self, outside_id):
         return self.by_oid.get(outside_id)
@@ -105,14 +123,10 @@ class Book:
         return 'ours'
 
     def put_back(self, entry):
-        """Taken out by the partner, then put back by somebody else: not the
-        partner's any more."""
-        reg = entry.registration
-        if reg is None:
-            return False
-        if reg.squad_id:
-            return SquadMember.objects.filter(squad_id=reg.squad_id, user_id=entry.user_id).exists()
-        return reg.status not in TournamentRegistration.GONE
+        """Taken out by the partner, then in again by another door (their own
+        sign-up, the organiser, any side): not the partner's any more."""
+        return (_not_gone(self.t).filter(user_id=entry.user_id).exists()
+                or self.on_another_side(entry.user))
 
     def declined(self, entry):
         reg = entry.registration
@@ -173,7 +187,7 @@ class Book:
     def team(self, name):
         """The team a row names: joined only when this partner brought it."""
         name = ' '.join(name.split())
-        key = name.casefold()
+        key = team_key(name)
         if key in self.teams:
             return self.teams[key]
         state = {'name': name, 'squad': None, 'status': 'new', 'code': '', 'players': 0,
@@ -245,6 +259,10 @@ class Book:
         reg.intake_data = dict(reg.intake_data or {})
         reg.intake_data.setdefault('players', {})[user.username] = data
         reg.save(update_fields=changed + ['intake_data'])
+        # The database has the last word on which names are one team.
+        others = SquadMember.objects.filter(squad=squad).exclude(user=user)
+        if others.count() >= self.size:
+            raise TeamFull
         home = home_of(user)
         SquadMember.objects.get_or_create(
             squad=squad, user=user,
@@ -310,6 +328,7 @@ def take_out(tournament, partner, reference):
             member.delete()
         if last:
             _withdraw(tournament, reg)
+        entry.refresh_from_db(fields=['registration'])
         said['already_gone'] = False
         _tell(tournament, entry.user)
     if entry.removed_at is None:
@@ -320,6 +339,8 @@ def take_out(tournament, partner, reference):
 
 def _withdraw(tournament, reg):
     """One entry out, through the rules every other withdrawal uses."""
+    from vent_event.models import EventLedgerEntry
+
     from .services import wallet as wallet_service
 
     if reg.entry_fee_paid:
@@ -328,6 +349,12 @@ def _withdraw(tournament, reg):
                                     description=f'Refund - entry withdrawn: {tournament.tournament_title}')
     reg.status = 'withdrawn'
     reg.save(update_fields=['status'])
+    # A player's own row would still shut them out of signing up on V-ENT
+    # ("already registered", and the page reading it as turned down), so what a
+    # partner added alone goes with it unless money is written against it.
+    if (reg.user_id and not reg.entry_fee_paid
+            and not EventLedgerEntry.objects.filter(registration=reg).exists()):
+        reg.delete()
 
 
 def _tell(tournament, user):

@@ -63,8 +63,14 @@ def is_no_mail(email):
 
 
 def is_placeholder(user):
-    """Made here and never taken over: no usable password."""
-    return user is not None and not user.has_usable_password()
+    """Made here and never taken over: no usable password, and nobody has ever
+    signed in to it. Google, Discord and outside sign-ins link an account by its
+    email and set no password, so the password alone does not say."""
+    if user is None or user.has_usable_password():
+        return False
+    if user.provider_id or user.login_session_created_at:
+        return False
+    return not (user.login_events.exists() or user.external_identities.exists())
 
 
 def make(handle, name='', email=''):

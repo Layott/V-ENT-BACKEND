@@ -48,8 +48,8 @@ class _Base(TestCase):
         return Client().delete(self.url(tournament) + reference + '/', **(auth or self.auth))
 
     def gone(self, username):
-        return TournamentRegistration.objects.get(
-            tournament=self.tournament, user__username=username).status == 'withdrawn'
+        return not TournamentRegistration.objects.filter(
+            tournament=self.tournament, user__username=username).exclude(status='withdrawn').exists()
 
 
 class TakeOutTests(_Base):
@@ -139,7 +139,8 @@ class TakeOutTests(_Base):
     def test_one_the_organiser_put_back_is_no_longer_the_partners(self):
         self.send([{'tag': 'Kojo', 'outside_id': 'g-1'}])
         self.take_out('g-1')
-        TournamentRegistration.objects.filter(tournament=self.tournament).update(status='confirmed')
+        TournamentRegistration.objects.create(tournament=self.tournament, status='confirmed',
+                                              user=Users.objects.get(username='Kojo'))
         for preview in (True, False):
             line = self.send([{'tag': 'Kojo', 'outside_id': 'g-1'}], preview=preview)['rows'][0]
             self.assertEqual((line['status'], line['ours']), ('already_in', False), preview)
