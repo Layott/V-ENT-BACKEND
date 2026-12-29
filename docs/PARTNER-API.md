@@ -114,6 +114,7 @@ should have to make in one lump.
 | `players:stats:read` | Player win and loss records |
 | `rankings:read` | Platform rankings |
 | `tournaments:stations:write` | Set which station a match is played on, in tournaments you run or are allowed to |
+| `tournaments:registrations:write` | Add registrations to tournaments the key's owner runs, and take out the ones this key added |
 
 Both the **key** and the **partner** are checked on every request. A partner
 suspended after a key was issued stops working immediately, not at the next
@@ -141,6 +142,8 @@ credential.
 | GET | `/api/v1/rankings/` | `rankings:read` | |
 | GET | `/api/v1/tournaments/<slug or id>/stations/` | `tournaments:brackets:read` | Stations and open matches |
 | POST | `/api/v1/tournaments/<slug or id>/matches/<match_id>/station/` | `tournaments:stations:write` | Set a match's station |
+| POST | `/api/v1/tournaments/<slug or id>/registrations/` | `tournaments:registrations:write` | Send players in |
+| DELETE | `/api/v1/tournaments/<slug or id>/registrations/<reference>/` | `tournaments:registrations:write` | Take one out again |
 
 Only published, public records are returned. Drafts and anything belonging to a
 suspended account are not in these results, and no scope opens them. Private
@@ -218,6 +221,81 @@ with a tournament you cannot read says when and where, and nothing else.
 | `MATCH_NOT_FOUND` | 404 | No such match in this tournament |
 | `MATCH_NOT_OPEN` | 409 | The match is finished |
 | `MATCH_CLASH` | 409 | Two matches at once; `data.clashes` |
+
+### Sending registrations in
+
+`tournaments:registrations:write` is reviewed, and the key's owner must be able to
+place entrants in the tournament. Send your own list as it is: the players
+anywhere in the body (`path` says where when there are several lists), any
+headings. `columns` says which heading is which field (`gamer_tag`, `username`,
+`full_name`, `first_name`, `last_name`, `email`, `phone`, `photo`, `team`,
+`seed`, `paid`, `outside_id`, `keep`, `ignore`), or `mapping` names a mapping
+saved on the import screen. `preview: true` answers what each row would become
+and writes nothing. Somebody already in is never added twice.
+
+```bash
+curl -X POST https://api.v-ent.co/api/v1/tournaments/lagos-cup/registrations/ \
+  -H "Authorization: Bearer vent_pk_<key id>.<secret>" \
+  -H "Content-Type: application/json" \
+  -d '{"records": [{"tag": "KojoFC", "team": "Lions", "outside_id": "m-41"}],
+       "columns": {"tag": "gamer_tag", "team": "team"}}'
+```
+
+```json
+{"status": "success", "message": "Registrations received.",
+ "data": {"rows": [{"row": 1, "name": "KojoFC", "status": "new", "code": "NEW_PLACEHOLDER",
+                    "username": "KojoFC", "note": "", "outside_id": "m-41", "ours": true,
+                    "team": "Lions", "done": true}],
+          "counts": {"new": 1}, "warnings": [], "committed": true,
+          "teams": [{"name": "Lions", "status": "new", "code": "", "players": 1, "size": 2}]}}
+```
+
+Each row answers `new`, `match` (an existing V-ENT account), `already_in`,
+`duplicate` or `skipped`, with a `code`.
+
+**`outside_id`** is your own id for that player: 1 to 64 of letters, digits,
+`. _ : -`. It needs no entry in `columns` when the heading is exactly
+`outside_id`. Keep it the same for the same person for good. Sent again it
+answers `already_in` with `ours: true`; with a new name it renames the account
+V-ENT made for your player (`renamed: true`, the new `username`). An account
+that belongs to a person is never renamed (`note: NAME_NOT_CHANGED`). Two ids
+with one name are two players. `ours: false` means the name is already entered
+by somebody you did not send.
+
+**Teams.** In a tournament with a team size above one, rows naming the same
+`team` become one team, up to that size; later calls add to it. `data.teams`
+answers for each. A name already used by a team you did not send is never
+joined (`TEAM_NOT_YOURS`). Nobody is moved between teams: that answers
+`TEAM_NOT_CHANGED`, and you take them out and send them again.
+
+Row codes added by these: `OUTSIDE_ID_INVALID`, `TEAM_FULL`, `TEAM_NOT_YOURS`,
+`TEAM_NAME_TOO_LONG`, `TEAM_DECLINED`, `ENTRY_DECLINED`.
+
+### Taking a registration out
+
+```bash
+curl -X DELETE https://api.v-ent.co/api/v1/tournaments/lagos-cup/registrations/m-41/ \
+  -H "Authorization: Bearer vent_pk_<key id>.<secret>"
+```
+
+```json
+{"status": "success", "message": "Taken out.",
+ "data": {"reference": "m-41", "outside_id": "m-41", "username": "KojoFC",
+          "team": "Lions", "already_gone": false}}
+```
+
+`<reference>` is your `outside_id` (preferred) or the `username` we answered.
+Only a player this partner added can be taken out, never somebody who signed up
+on V-ENT. The entry is withdrawn and its place is free; a team is withdrawn when
+its last player is. Sending the same player again puts them back, unless the
+organiser declined them. Asking twice answers success with `already_gone: true`.
+
+| Code | HTTP | What happened |
+|---|---|---|
+| `ENTRY_NOT_FOUND` | 404 | You added nobody by that reference here |
+| `BRACKET_DRAWN` | 409 | The bracket is drawn; ask the organiser |
+| `TOURNAMENT_STARTED` | 409 | The tournament has started |
+| `FORBIDDEN` | 403 | The key's owner does not run that tournament |
 
 ### A game house's own system
 

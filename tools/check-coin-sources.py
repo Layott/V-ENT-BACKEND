@@ -48,6 +48,7 @@ ALLOWED = {
     ('vent_tournament/services/cancel.py', 'cancel'): 'paid entry fees refunded, for the organiser and an admin',
     ('vent_tournament/views_checkin.py', 'close_check_in'): 'a paid entry fee refunded (organiser option)',
     ('vent_tournament/views_access.py', 'registrations'): 'the fee of a declined entry given back',
+    ('vent_tournament/partner_entries.py', '_withdraw'): 'the fee of an entry a partner takes out, given back',
     ('vent_anime/money.py', '_move'): 'a reader\'s payment, less the fee, to the author',
     ('vent_marketplace/holds.py', 'release'): 'an escrowed payment released to the seller',
     ('vent_marketplace/holds.py', 'refund'): 'an escrowed payment returned to the buyer',

@@ -6,6 +6,7 @@ its own reviewed scope: registrations sent in (B4), and which station a match
 is played on (inbox 744). Every other scope only reads, so a leaked key without
 those two can do no more than read what we publish.
 """
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 import logging
@@ -150,6 +151,7 @@ def api_index(request):
             'stations': '/api/v1/tournaments/<slug or id>/stations/',
             'match station (POST)': '/api/v1/tournaments/<slug or id>/matches/<match_id>/station/',
             'registrations (POST)': '/api/v1/tournaments/<slug or id>/registrations/',
+            'registration (DELETE)': '/api/v1/tournaments/<slug or id>/registrations/<outside_id or username>/',
             # A game house's own system (inbox 757).
             'houses': '/api/v1/houses/',
             'house structure (GET, PUT)': '/api/v1/houses/<house>/structure/',
@@ -691,6 +693,46 @@ _INTAKE_SAY = {
 }
 
 
+def _placing_tournament(request, tournament_ref):
+    """(tournament, None) when the key's owner may place entrants in it, else
+    (None, the refusal). Both registration doors ask here."""
+    from vent_tournament.access import may
+    from vent_tournament.lookup import find
+
+    tournament = find(tournament_ref)
+    if tournament is None:
+        return None, _refuse('No such tournament.', 'TOURNAMENT_NOT_FOUND', status.HTTP_404_NOT_FOUND)
+    if not may(request.partner.owner, tournament, 'place'):
+        return None, _refuse('The owner of this key does not run that tournament.', 'FORBIDDEN',
+                             status.HTTP_403_FORBIDDEN)
+    return tournament, None
+
+
+@api_view(['DELETE'])
+@permission_classes([AllowAny])
+@requires_scope('tournaments:registrations:write')
+def tournament_registration_remove(request, tournament_ref, reference):
+    """DELETE /api/v1/tournaments/<slug or id>/registrations/<reference>/
+
+    Takes out one this partner's intake added, by its `outside_id` or by
+    username. Never somebody who signed up on V-ENT, and nothing once the
+    tournament has started or is drawn. A repeat answers `already_gone`.
+    """
+    from vent_tournament import partner_entries
+    from vent_tournament.models import Tournament
+
+    tournament, refusal = _placing_tournament(request, tournament_ref)
+    if refusal is not None:
+        return refusal
+    try:
+        with transaction.atomic():
+            tournament = Tournament.objects.select_for_update().get(pk=tournament.pk)
+            said = partner_entries.take_out(tournament, request.partner, reference)
+    except partner_entries.TakeOutRefused as exc:
+        return _refuse(exc.message, exc.code, exc.http_status)
+    return _ok(said, 'They were already out.' if said['already_gone'] else 'Taken out.')
+
+
 @api_view(['POST'])
 @permission_classes([AllowAny])
 @requires_scope('tournaments:registrations:write')
@@ -709,22 +751,19 @@ def tournament_registrations_write(request, tournament_ref):
     through, and somebody already in is never added twice.
 
     The key's owner must be able to place entrants in that tournament.
-    """
-    from vent_tournament import intake, intake_sources
-    from vent_tournament.access import may
-    from vent_tournament.lookup import find
-    from vent_tournament.models import RegistrationIntakeMapping
 
-    tournament = find(tournament_ref)
-    if tournament is None:
-        return Response({'status': 'error', 'code': 'TOURNAMENT_NOT_FOUND',
-                         'message': 'No such tournament.', 'data': None},
-                        status=status.HTTP_404_NOT_FOUND)
+    A record may carry `outside_id`, the sender's own id for that player, and
+    in a team tournament those naming one `team` are put in one team
+    (`vent_tournament.partner_entries`).
+    """
+    from vent_tournament import intake, intake_sources, partner_entries
+    from vent_tournament.lookup import find
+    from vent_tournament.models import RegistrationIntakeMapping, Tournament
+
+    tournament, refusal = _placing_tournament(request, tournament_ref)
+    if refusal is not None:
+        return refusal
     owner = request.partner.owner
-    if not may(owner, tournament, 'place'):
-        return Response({'status': 'error', 'code': 'FORBIDDEN',
-                         'message': 'The owner of this key does not run that tournament.',
-                         'data': None}, status=status.HTTP_403_FORBIDDEN)
 
     body = request.data
     options = body if isinstance(body, dict) else {}
@@ -739,10 +778,17 @@ def tournament_registrations_write(request, tournament_ref):
             name = str(options['mapping'])[:80]
             saved = RegistrationIntakeMapping.objects.filter(owner=owner, name=name).first()
             columns = saved.columns if saved is not None else None
-        result = intake.apply(tournament, table['rows'],
-                              intake_sources.columns_for(columns or {}, table['headings']),
-                              commit=not inputs.read_bool(options, 'preview', default=False),
-                              actor=owner)
+        outside = partner_entries.column(columns, table['headings'])
+        chosen = intake_sources.columns_for(columns or {}, table['headings'])
+        if outside:
+            chosen[outside] = 'ignore'   # read by the book, not kept as a column
+        commit = not inputs.read_bool(options, 'preview', default=False)
+        with transaction.atomic():
+            if commit:
+                # Two calls at once would each find the last place in a team free.
+                Tournament.objects.select_for_update().get(pk=tournament.pk)
+            result = intake.apply(tournament, table['rows'], chosen, commit=commit,
+                                  actor=owner, partner=request.partner, outside_column=outside)
     except intake.IntakeError as exc:
         return Response({'status': 'error', 'code': exc.code,
                          'message': _INTAKE_SAY.get(exc.code, 'That list could not be used.'),

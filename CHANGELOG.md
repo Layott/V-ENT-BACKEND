@@ -4,6 +4,9 @@ Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one p
 
 ## Unreleased
 
+### Added
+- Partner API, registrations (`tournaments:registrations:write`): a partner can take out a player it added (`DELETE /api/v1/tournaments/<name>/registrations/<reference>/`, until the tournament starts or is drawn), send its own id for each player (`outside_id`, which also carries a change of name to the account made for them), and in a team tournament send team names, which become teams of the tournament.
+
 ## v1.10.0 - 2026-12-25
 
 ### Added

@@ -32,6 +32,8 @@ api_urlpatterns = [
     path('tournaments/<str:tournament_ref>/structure/', api.tournament_structure),
     path('tournaments/<str:tournament_ref>/standings/', api.tournament_standings),
     path('tournaments/<str:tournament_ref>/registrations/', api.tournament_registrations_write),
+    path('tournaments/<str:tournament_ref>/registrations/<str:reference>/',
+         api.tournament_registration_remove),
     path('tournaments/<str:tournament_ref>/stations/', api.tournament_stations),
     path('tournaments/<str:tournament_ref>/matches/<int:match_id>/station/',
          api.match_station_write),
