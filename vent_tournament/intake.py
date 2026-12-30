@@ -413,6 +413,10 @@ def apply(tournament, rows, columns, *, commit=False, actor=None, partner=None,
                 if book.put_back(mine):
                     line.update(status='already_in', code='ALREADY_IN', username=user.username, ours=False)
                     continue
+                if book.closed:
+                    # Not coming back, so their name is left alone too.
+                    line.update(status='skipped', code=book.closed)
+                    continue
             book.rename(line, mine, values)
             line['username'] = line['username'] or user.username
             if book.here(mine):
@@ -442,6 +446,9 @@ def apply(tournament, rows, columns, *, commit=False, actor=None, partner=None,
                     if found in book.by_user:
                         book.already_in_team(line, book.by_user[found], values.get('team'))
                 continue
+        if book and oid and book.closed:
+            line.update(status='skipped', code=book.closed, username='')
+            continue
         if book and book.size > 1 and values.get('team'):
             if not back and book.on_another_side(user):
                 line.update(status='already_in', code='ALREADY_IN', username=user.username)

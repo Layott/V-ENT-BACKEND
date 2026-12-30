@@ -52,6 +52,44 @@ class AfterRemovalTests(_Base):
         self.assertFalse(self.take_out('new').json()['data']['already_gone'])
 
 
+class ClosedToNewTests(_Base):
+    """A partner cannot take out after the draw or the start, so it cannot add then either."""
+
+    def draw(self):
+        from .models import BracketMatch
+        BracketMatch.objects.create(tournament=self.tournament, round_number=1, match_number=1)
+
+    def check(self, code):
+        rows = self.send([{'tag': 'Ama', 'outside_id': 'g-1'}, {'tag': 'Late', 'outside_id': 'g-2'}])['rows']
+        self.assertEqual((rows[0]['status'], rows[0]['ours']), ('already_in', True))
+        self.assertEqual((rows[1]['status'], rows[1]['code'], rows[1]['username']), ('skipped', code, ''))
+        self.assertFalse(Users.objects.filter(username='Late').exists())
+        preview = self.send([{'tag': 'Late', 'outside_id': 'g-2'}], preview=True)['rows'][0]
+        self.assertEqual(preview['code'], code)
+        # A plain list, with no id of the sender's own, answers as it always did.
+        self.assertEqual(self.send([{'tag': 'Walkin'}])['rows'][0]['status'], 'new')
+
+    def test_a_drawn_bracket_takes_nobody_new(self):
+        self.send([{'tag': 'Ama', 'outside_id': 'g-1'}])
+        self.draw()
+        self.check('BRACKET_DRAWN')
+
+    def test_one_taken_out_stays_out_and_keeps_their_name(self):
+        self.send([{'tag': 'Ama', 'outside_id': 'g-1'}])
+        self.take_out('g-1')
+        self.draw()
+        row = self.send([{'tag': 'Renamed', 'outside_id': 'g-1'}])['rows'][0]
+        self.assertEqual((row['status'], row['code']), ('skipped', 'BRACKET_DRAWN'))
+        self.assertTrue(Users.objects.filter(username='Ama').exists())
+        self.assertFalse(Users.objects.filter(username='Renamed').exists())
+
+    def test_a_started_tournament_takes_nobody_new(self):
+        self.send([{'tag': 'Ama', 'outside_id': 'g-1'}])
+        self.tournament.status = 'live'
+        self.tournament.save(update_fields=['status'])
+        self.check('TOURNAMENT_STARTED')
+
+
 class ClaimedAccountTests(_Base):
     def claimed(self, **how):
         self.send([{'tag': 'Kojo', 'outside_id': 'g-1', 'mail': 'kojo@real.co'}],

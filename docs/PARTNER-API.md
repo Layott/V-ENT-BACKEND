@@ -271,7 +271,13 @@ joined (`TEAM_NOT_YOURS`). Nobody is moved between teams: that answers
 compared without case or accents.
 
 Row codes added by these: `OUTSIDE_ID_INVALID`, `TEAM_FULL`, `TEAM_NOT_YOURS`,
-`TEAM_NAME_TOO_LONG`, `TEAM_DECLINED`, `ENTRY_DECLINED`.
+`TEAM_NAME_TOO_LONG`, `TEAM_DECLINED`, `ENTRY_DECLINED`, `BRACKET_DRAWN`,
+`TOURNAMENT_STARTED`.
+
+Once the bracket is drawn or the tournament has started, a record with an
+`outside_id` that would be a new entrant is skipped with `BRACKET_DRAWN` or
+`TOURNAMENT_STARTED`: you could not take it out again. The organiser can still
+add people.
 
 ### Taking a registration out
 

@@ -58,12 +58,24 @@ def team_key(name):
     return ''.join(c for c in plain if not unicodedata.combining(c)).casefold()
 
 
+def closed(tournament):
+    """Why a partner can no longer change who is in it, or None. One rule for
+    adding and taking out: what it cannot take out it must not add."""
+    if tournament.is_drawn:
+        return 'BRACKET_DRAWN'
+    starts = tournament.start_date_and_time
+    if tournament.status in ('live', 'completed') or (starts and starts <= timezone.now()):
+        return 'TOURNAMENT_STARTED'
+    return None
+
+
 class Book:
     """One call's view of what this partner has in this tournament."""
 
     def __init__(self, tournament, partner, *, commit, reserved):
         self.t, self.partner, self.commit = tournament, partner, commit
         self.size = tournament.team_size or 1
+        self.closed = closed(tournament)
         #: handles promised earlier in this list, shared with the intake's own
         self.reserved = reserved
         self.entries = list(PartnerEntry.objects.filter(tournament=tournament, partner=partner)
@@ -318,11 +330,11 @@ def take_out(tournament, partner, reference):
     in_it = (entry.removed_at is None and reg is not None and reg.status not in TournamentRegistration.GONE
              and (reg.squad_id is None or member is not None))
     if in_it:
-        if tournament.is_drawn:
-            raise TakeOutRefused('BRACKET_DRAWN', 'The bracket is drawn. The organiser can take them out.', 409)
-        starts = tournament.start_date_and_time
-        if tournament.status in ('live', 'completed') or (starts and starts <= timezone.now()):
-            raise TakeOutRefused('TOURNAMENT_STARTED', 'The tournament has started.', 409)
+        why = closed(tournament)
+        if why == 'BRACKET_DRAWN':
+            raise TakeOutRefused(why, 'The bracket is drawn. The organiser can take them out.', 409)
+        if why:
+            raise TakeOutRefused(why, 'The tournament has started.', 409)
         last = member is None or not SquadMember.objects.filter(squad_id=reg.squad_id).exclude(pk=member.pk).exists()
         if member is not None:
             member.delete()
