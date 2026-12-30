@@ -332,6 +332,10 @@ def admin_settings(request):
         return Response(dict({'status': 'error'}, **problem),
                         status=status.HTTP_400_BAD_REQUEST)
 
+    # The settings page posts back everything it was given. The exchange rate
+    # margin is set on its own page, so an old settings tab must not undo it.
+    body = {k: v for k, v in body.items() if k != 'exchange_rates'}
+
     obj.data = _deep_merge_settings(obj.data or {}, body)
     obj.save()
 
@@ -570,6 +574,7 @@ def public_currencies(request):
     These are for reading. Money moves in naira through Paystack, and a VENT
     COIN is a naira amount; nothing here bills anybody in another currency.
     """
+    from . import rates
     from .models import Currency
 
     rows = Currency.objects.filter(is_active=True)
@@ -588,5 +593,8 @@ def public_currencies(request):
                 for c in rows
             ],
             'base': 'NGN',
+            # Whose dollar the rates are worked out from, and its day, so a
+            # page can name the source beside a converted price.
+            'dollar': rates.dollar_now(),
         },
     }, status=status.HTTP_200_OK)

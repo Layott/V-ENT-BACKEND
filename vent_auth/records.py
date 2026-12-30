@@ -172,6 +172,7 @@ MONEY = {
 
 NOT_MONEY = {
     'vent_auth.currency': 'an exchange rate for display; nobody is charged at it',
+    'vent_auth.dollarrate': 'what a dollar cost in naira on a day; nobody is charged at it',
     'vent_anime.series': 'the prices a creator asks',
     'vent_anime.chapter': 'the price of early access',
     'vent_marketplace.listing': 'the price a seller asks',
@@ -347,7 +348,14 @@ def model_for(key):
 
 # Read here, changed only through their own doors. Unlike MONEY, one going with
 # a deleted account does not block that delete.
-VIEW_ONLY = {'vent_reviews.review'}  # hide and restore: vent_reviews
+VIEW_ONLY = {'vent_reviews.review',    # hide and restore: vent_reviews
+             'vent_auth.dollarrate'}   # the source's own figures: vent_auth.rates
+
+# Columns of an editable record that only their own page writes. A rate changed
+# here would be worked out again, and lost, at the next read of the CBN.
+OWN_DOOR_FIELDS = {
+    'vent_auth.currency': {'rate_from_ngn', 'rate_updated', 'per_usd', 'per_usd_at', 'set_by_hand'},
+}
 
 
 def is_view_only(model):
@@ -473,7 +481,7 @@ def editable(model, field):
     """May an admin change this column here?"""
     if is_money(model) or is_view_only(model) or field.primary_key or not field.editable or field.auto_created:
         return False
-    if field.name in hidden_fields(model):
+    if field.name in hidden_fields(model) or field.name in OWN_DOOR_FIELDS.get(key_of(model), ()):
         return False
     if getattr(field, 'auto_now', False) or getattr(field, 'auto_now_add', False):
         return False

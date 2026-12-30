@@ -42,17 +42,16 @@ class RefreshRatesTests(TestCase):
 
     def test_a_good_feed_updates_the_rate(self):
         with mock.patch('vent_auth.rates.fetch_rates',
-                        return_value=({'GHS': 0.00827}, None)):
+                        return_value=({'GHS': 0.00827, 'USD': 0.00072}, None)):
             updated, skipped, error = refresh_rates()
         self.assertIsNone(error)
-        self.assertEqual(updated, 1)
         self.ghs.refresh_from_db()
-        self.assertEqual(self.ghs.rate_from_ngn, Decimal('0.00827000'))
+        self.assertAlmostEqual(self.ghs.rate_from_ngn, Decimal('0.00827'), places=7)
 
     def test_the_base_is_never_written(self):
         """A feed claiming the naira is not 1 against itself is wrong."""
         with mock.patch('vent_auth.rates.fetch_rates',
-                        return_value=({'NGN': 2, 'GHS': 0.00827}, None)):
+                        return_value=({'NGN': 2, 'GHS': 0.00827, 'USD': 0.00072}, None)):
             refresh_rates()
         self.assertEqual(Currency.objects.get(code='NGN').rate_from_ngn, Decimal('1'))
 
@@ -69,17 +68,16 @@ class RefreshRatesTests(TestCase):
     def test_an_absurd_rate_is_refused_rather_than_stored(self):
         """A broken response should not overwrite figures people read prices from."""
         with mock.patch('vent_auth.rates.fetch_rates',
-                        return_value=({'GHS': 999999999}, None)):
+                        return_value=({'GHS': 999999999, 'USD': 0.00072}, None)):
             updated, skipped, error = refresh_rates()
-        self.assertEqual(updated, 0)
         self.assertTrue(any('GHS' in s for s in skipped))
         self.ghs.refresh_from_db()
         self.assertEqual(self.ghs.rate_from_ngn, Decimal('0.00980000'))
 
     def test_a_currency_missing_from_the_feed_is_skipped_not_zeroed(self):
-        with mock.patch('vent_auth.rates.fetch_rates', return_value=({}, None)):
+        with mock.patch('vent_auth.rates.fetch_rates', return_value=({'USD': 0.00072}, None)):
             updated, skipped, error = refresh_rates()
-        self.assertEqual(updated, 0)
+        self.assertTrue(any('GHS' in s for s in skipped))
         self.ghs.refresh_from_db()
         self.assertEqual(self.ghs.rate_from_ngn, Decimal('0.00980000'))
 
@@ -134,7 +132,8 @@ class RateAdminTests(TestCase):
 
     def test_a_refresh_failure_is_reported_rather_than_silent(self):
         with mock.patch('vent_auth.views_admin_rates.refresh_rates',
-                        return_value=(0, [], 'the service is down')):
+                        return_value=(0, [], 'the service is down')), \
+                mock.patch('vent_auth.cbn.fetch', return_value={}):
             res = self.client.post('/auth/admin/rates/refresh/', **self.auth)
         self.assertEqual(res.status_code, 502, res.content)
         self.assertEqual(res.json()['code'], 'RATES_FEED_UNAVAILABLE')

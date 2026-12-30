@@ -32,6 +32,8 @@ MAILTO=""
 */10 * * * * cd /srv/vent/backend && ./venv/bin/python manage.py make_due_editions >> /srv/vent/logs/editions.log 2>&1
 */15 * * * * cd /srv/vent/backend && ./venv/bin/python manage.py settle_pending_topups >> /srv/vent/logs/topups.log 2>&1
 */15 * * * * cd /srv/vent/backend && ./venv/bin/python manage.py pay_due_prizes >> /srv/vent/logs/prizes.log 2>&1
+# The CBN's dollar behind every converted price (inbox 761). Quiet unless it fails.
+*/15 * * * * cd /srv/vent/backend && ./venv/bin/python manage.py read_cbn_rate --quiet >> /srv/vent/logs/rates.log 2>&1
 */5 * * * * cd /srv/vent/backend && ./venv/bin/python manage.py pull_registration_sources >> /srv/vent/logs/registration_sources.log 2>&1
 
 # ------------------------------------------------------------------ hourly

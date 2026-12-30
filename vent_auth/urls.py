@@ -22,7 +22,7 @@ from .views_twofactor import (
     two_factor_status,
 )
 from .views_admin_rates import (
-    admin_rates, admin_rate_detail, admin_refresh_rates,
+    admin_rates, admin_rate_detail, admin_rate_margin, admin_refresh_rates,
 )
 from .views_records import (
     admin_records, admin_records_search, admin_records_list, admin_record,
@@ -235,6 +235,7 @@ urlpatterns = [
     path("currencies/", public_currencies, name="public_currencies"),
     path("admin/rates/", admin_rates, name="admin_rates"),
     path("admin/rates/refresh/", admin_refresh_rates, name="admin_refresh_rates"),
+    path("admin/rates/margin/", admin_rate_margin, name="admin_rate_margin"),
     path("admin/rates/<str:code>/", admin_rate_detail, name="admin_rate_detail"),
     path("me/admin/", my_admin_capabilities, name="my_admin_capabilities"),
     # Every match, named, so an override picks one instead of typing an id.

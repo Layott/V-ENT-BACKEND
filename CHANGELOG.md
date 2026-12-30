@@ -4,6 +4,14 @@ Releases follow vMAJOR.MINOR.PATCH and count the website and the server as one p
 
 ## Unreleased
 
+### Added
+- Prices shown in other currencies follow the Central Bank of Nigeria's official dollar rate, read every 15 minutes (`manage.py read_cbn_rate`), plus a margin an admin sets on the Exchange rates page (`PATCH /auth/admin/rates/margin/`, starts at 0). Other currencies are worked out through that dollar. Display only: what a card is charged does not change.
+- A CBN rate more than 20% away from the last one waits for a second day that agrees. Whoever keeps the rates is told once when a rate is held or two business days old.
+- `/auth/currencies/` says whose dollar is in use and its day (`dollar`).
+
+### Changed
+- A rate typed by an admin stays until they press "Follow the CBN rate" (`PATCH /auth/admin/rates/<code>/ {"follow": true}`). It used to last until the next nightly read.
+
 ## v1.11.0 - 2026-12-30
 
 ### Added
