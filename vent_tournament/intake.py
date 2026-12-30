@@ -393,7 +393,9 @@ def apply(tournament, rows, columns, *, commit=False, actor=None, partner=None,
                 if not OUTSIDE_ID.match(oid):
                     line.update(status='skipped', code='OUTSIDE_ID_INVALID')
                     continue
-                key, mine = 'o:' + oid, book.for_id(oid)
+                mine = book.for_id(oid)
+                # An id alone names somebody already here; a new player needs a name.
+                key = 'o:' + oid if mine is not None or key else None
         if not key:
             line.update(status='skipped', code='NO_NAME')
             continue

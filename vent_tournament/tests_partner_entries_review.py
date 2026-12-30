@@ -3,8 +3,10 @@ show on MySQL, so run this file there as well as on sqlite."""
 import json
 import threading
 import unittest
+from unittest import mock
 
-from django.db import connection, connections
+from django.db import connection, connections, transaction
+from django.db.models.query import QuerySet
 from django.test import Client, TransactionTestCase
 from django.utils import timezone
 
@@ -149,6 +151,40 @@ class SidesTests(_Base):
             self.assertEqual((line['status'], line['ours']), ('already_in', False), line)
         self.assertEqual(SquadMember.objects.filter(user=user).count(), 1)
         self.assertFalse(TournamentRegistration.objects.filter(user=user).exists())
+
+
+class NoNameTests(_Base):
+    def test_an_id_with_no_name_is_not_a_new_player(self):
+        before = Users.objects.count()
+        for preview in (True, False):
+            line = self.send([{'tag': '', 'outside_id': 'g-1'}], preview=preview)['rows'][0]
+            self.assertEqual((line['status'], line['code']), ('skipped', 'NO_NAME'), line)
+        self.assertEqual(Users.objects.count(), before)
+        # Somebody already here is still known by the id alone.
+        self.send([{'tag': 'Ama', 'outside_id': 'g-2'}])
+        line = self.send([{'tag': '', 'outside_id': 'g-2'}])['rows'][0]
+        self.assertEqual((line['status'], line['username']), ('already_in', 'Ama'), line)
+
+
+class DrawTakesTheLockTests(_Base):
+    """A take out or an addition holds the tournament's row, so every draw must."""
+
+    def test_drawing_a_stage_holds_the_tournament(self):
+        from . import stage_engine
+        from .models import Tournament, TournamentStage
+        stage = TournamentStage.objects.create(tournament=self.tournament, order=1, label='One',
+                                               format='single_elimination')
+        locked = []
+        real = QuerySet.select_for_update
+
+        def spy(queryset, *args, **kwargs):
+            locked.append(queryset.model)
+            return real(queryset, *args, **kwargs)
+
+        with mock.patch.object(QuerySet, 'select_for_update', spy), transaction.atomic():
+            with self.assertRaises(stage_engine.StageEngineError):   # nobody to draw
+                stage_engine.draw(stage, self.organiser)
+        self.assertIn(Tournament, locked)
 
 
 @unittest.skipUnless(connection.vendor == 'mysql', 'row locks are MySQL')
