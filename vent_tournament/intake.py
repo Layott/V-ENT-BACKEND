@@ -341,15 +341,22 @@ def _who(values):
     return user, key, email
 
 
-def apply(tournament, rows, columns, *, commit=False, actor=None):
+def apply(tournament, rows, columns, *, commit=False, actor=None, partner=None,
+          outside_column=None):
     """Each row as an entrant, or the reason it is not one.
 
     Returns {rows: [...], counts: {...}, warnings: [...]}. With `commit` False
     nothing is written. Each row is its own transaction, so one bad row does
     not undo the forty good ones before it.
+
+    With `partner` (the API's door) each entrant is also written in that
+    partner's book (partner_entries.py), which adds: its own id per player
+    (read from `outside_column`), teams in a team tournament, and putting back
+    somebody it took out. A list using none of that answers as it always did.
     """
     from vent_auth import placeholders
     from .models import TournamentRegistration
+    from .partner_entries import OUTSIDE_ID, Book, TeamFull
 
     headings = list(columns)
     columns = clean_columns(columns, headings)
@@ -366,6 +373,10 @@ def apply(tournament, rows, columns, *, commit=False, actor=None):
             known[data['_key']] = (user_id, username)
     seen = set()
     reserved = set()   # handles promised to new players earlier in this list
+    book = Book(tournament, partner, commit=commit, reserved=reserved) if partner else None
+    if book:
+        book.remember(already, known)
+    gone_ours = book.gone() if book else set()
     out = []
     for index, row in enumerate(rows, start=1):
         values, kept = _values(row, columns)
@@ -374,6 +385,17 @@ def apply(tournament, rows, columns, *, commit=False, actor=None):
                 or values.get('username') or email)
         line = {'row': index, 'name': name, 'status': '', 'code': '', 'username': '', 'note': ''}
         out.append(line)
+        oid, team, mine, back = '', None, None, False
+        if book:
+            oid = _cell(row.get(outside_column)) if outside_column else ''
+            if oid:
+                line['outside_id'] = oid[:64]
+                if not OUTSIDE_ID.match(oid):
+                    line.update(status='skipped', code='OUTSIDE_ID_INVALID')
+                    continue
+                mine = book.for_id(oid)
+                # An id alone names somebody already here; a new player needs a name.
+                key = 'o:' + oid if mine is not None or key else None
         if not key:
             line.update(status='skipped', code='NO_NAME')
             continue
@@ -381,17 +403,67 @@ def apply(tournament, rows, columns, *, commit=False, actor=None):
             line.update(status='duplicate', code='DUPLICATE_IN_LIST')
             continue
         seen.add(key)
-        if values.get('username') and user is None:
+        if oid:
+            key = _who(values)[1] or key   # the row key kept on the entry, as for any list
+        if mine is not None:
+            # The same id is the same player, whatever name came with it.
+            user, line['ours'] = mine.user, True
+            if not book.here(mine):
+                if book.declined(mine) and not (book.turned_away(mine) and book.put_back(mine)):
+                    line.update(status='skipped', code='ENTRY_DECLINED', username=user.username)
+                    continue
+                if book.put_back(mine):
+                    line.update(status='already_in', code='ALREADY_IN', username=user.username, ours=False)
+                    continue
+                if book.closed:
+                    # Not coming back, so their name is left alone too.
+                    line.update(status='skipped', code=book.closed)
+                    continue
+            book.rename(line, mine, values)
+            line['username'] = line['username'] or user.username
+            if book.here(mine):
+                line.update(status='already_in', code='ALREADY_IN')
+                book.already_in_team(line, mine, values.get('team'))
+                continue
+            back = True
+        elif values.get('username') and user is None:
             line.update(status='skipped', code='USERNAME_NOT_FOUND')
             continue
-        if user is not None and user.user_id in already:
-            line.update(status='already_in', code='ALREADY_IN', username=user.username)
+        elif (user is not None and user.user_id in already) or (user is None and key in known):
+            found, username = ((user.user_id, user.username) if user is not None else known[key])
+            verdict = book.verdict(found, oid) if book else 'theirs'
+            if (verdict == 'another' and user is not None
+                    and not book.here(book.by_user[found])):
+                verdict = 'revive'   # The same account under a new id of theirs.
+            if verdict == 'another' and user is None:
+                pass   # Our own player of the same name under another id: a second person.
+            elif (verdict == 'revive' and not book.declined(book.by_user[found])
+                  and not book.put_back(book.by_user[found])):
+                mine, back, user = book.by_user[found], True, book.by_user[found].user
+            elif book and found in book.by_user and book.shut_out(book.by_user[found]):
+                line.update(status='skipped', code='ENTRY_DECLINED', username=username)
+                continue
+            else:
+                line.update(status='already_in', code='ALREADY_IN', username=username)
+                if book:
+                    if oid:
+                        line['ours'] = verdict != 'theirs'
+                    if found in book.by_user:
+                        book.already_in_team(line, book.by_user[found], values.get('team'))
+                continue
+        if book and oid and book.closed:
+            line.update(status='skipped', code=book.closed, username='')
             continue
-        if user is None and key in known:
-            line.update(status='already_in', code='ALREADY_IN', username=known[key][1])
-            continue
-        if user is not None:
-            line.update(status='match', code='ACCOUNT_FOUND', username=user.username)
+        if book and book.size > 1 and values.get('team'):
+            if not back and book.on_another_side(user):
+                line.update(status='already_in', code='ALREADY_IN', username=user.username)
+                continue
+            team = book.team(values['team'])
+        if mine is not None and mine.made_account and placeholders.is_placeholder(user):
+            # Ours coming back: the same account, told as the new entry it is.
+            line.update(status='new', code='NEW_PLACEHOLDER', username=line['username'] or user.username)
+        elif user is not None:
+            line.update(status='match', code='ACCOUNT_FOUND', username=line['username'] or user.username)
         else:
             wanted = values.get('gamer_tag') or values.get('full_name') or email.split('@')[0]
             handle = placeholders.handle_from(wanted)
@@ -418,31 +490,54 @@ def apply(tournament, rows, columns, *, commit=False, actor=None):
             if values.get(field):
                 data[field] = values[field]
 
+        if team is not None and not book.seat(line, team):
+            continue
+        if book:
+            if oid:
+                line['ours'] = True
+            if team is None and book.size > 1:
+                book.new_sides += 1
+
         if not commit:
             continue
         try:
             with transaction.atomic():
+                made_account = user is None
                 if user is None:
                     user = placeholders.make(line['username'], values.get('full_name', ''), email)
                     line['username'] = user.username
-                registration, made = TournamentRegistration.objects.get_or_create(
-                    tournament=tournament, user=user,
-                    defaults={'status': 'confirmed', 'source': 'import', 'intake_data': data})
-                if not made:
-                    line.update(status='already_in', code='ALREADY_IN')
-                    continue
-                update = []
-                if seed is not None:
-                    registration.seed = seed
-                    update.append('seed')
-                if paid is not None:
-                    registration.entry_fee_paid = paid
-                    update.append('entry_fee_paid')
-                if update:
-                    registration.save(update_fields=update)
+                if team is not None:
+                    registration = book.join(team, user, actor, data, seed, paid)
+                else:
+                    registration, made = TournamentRegistration.objects.get_or_create(
+                        tournament=tournament, user=user,
+                        defaults={'status': 'confirmed', 'source': 'api' if book else 'import',
+                                  'intake_data': data})
+                    update = []
+                    if not made and back and registration.status == 'withdrawn':
+                        registration.status = 'confirmed'
+                        update.append('status')
+                    elif not made:
+                        line.update(status='already_in', code='ALREADY_IN')
+                        continue
+                    if seed is not None:
+                        registration.seed = seed
+                        update.append('seed')
+                    if paid is not None:
+                        registration.entry_fee_paid = paid
+                        update.append('entry_fee_paid')
+                    if update:
+                        registration.save(update_fields=update)
+                if book:
+                    book.record(user, registration, outside_id=oid,
+                                sent_name=values.get('gamer_tag') or values.get('full_name') or '',
+                                made_account=made_account)
+                    gone_ours.discard(user.user_id)
                 already.add(user.user_id)
                 known[key] = (user.user_id, user.username)
                 line['done'] = True
+        except TeamFull:
+            line.update(status='skipped', code='TEAM_FULL')
         except Exception:                                   # noqa: BLE001
             line.update(status='skipped', code='COULD_NOT_ADD')
 
@@ -452,7 +547,12 @@ def apply(tournament, rows, columns, *, commit=False, actor=None):
     warnings = []
     cap = tournament.max_number_of_teams or 0
     adding = counts.get('match', 0) + counts.get('new', 0)
-    if cap and len(already) + (0 if commit else adding) > cap:
-        warnings.append({'code': 'OVER_CAPACITY', 'cap': cap,
-                         'total': len(already) + (0 if commit else adding)})
-    return {'rows': out, 'counts': counts, 'warnings': warnings, 'committed': bool(commit)}
+    total = len(already - gone_ours) + (0 if commit else adding)
+    if book and book.size > 1:
+        total = book.sides_before + book.new_sides   # a team tournament's places are sides
+    if cap and total > cap:
+        warnings.append({'code': 'OVER_CAPACITY', 'cap': cap, 'total': total})
+    result = {'rows': out, 'counts': counts, 'warnings': warnings, 'committed': bool(commit)}
+    if book and book.teams:
+        result['teams'] = book.teams_said()
+    return result

@@ -277,6 +277,10 @@ def draw(stage, user, seed_strategy='registration', manual_order=None, early=Fal
 
     `early` draws a knockout before the stages that feed it have sent their
     people, with every seat waiting for its place (P1d)."""
+    # Every draw holds the tournament, so nobody is added or taken out under it
+    # (partner_entries.closed is read under the same lock).
+    from .models import Tournament
+    Tournament.objects.select_for_update().only('pk').get(pk=stage.tournament_id)
     if stage.format == 'undecided':
         # Chosen later (P4c): the vote, the bands or the organiser settle it first.
         raise StageEngineError('STAGE_FORMAT_UNDECIDED', 'format')

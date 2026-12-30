@@ -54,7 +54,8 @@ SCOPES = {
     # Registrations sent in from another app (build list B4, inbox 608-8). It
     # writes, so a live key with it is reviewed like the studio scopes.
     'tournaments:registrations:write': 'Add registrations to tournaments the key\'s owner runs, '
-                                       'from any list shape, through a column mapping',
+                                       'from any list shape, through a column mapping, and '
+                                       'take out the ones this key added',
     # Writes one thing: where a match is played (inbox 744). Reviewed.
     'tournaments:stations:write': 'Set which station a match is played on, in tournaments you '
                                   'run or are allowed to',

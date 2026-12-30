@@ -842,6 +842,10 @@ class TournamentSquad(models.Model):
     created_by = models.ForeignKey(
         Users, on_delete=models.SET_NULL, null=True, blank=True,
         related_name='squads_created')
+    # The partner whose intake made this side; only that partner's intake adds
+    # to it (partner_entries.py). Null for a side the organiser made.
+    partner = models.ForeignKey('vent_partners.Partner', on_delete=models.SET_NULL,
+                                null=True, blank=True, related_name='squads')
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -883,6 +887,36 @@ class SquadMember(models.Model):
 
     def __str__(self):
         return '%s in %s' % (self.user.username, self.squad_id)
+
+
+class PartnerEntry(models.Model):
+    """A player a partner's intake put into a tournament (partner_entries.py).
+
+    It is how a partner is held to its own: it names, renames and takes out only
+    what is written here, and never somebody who signed up on V-ENT.
+    """
+
+    tournament = models.ForeignKey(Tournament, on_delete=models.CASCADE, related_name='partner_entries')
+    partner = models.ForeignKey('vent_partners.Partner', on_delete=models.CASCADE, related_name='entries')
+    user = models.ForeignKey(Users, on_delete=models.CASCADE, related_name='partner_entries')
+    registration = models.ForeignKey(TournamentRegistration, on_delete=models.SET_NULL, null=True,
+                                     blank=True, related_name='partner_entries')
+    squad = models.ForeignKey(TournamentSquad, on_delete=models.SET_NULL, null=True, blank=True,
+                              related_name='partner_entries')
+    #: The sender's own id for this player; null when it sends none.
+    outside_id = models.CharField(max_length=64, null=True, blank=True)
+    #: The name as last sent, so a changed one is known from a suffixed handle.
+    sent_name = models.CharField(max_length=200, blank=True, default='')
+    #: The intake made this account, so the sender's new name may rename it.
+    made_account = models.BooleanField(default=False)
+    removed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [('tournament', 'partner', 'outside_id'), ('tournament', 'partner', 'user')]
+
+    def __str__(self):
+        return '%s brought %s into %s' % (self.partner_id, self.user_id, self.tournament_id)
 
 
 class BracketMatch(models.Model):
