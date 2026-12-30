@@ -20,7 +20,7 @@ def make_admin(**overrides):
         email='partner_admin@example.com',
         is_staff=True,
         admin_role='super_admin',
-        login_session_token='the-console-grant',
+        login_session_token='console-grant',
     )
     values.update(overrides)
     user = Users.objects.create(**values)
@@ -37,7 +37,7 @@ class PartnersAdminGrantTests(TestCase):
         make_admin()
 
         response = self.client.get('/partners/admin/list/',
-                                   HTTP_AUTHORIZATION='Bearer the-console-grant')
+                                   HTTP_AUTHORIZATION='Bearer console-grant')
 
         self.assertEqual(response.status_code, 200)
 
@@ -56,10 +56,10 @@ class PartnersAdminGrantTests(TestCase):
     def test_a_non_admin_is_refused(self):
         make_admin(username='ordinary', email='ordinary@example.com',
                    is_staff=False, admin_role=None,
-                   login_session_token='not-an-admin-grant')
+                   login_session_token='no-admin-grant')
 
         response = self.client.get('/partners/admin/list/',
-                                   HTTP_AUTHORIZATION='Bearer not-an-admin-grant')
+                                   HTTP_AUTHORIZATION='Bearer no-admin-grant')
 
         self.assertIn(response.status_code, (401, 403))
 

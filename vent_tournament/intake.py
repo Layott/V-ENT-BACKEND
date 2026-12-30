@@ -409,7 +409,7 @@ def apply(tournament, rows, columns, *, commit=False, actor=None, partner=None,
             # The same id is the same player, whatever name came with it.
             user, line['ours'] = mine.user, True
             if not book.here(mine):
-                if book.declined(mine):
+                if book.declined(mine) and not (book.turned_away(mine) and book.put_back(mine)):
                     line.update(status='skipped', code='ENTRY_DECLINED', username=user.username)
                     continue
                 if book.put_back(mine):
@@ -440,6 +440,9 @@ def apply(tournament, rows, columns, *, commit=False, actor=None, partner=None,
             elif (verdict == 'revive' and not book.declined(book.by_user[found])
                   and not book.put_back(book.by_user[found])):
                 mine, back, user = book.by_user[found], True, book.by_user[found].user
+            elif book and found in book.by_user and book.shut_out(book.by_user[found]):
+                line.update(status='skipped', code='ENTRY_DECLINED', username=username)
+                continue
             else:
                 line.update(status='already_in', code='ALREADY_IN', username=username)
                 if book:

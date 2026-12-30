@@ -82,6 +82,9 @@ class Book:
                             .select_related('user', 'registration', 'squad'))
         self.by_user = {e.user_id: e for e in self.entries}
         self.by_oid = {e.outside_id: e for e in self.entries if e.outside_id}
+        #: (squad, user) for everybody still in one of this partner's teams
+        self.seated = set(SquadMember.objects.filter(squad__tournament=tournament, squad__partner=partner)
+                          .values_list('squad_id', 'user_id'))
         self.teams = {}
         self.new_sides = 0
         self.sides_before = _not_gone(tournament).count()
@@ -93,21 +96,25 @@ class Book:
         """Accounts this partner had here and no longer has."""
         return {e.user_id for e in self.entries if not self.here(e)}
 
-    @staticmethod
-    def here(entry):
+    def turned_away(self, entry):
+        """The organiser deleted their team, or took them out of it: out, and
+        not by the partner, so sending them again does not bring them back."""
+        return entry.removed_at is None and (
+            entry.registration_id is None
+            or (entry.squad_id is not None and (entry.squad_id, entry.user_id) not in self.seated))
+
+    def here(self, entry):
         """Still counted as in. One the organiser declined is: sending them
         again must not put them back, the same as for anybody else."""
-        return entry.removed_at is None and entry.registration_id is not None
+        return entry.removed_at is None and not self.turned_away(entry)
 
     def remember(self, already, known):
         """Players in a team are in too, though no registration names them.
         One taken out is still known by name, so the same list sent again finds
         the same account instead of making a second one."""
         for e in self.entries:
-            if e.registration_id is None and e.removed_at is None:
-                continue
             who = (e.user_id, e.user.username)
-            if e.registration_id is not None:
+            if e.registration_id is not None or self.turned_away(e):
                 already.add(e.user_id)
             known.setdefault('t:' + e.user.username.lower(), who)
             if e.sent_name:
@@ -142,7 +149,12 @@ class Book:
 
     def declined(self, entry):
         reg = entry.registration
-        return reg is not None and (reg.turned_down or reg.status in ('disqualified', 'declined'))
+        return self.turned_away(entry) or (
+            reg is not None and (reg.turned_down or reg.status in ('disqualified', 'declined')))
+
+    def shut_out(self, entry):
+        """Turned away, and not in again by another door since."""
+        return self.turned_away(entry) and not self.put_back(entry)
 
     # ------------------------------------------------------------- their name
 
@@ -300,6 +312,8 @@ class Book:
         entry.sent_name = entry.sent_name if entry.pk and not sent_name else sent_name[:200]
         entry.save()
         self.by_user[user.user_id] = entry
+        if entry.squad_id:
+            self.seated.add((entry.squad_id, entry.user_id))
         if entry.outside_id:
             self.by_oid[entry.outside_id] = entry
 
@@ -343,7 +357,10 @@ def take_out(tournament, partner, reference):
         entry.refresh_from_db(fields=['registration'])
         said['already_gone'] = False
         _tell(tournament, entry.user)
-    if entry.removed_at is None:
+    # Out by the organiser's hand stays that way: marking it as the partner's own
+    # removal would let the next list bring them back.
+    by_organiser = reg is None or (reg.squad_id is not None and member is None)
+    if entry.removed_at is None and (in_it or not by_organiser):
         entry.removed_at = timezone.now()
         entry.save(update_fields=['removed_at'])
     return said

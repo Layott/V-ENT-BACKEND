@@ -296,7 +296,8 @@ curl -X DELETE https://api.v-ent.co/api/v1/tournaments/lagos-cup/registrations/m
 Only a player this partner added can be taken out, never somebody who signed up
 on V-ENT. The entry is withdrawn and its place is free; a team is withdrawn when
 its last player is. Sending the same player again puts them back, unless the
-organiser declined them. Somebody with their own V-ENT account may sign up
+organiser declined them, took them out of their team or deleted the team
+(`ENTRY_DECLINED`). Somebody with their own V-ENT account may sign up
 themselves afterwards: that entry is theirs, and sending them again answers
 `already_in` with `ours: false`. Asking twice answers success with `already_gone: true`.
 

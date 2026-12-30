@@ -153,6 +153,67 @@ class SidesTests(_Base):
         self.assertFalse(TournamentRegistration.objects.filter(user=user).exists())
 
 
+class OrganiserTookThemOutTests(_Base):
+    """The organiser's removal is a decision: the partner's next list, or a
+    DELETE and then the list, does not undo it."""
+
+    def setUp(self):
+        super().setUp()
+        self.tournament.team_size = 2
+        self.tournament.save()
+        self.sent = [{'tag': 'Kojo', 'team': 'Lions', 'outside_id': 'g-1'},
+                     {'tag': 'Ama', 'team': 'Lions', 'outside_id': 'g-2'}]
+        self.send(self.sent)
+
+    def names(self):
+        return sorted(SquadMember.objects.filter(squad__tournament=self.tournament)
+                      .values_list('user__username', flat=True))
+
+    def codes(self, records):
+        return [(r['status'], r['code']) for r in self.send(records)['rows']]
+
+    def test_a_deleted_team_stays_deleted(self):
+        TournamentSquad.objects.get(tournament=self.tournament).delete()
+        out = [('skipped', 'ENTRY_DECLINED')] * 2
+        self.assertEqual(self.codes(self.sent), out)
+        self.assertEqual(self.codes([{'tag': 'Kojo', 'team': 'Lions'}, {'tag': 'Ama', 'team': 'Lions'}]), out)
+        res = self.take_out('g-1')
+        self.assertTrue(res.json()['data']['already_gone'])
+        self.assertEqual(self.codes(self.sent), out)
+        self.assertEqual(self.names(), [])
+
+    def test_somebody_new_may_still_use_the_name(self):
+        TournamentSquad.objects.get(tournament=self.tournament).delete()
+        self.send(self.sent + [{'tag': 'Efua', 'team': 'Lions', 'outside_id': 'g-3'}])
+        self.assertEqual(self.names(), ['Efua'])
+
+    def test_one_taken_out_of_the_team_stays_out(self):
+        SquadMember.objects.get(user__username='Kojo').delete()
+        want = [('skipped', 'ENTRY_DECLINED'), ('already_in', 'ALREADY_IN')]
+        self.assertEqual(self.codes(self.sent), want)
+        self.assertTrue(self.take_out('g-1').json()['data']['already_gone'])
+        self.assertEqual(self.codes(self.sent), want)
+        self.assertEqual(self.names(), ['Ama'])
+
+    def test_a_member_matched_by_account_stays_out_too(self):
+        member = make_user(8155)
+        row = [{'tag': member.username, 'team': 'Tigers'}]
+        self.send(row)
+        TournamentSquad.objects.get(tournament=self.tournament, name='Tigers').delete()
+        self.assertEqual(self.codes(row), [('skipped', 'ENTRY_DECLINED')])
+
+    def test_in_again_by_the_organiser_is_already_in(self):
+        TournamentSquad.objects.get(tournament=self.tournament).delete()
+        kojo = Users.objects.get(username='Kojo')
+        TournamentRegistration.objects.create(tournament=self.tournament, user=kojo, status='confirmed')
+        self.assertEqual(self.codes(self.sent[:1]), [('already_in', 'ALREADY_IN')])
+
+    def test_the_partners_own_removal_can_still_be_undone(self):
+        self.assertFalse(self.take_out('g-1').json()['data']['already_gone'])
+        self.send(self.sent)
+        self.assertEqual(self.names(), ['Ama', 'Kojo'])
+
+
 class NoNameTests(_Base):
     def test_an_id_with_no_name_is_not_a_new_player(self):
         before = Users.objects.count()
