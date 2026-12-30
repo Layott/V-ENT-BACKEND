@@ -372,6 +372,14 @@ class Currency(models.Model):
         max_digits=18, decimal_places=8, default=1,
         help_text='How many of this currency one naira buys.')
     rate_updated = models.DateTimeField(default=timezone.now)
+    # How many of this currency one US dollar buys, from the published feed.
+    # The CBN only gives naira for a dollar, so every other currency is worked
+    # out through it (vent_auth.rates.apply).
+    per_usd = models.DecimalField(max_digits=18, decimal_places=8, null=True, blank=True)
+    per_usd_at = models.DateTimeField(null=True, blank=True)
+    # An admin typed this rate. It stays until they press "Follow the CBN
+    # rate": without this, a typed rate would last until the next read.
+    set_by_hand = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     sort_order = models.PositiveIntegerField(default=0)
 
@@ -390,6 +398,33 @@ class Currency(models.Model):
 
     def __str__(self):
         return self.code
+
+
+class DollarRate(models.Model):
+    """What one US dollar cost in naira on a day, as its source printed it.
+
+    Written and read only by `vent_auth.rates`. One row per CBN business day,
+    and one row for the published feed, used only until the CBN has been read.
+    The admin's margin is not in here: these are the source's own figures.
+    """
+    SOURCES = [('cbn', 'Central Bank of Nigeria'), ('feed', 'Published feed')]
+
+    source = models.CharField(max_length=8, choices=SOURCES)
+    day = models.DateField()
+    naira = models.DecimalField(max_digits=12, decimal_places=4)
+    first_seen = models.DateTimeField(default=timezone.now)
+    # The last read that still said this figure.
+    checked_at = models.DateTimeField(default=timezone.now)
+    # Admins are told once when this day has been in use too long, or is being
+    # held back because it jumped.
+    warned_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-day']
+        constraints = [models.UniqueConstraint(fields=['source', 'day'], name='one_dollar_rate_a_day')]
+
+    def __str__(self):
+        return '%s %s %s' % (self.source, self.day, self.naira)
 
 
 class GameSeries(models.Model):
@@ -1728,6 +1763,14 @@ DEFAULT_ADMIN_SETTINGS = {
         # rule R75: a per-user cap on every paid AI feature, checked before
         # the call). Read by vent_tournament.br_ocr.daily_cap.
         'reads_per_person_per_day': 40,
+    },
+    'exchange_rates': {
+        # What is added to the CBN's dollar before prices are shown in other
+        # currencies, in percent. CEO, 30 December 2026: "CBN rate plus a
+        # margin". The figure is the admin's to choose, so it starts at 0.
+        # Set on the Exchange rates page and written only by
+        # vent_auth.rates.set_margin.
+        'margin_pct': 0,
     },
 }
 
