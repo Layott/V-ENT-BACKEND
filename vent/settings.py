@@ -154,6 +154,8 @@ INSTALLED_APPS = [
     'vent_circuits',
     # One Review model for everything sold or shown (inbox 721, R90).
     'vent_reviews',
+    # Games the crowd plays on its phones, in a break or as a show of their own.
+    'vent_crowd',
 ]
 
 MIDDLEWARE = [

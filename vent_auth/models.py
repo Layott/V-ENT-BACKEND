@@ -1736,6 +1736,11 @@ DEFAULT_ADMIN_SETTINGS = {
         'anime_enabled': False,
         'wager_enabled': False,
         'referral_program_enabled': False,
+        # Crowd games, paid crowd games and prize draws (inbox 769). Read by
+        # vent_crowd.switch; the last two need the first.
+        'crowd_games_enabled': False,
+        'crowd_paid_enabled': False,
+        'crowd_draws_enabled': False,
     },
     'premium': {
         # What V-ENT premium costs, per month and per year, in VENT COINS.
